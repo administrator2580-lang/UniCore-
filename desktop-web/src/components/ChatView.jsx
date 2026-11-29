@@ -10,7 +10,7 @@ import {
   subscribeChatMessages,
   subscribeSectionMessages
 } from '../data/firestoreService';
-import { validateOptionalHttpsUrl } from '../security/validators';
+import { openExternalHttpsUrl } from '../utils/externalLink';
 
 export default function ChatView({
   strings,
@@ -145,18 +145,7 @@ export default function ChatView({
     }
   };
 
-  const openVideoLink = async (url) => {
-    const res = validateOptionalHttpsUrl(url);
-    if (!res.valid || !res.value) {
-      onShowToast(res.reason || 'Invalid HTTPS link');
-      return;
-    }
-    if (window.unicoreDesktop?.openExternalUrl) {
-      await window.unicoreDesktop.openExternalUrl(res.value);
-    } else {
-      window.open(res.value, '_blank', 'noopener,noreferrer');
-    }
-  };
+  const openVideoLink = (url) => openExternalHttpsUrl(url, onShowToast);
 
   const roleBadgeLabel = (role) =>
     role === 'SUPER_ADMIN'

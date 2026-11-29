@@ -2,9 +2,12 @@ package com.example.security
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlin.math.min
 
@@ -103,33 +106,50 @@ class RateLimiter(
         val strikesKey = intPreferencesKey("${bucket.keyPrefix}_strikes")
 
         var result: Decision = Decision.Allowed
-        context.rateLimitDataStore.edit { prefs ->
-            val current = RateLimitEngine.State(
-                count = prefs[countKey] ?: 0,
-                windowStart = prefs[windowStartKey] ?: 0L,
-                lockedUntil = prefs[lockedUntilKey] ?: 0L,
-                strikes = prefs[strikesKey] ?: 0
-            )
-            val eval = RateLimitEngine.evaluate(current, bucket, now)
-            prefs[countKey] = eval.nextState.count
-            prefs[windowStartKey] = eval.nextState.windowStart
-            prefs[lockedUntilKey] = eval.nextState.lockedUntil
-            prefs[strikesKey] = eval.nextState.strikes
-            result = eval.decision
+        try {
+            context.rateLimitDataStore.edit { prefs ->
+                val current = RateLimitEngine.State(
+                    count = prefs[countKey] ?: 0,
+                    windowStart = prefs[windowStartKey] ?: 0L,
+                    lockedUntil = prefs[lockedUntilKey] ?: 0L,
+                    strikes = prefs[strikesKey] ?: 0
+                )
+                val eval = RateLimitEngine.evaluate(current, bucket, now)
+                prefs[countKey] = eval.nextState.count
+                prefs[windowStartKey] = eval.nextState.windowStart
+                prefs[lockedUntilKey] = eval.nextState.lockedUntil
+                prefs[strikesKey] = eval.nextState.strikes
+                result = eval.decision
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return Decision.Allowed
         }
         return result
     }
 
     suspend fun resetBucket(bucket: Bucket) {
-        context.rateLimitDataStore.edit { prefs ->
-            prefs[intPreferencesKey("${bucket.keyPrefix}_count")] = 0
-            prefs[longPreferencesKey("${bucket.keyPrefix}_locked_until")] = 0L
-            prefs[intPreferencesKey("${bucket.keyPrefix}_strikes")] = 0
+        try {
+            context.rateLimitDataStore.edit { prefs ->
+                prefs[intPreferencesKey("${bucket.keyPrefix}_count")] = 0
+                prefs[longPreferencesKey("${bucket.keyPrefix}_locked_until")] = 0L
+                prefs[intPreferencesKey("${bucket.keyPrefix}_strikes")] = 0
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Ignore DataStore recovery failures
         }
     }
 
     suspend fun remainingCooldownSeconds(bucket: Bucket): Long {
-        val prefs = context.rateLimitDataStore.data.first()
+        val prefs = context.rateLimitDataStore.data
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                emit(emptyPreferences())
+            }
+            .first()
         val lockedUntil = prefs[longPreferencesKey("${bucket.keyPrefix}_locked_until")] ?: 0L
         val now = nowMillisProvider()
         return if (now < lockedUntil) ((lockedUntil - now) / 1000L).coerceAtLeast(1L) else 0L

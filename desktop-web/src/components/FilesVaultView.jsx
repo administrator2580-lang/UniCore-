@@ -32,16 +32,20 @@ export default function FilesVaultView({ strings, db, auth, files, onShowToast }
   };
 
   const handleOpenSaved = async (fileRecord) => {
-    const cached = await loadVaultBlob(fileRecord.sha256Hex);
-    if (!cached?.bytes) {
-      onShowToast(
-        strings.language === 'ARABIC'
-          ? 'هذا الملف محفوظ على الجهاز الذي رُفع منه.'
-          : 'File content is stored locally on the device where it was verified.'
-      );
-      return;
+    try {
+      const cached = await loadVaultBlob(fileRecord.sha256Hex);
+      if (!cached?.bytes) {
+        onShowToast(
+          strings.language === 'ARABIC'
+            ? 'هذا الملف محفوظ على الجهاز الذي رُفع منه.'
+            : 'File content is stored locally on the device where it was verified.'
+        );
+        return;
+      }
+      triggerBrowserFileOpen(cached.bytes, cached.mimeType || fileRecord.mimeType, fileRecord.originalName);
+    } catch (err) {
+      onShowToast(err?.message || 'Failed to open local file');
     }
-    triggerBrowserFileOpen(cached.bytes, cached.mimeType || fileRecord.mimeType, fileRecord.originalName);
   };
 
   const handleDelete = async (fileRecord) => {

@@ -5,910 +5,912 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.data.preferences.AppLanguage
 
 @Immutable
-data class UniCoreStrings(
-    val language: AppLanguage,
-    val languageName: String,
-    val switchLanguageShort: String,
-    val appName: String,
-    val appSubtitle: String,
-    val continueWithGoogle: String,
-    val roleStudent: String,
-    val roleAdmin: String,
-    val roleSuperAdmin: String,
-    val navCourses: String,
-    val navQuizzes: String,
-    val navTutor: String,
-    val navFiles: String,
-    val navAccount: String,
-    val themeSystem: String,
-    val themeDark: String,
-    val themeLight: String,
-    val languageLabel: String,
-    val themeLabel: String,
-    val appearanceCardTitle: String,
-    val searchCoursesHint: String,
-    val allTypes: String,
-    val publishCourse: String,
-    val noCoursesTitle: String,
-    val noCoursesStudentSub: String,
-    val noCoursesAdminSub: String,
-    val openResource: String,
-    val deleteLabel: String,
-    val byInstructor: String,
-    val courseTitleLabel: String,
-    val courseDescLabel: String,
-    val courseLinkLabel: String,
-    val publishAction: String,
-    val cancelAction: String,
-    val quizzesTitle: String,
-    val quizzesSubtitle: String,
-    val createQuizAction: String,
-    val noQuizzesTitle: String,
-    val noQuizzesStudentSub: String,
-    val noQuizzesAdminSub: String,
-    val takeQuizAction: String,
-    val submittedLocked: String,
-    val mySubmissionsTitle: String,
-    val adminGradingTitle: String,
-    val noAttemptsYet: String,
-    val autoGradeAction: String,
-    val verifiedScoreLabel: String,
-    val minutesShort: String,
-    val submitQuizAction: String,
-    val questionWord: String,
-    val ofWord: String,
-    val nextQuestion: String,
-    val prevQuestion: String,
-    val selectCourseLabel: String,
-    val durationLabel: String,
-    val addQuestionAction: String,
-    val saveQuizAction: String,
-    val tutorBannerTitle: String,
-    val tutorBannerSubtitle: String,
-    val dailyAiQuota: String,
-    val askPromptLabel: String,
-    val askPromptPlaceholder: String,
-    val askTutorButton: String,
-    val tutorIdleTitle: String,
-    val tutorIdleSub: String,
-    val tutorConnecting: String,
-    val copyAnswer: String,
-    val clearLabel: String,
-    val quickPrompt1: String,
-    val quickPrompt2: String,
-    val quickPrompt3: String,
-    val filesVaultTitle: String,
-    val filesVaultSub: String,
-    val verifyPdf: String,
-    val verifyImage: String,
-    val noFilesTitle: String,
-    val noFilesSub: String,
-    val notificationsTitle: String,
-    val markAllRead: String,
-    val noNotificationsTitle: String,
-    val noNotificationsSub: String,
-    val sendNotificationTitle: String,
-    val notificationTitleLabel: String,
-    val notificationBodyLabel: String,
-    val sendToAllLabel: String,
-    val sendAction: String,
-    val enableSystemNotifications: String,
-    val notificationsEnabledLabel: String,
-    val signOutAction: String,
-    val dailyWritesLabel: String,
-    val accountsSectionTitle: String,
-    val accountsSectionSub: String,
-    val addAccountAction: String,
-    val inviteEmailLabel: String,
-    val inviteNameLabel: String,
-    val selectRoleLabel: String,
-    val registeredUsersTitle: String,
-    val searchUsersHint: String,
-    val promoteToAdmin: String,
-    val demoteToStudent: String,
-    val pendingInvitesTitle: String,
-    val pendingStatus: String,
-    val claimedStatus: String,
-    val revokeInvite: String,
-    val governanceTitle: String,
-    val enableAiTutorSwitch: String,
-    val emergencyZeroCostLock: String,
-    val aiCapPerDay: String,
-    val writesCapPerDay: String,
-    val savePolicyButton: String,
-    val auditLogsTitle: String,
-    val auditLogsSubtitle: String,
-    val loadingText: String,
-    val attachPdfButton: String,
-    val attachImageButton: String,
-    val uploadFileHint: String,
-    val downloadAndOpenFile: String,
-    val downloadingLabel: String,
-    val optionalLinkAndNotes: String,
-    val driveSyncTitle: String,
-    val driveSyncSubtitle: String,
-    val linkDriveFolder: String,
-    val driveFolderTitleLabel: String,
-    val driveFolderUrlLabel: String,
-    val driveSharingNote: String,
-    val refreshDrive: String,
-    val noDriveFilesYet: String,
-    val accountStatusActive: String,
-    val accountStatusDisabled: String,
-    val disableAccountAction: String,
-    val enableAccountAction: String,
-    val accountSuspendedTitle: String,
-    val accountSuspendedBody: String,
-    val stopAiAction: String,
-    val supportSectionTitle: String,
-    val contactAdminAction: String,
-    val contactSuperAdminAction: String,
-    val studentInquiriesTitle: String,
-    val adminToSuperInboxTitle: String,
-    val mySentMessagesTitle: String,
-    val supportSubjectLabel: String,
-    val supportBodyLabel: String,
-    val replyAction: String,
-    val replyHint: String,
-    val statusOpen: String,
-    val statusReplied: String,
-    val noSupportMessages: String,
-    val departmentsTitle: String,
-    val allDepartments: String,
-    val allYears: String,
-    val addDepartmentAction: String,
-    val editDepartmentAction: String,
-    val departmentNameLabel: String,
-    val studyYearsLabel: String,
-    val studyYearsHint: String,
-    val selectDepartmentLabel: String,
-    val selectYearLabel: String,
-    val unassignedDept: String,
-    val quickRenewablePreset: String,
-    val editCourseAction: String,
-    val navChat: String,
-    val chatTitle: String,
-    val chatSubtitle: String,
-    val chatGeneralRoom: String,
-    val chatPlaceholder: String,
-    val noChatMessages: String,
-    val banUserAction: String,
-    val unbanUserAction: String,
-    val timedBanTitle: String,
-    val banReasonLabel: String,
-    val bannedUntilTitle: String,
-    val bannedUntilBody: String,
-    val quizStartLabel: String,
-    val quizEndLabel: String,
-    val quizScheduleAnytime: String,
-    val quizNotStartedYet: String,
-    val quizEndedLocked: String,
-    val quizAttachImageAction: String,
-    val addOptionAction: String,
-    val quizAntiCheatWarning: String,
-    val quizCancelledViolationTitle: String,
-    val quizCancelledViolationBadge: String,
-    val resetCancelledAttemptAction: String,
-    val optionWord: String,
-    val inAppPreviewTitle: String,
-    val openExternallyAction: String,
-    val aiSourceAuto: String,
-    val aiSourceNone: String,
-    val aiSourcesPickerTitle: String,
-    val aiSourcesUsedPrefix: String,
-    val manageStorageVault: String,
-    val storageVaultSubtitle: String,
-    val addStorageSource: String,
-    val editStorageSource: String,
-    val noStorageSourcesYet: String,
-    val saveOfflineAction: String,
-    val offlineReadyBadge: String,
-    val openOfflineAction: String,
-    val removeOfflineAction: String,
-    val saveAllOfflineAction: String,
-    val offlineOnlyFilter: String,
+interface UniCoreStrings {
+    val language: AppLanguage
+    val languageName: String
+    val switchLanguageShort: String
+    val appName: String
+    val appSubtitle: String
+    val continueWithGoogle: String
+    val roleStudent: String
+    val roleAdmin: String
+    val roleSuperAdmin: String
+    val navCourses: String
+    val navQuizzes: String
+    val navTutor: String
+    val navFiles: String
+    val navAccount: String
+    val themeSystem: String
+    val themeDark: String
+    val themeLight: String
+    val languageLabel: String
+    val themeLabel: String
+    val appearanceCardTitle: String
+    val searchCoursesHint: String
+    val allTypes: String
+    val publishCourse: String
+    val noCoursesTitle: String
+    val noCoursesStudentSub: String
+    val noCoursesAdminSub: String
+    val openResource: String
+    val deleteLabel: String
+    val byInstructor: String
+    val courseTitleLabel: String
+    val courseDescLabel: String
+    val courseLinkLabel: String
+    val publishAction: String
+    val cancelAction: String
+    val quizzesTitle: String
+    val quizzesSubtitle: String
+    val createQuizAction: String
+    val noQuizzesTitle: String
+    val noQuizzesStudentSub: String
+    val noQuizzesAdminSub: String
+    val takeQuizAction: String
+    val submittedLocked: String
+    val mySubmissionsTitle: String
+    val adminGradingTitle: String
+    val noAttemptsYet: String
+    val autoGradeAction: String
+    val verifiedScoreLabel: String
+    val minutesShort: String
+    val submitQuizAction: String
+    val questionWord: String
+    val ofWord: String
+    val nextQuestion: String
+    val prevQuestion: String
+    val selectCourseLabel: String
+    val durationLabel: String
+    val addQuestionAction: String
+    val saveQuizAction: String
+    val tutorBannerTitle: String
+    val tutorBannerSubtitle: String
+    val dailyAiQuota: String
+    val askPromptLabel: String
+    val askPromptPlaceholder: String
+    val askTutorButton: String
+    val tutorIdleTitle: String
+    val tutorIdleSub: String
+    val tutorConnecting: String
+    val copyAnswer: String
+    val clearLabel: String
+    val quickPrompt1: String
+    val quickPrompt2: String
+    val quickPrompt3: String
+    val filesVaultTitle: String
+    val filesVaultSub: String
+    val verifyPdf: String
+    val verifyImage: String
+    val noFilesTitle: String
+    val noFilesSub: String
+    val notificationsTitle: String
+    val markAllRead: String
+    val noNotificationsTitle: String
+    val noNotificationsSub: String
+    val sendNotificationTitle: String
+    val notificationTitleLabel: String
+    val notificationBodyLabel: String
+    val sendToAllLabel: String
+    val sendAction: String
+    val enableSystemNotifications: String
+    val notificationsEnabledLabel: String
+    val signOutAction: String
+    val dailyWritesLabel: String
+    val accountsSectionTitle: String
+    val accountsSectionSub: String
+    val addAccountAction: String
+    val inviteEmailLabel: String
+    val inviteNameLabel: String
+    val selectRoleLabel: String
+    val registeredUsersTitle: String
+    val searchUsersHint: String
+    val promoteToAdmin: String
+    val demoteToStudent: String
+    val pendingInvitesTitle: String
+    val pendingStatus: String
+    val claimedStatus: String
+    val revokeInvite: String
+    val governanceTitle: String
+    val enableAiTutorSwitch: String
+    val emergencyZeroCostLock: String
+    val aiCapPerDay: String
+    val writesCapPerDay: String
+    val savePolicyButton: String
+    val auditLogsTitle: String
+    val auditLogsSubtitle: String
+    val loadingText: String
+    val attachPdfButton: String
+    val attachImageButton: String
+    val uploadFileHint: String
+    val downloadAndOpenFile: String
+    val downloadingLabel: String
+    val optionalLinkAndNotes: String
+    val driveSyncTitle: String
+    val driveSyncSubtitle: String
+    val linkDriveFolder: String
+    val driveFolderTitleLabel: String
+    val driveFolderUrlLabel: String
+    val driveSharingNote: String
+    val refreshDrive: String
+    val noDriveFilesYet: String
+    val accountStatusActive: String
+    val accountStatusDisabled: String
+    val disableAccountAction: String
+    val enableAccountAction: String
+    val accountSuspendedTitle: String
+    val accountSuspendedBody: String
+    val stopAiAction: String
+    val supportSectionTitle: String
+    val contactAdminAction: String
+    val contactSuperAdminAction: String
+    val studentInquiriesTitle: String
+    val adminToSuperInboxTitle: String
+    val mySentMessagesTitle: String
+    val supportSubjectLabel: String
+    val supportBodyLabel: String
+    val replyAction: String
+    val replyHint: String
+    val statusOpen: String
+    val statusReplied: String
+    val noSupportMessages: String
+    val departmentsTitle: String
+    val allDepartments: String
+    val allYears: String
+    val addDepartmentAction: String
+    val editDepartmentAction: String
+    val departmentNameLabel: String
+    val studyYearsLabel: String
+    val studyYearsHint: String
+    val selectDepartmentLabel: String
+    val selectYearLabel: String
+    val unassignedDept: String
+    val quickRenewablePreset: String
+    val editCourseAction: String
+    val navChat: String
+    val chatTitle: String
+    val chatSubtitle: String
+    val chatGeneralRoom: String
+    val chatPlaceholder: String
+    val noChatMessages: String
+    val banUserAction: String
+    val unbanUserAction: String
+    val timedBanTitle: String
+    val banReasonLabel: String
+    val bannedUntilTitle: String
+    val bannedUntilBody: String
+    val quizStartLabel: String
+    val quizEndLabel: String
+    val quizScheduleAnytime: String
+    val quizNotStartedYet: String
+    val quizEndedLocked: String
+    val quizAttachImageAction: String
+    val addOptionAction: String
+    val quizAntiCheatWarning: String
+    val quizCancelledViolationTitle: String
+    val quizCancelledViolationBadge: String
+    val resetCancelledAttemptAction: String
+    val optionWord: String
+    val inAppPreviewTitle: String
+    val openExternallyAction: String
+    val aiSourceAuto: String
+    val aiSourceNone: String
+    val aiSourcesPickerTitle: String
+    val aiSourcesUsedPrefix: String
+    val manageStorageVault: String
+    val storageVaultSubtitle: String
+    val addStorageSource: String
+    val editStorageSource: String
+    val noStorageSourcesYet: String
+    val saveOfflineAction: String
+    val offlineReadyBadge: String
+    val openOfflineAction: String
+    val removeOfflineAction: String
+    val saveAllOfflineAction: String
+    val offlineOnlyFilter: String
     // UniCore 17-point upgrade strings
-    val navDue: String,
-    val navCampus: String,
-    val favoritesFilter: String,
-    val mySectionFilter: String,
-    val sectionLabel: String,
-    val videoUrlLabel: String,
-    val videoTitleLabel: String,
-    val watchVideoAction: String,
-    val placementTitle: String,
-    val placementSubtitle: String,
-    val placementDepartmentHint: String,
-    val placementYearHint: String,
-    val placementSectionHint: String,
-    val savePlacementAction: String,
-    val editPlacementAction: String,
-    val myAcademicInfoLabel: String,
-    val assignmentsTitle: String,
-    val assignmentsSubtitle: String,
-    val addAssignmentAction: String,
-    val allAssignmentsFilter: String,
-    val pendingAssignmentsFilter: String,
-    val doneAssignmentsFilter: String,
-    val classroomFilter: String,
-    val dueInPrefix: String,
-    val overdueBadge: String,
-    val completedBadge: String,
-    val dueSoonBadge: String,
-    val markDoneAction: String,
-    val markPendingAction: String,
-    val noAssignmentsTitle: String,
-    val noAssignmentsSub: String,
-    val connectClassroomAction: String,
-    val classroomConnectedBadge: String,
-    val importClassroomAction: String,
-    val classroomImportHint: String,
-    val classroomCourseNameLabel: String,
-    val dueHoursFromNowLabel: String,
-    val openInClassroom: String,
-    val campusScheduleTab: String,
-    val campusZoomTab: String,
-    val campusInstructionsTab: String,
-    val campusTutorialTab: String,
-    val campusFunTab: String,
-    val scheduleTitle: String,
-    val addScheduleAction: String,
-    val scheduleTypeLecture: String,
-    val scheduleTypeSection: String,
-    val scheduleTypeAssignment: String,
-    val scheduleTypeExam: String,
-    val startTimeLabel: String,
-    val endTimeLabel: String,
-    val locationHallLabel: String,
-    val noScheduleTitle: String,
-    val noScheduleSub: String,
-    val zoomTitle: String,
-    val createZoomAction: String,
-    val joinZoomAction: String,
-    val liveNowBadge: String,
-    val upcomingBadge: String,
-    val endedBadge: String,
-    val noZoomTitle: String,
-    val noZoomSub: String,
-    val zoomTopicLabel: String,
-    val zoomUrlLabel: String,
-    val instructionsTitle: String,
-    val addInstructionAction: String,
-    val priorityNormal: String,
-    val priorityImportant: String,
-    val priorityPinned: String,
-    val noInstructionsTitle: String,
-    val noInstructionsSub: String,
-    val tutorialTitle: String,
-    val tutorialSubtitle: String,
-    val watchTutorialButton: String,
-    val tutorialNotSetYet: String,
-    val editTutorialVideoUrl: String,
-    val editTutorialVideoTitle: String,
-    val forFunTitle: String,
-    val forFunSubtitle: String,
-    val pomodoroTitle: String,
-    val pomodoroStart: String,
-    val pomodoroPause: String,
-    val pomodoroReset: String,
-    val triviaTitle: String,
-    val triviaNextQuestion: String,
-    val triviaScoreLabel: String,
-    val sectionMessagesTab: String,
-    val departmentRoomsTab: String,
-    val sectionMessagesTitle: String,
-    val sectionAnnouncementType: String,
-    val sectionPinnedBadge: String,
-    val noSectionMessages: String,
-    val soundNotificationsLabel: String,
-    val testSoundAction: String,
-    val promoteToSuperAdmin: String,
+    val navDue: String
+    val navCampus: String
+    val favoritesFilter: String
+    val mySectionFilter: String
+    val sectionLabel: String
+    val videoUrlLabel: String
+    val videoTitleLabel: String
+    val watchVideoAction: String
+    val placementTitle: String
+    val placementSubtitle: String
+    val placementDepartmentHint: String
+    val placementYearHint: String
+    val placementSectionHint: String
+    val savePlacementAction: String
+    val editPlacementAction: String
+    val myAcademicInfoLabel: String
+    val assignmentsTitle: String
+    val assignmentsSubtitle: String
+    val addAssignmentAction: String
+    val allAssignmentsFilter: String
+    val pendingAssignmentsFilter: String
+    val doneAssignmentsFilter: String
+    val classroomFilter: String
+    val dueInPrefix: String
+    val overdueBadge: String
+    val completedBadge: String
+    val dueSoonBadge: String
+    val markDoneAction: String
+    val markPendingAction: String
+    val noAssignmentsTitle: String
+    val noAssignmentsSub: String
+    val connectClassroomAction: String
+    val classroomConnectedBadge: String
+    val importClassroomAction: String
+    val classroomImportHint: String
+    val classroomCourseNameLabel: String
+    val dueHoursFromNowLabel: String
+    val openInClassroom: String
+    val campusScheduleTab: String
+    val campusZoomTab: String
+    val campusInstructionsTab: String
+    val campusTutorialTab: String
+    val campusFunTab: String
+    val scheduleTitle: String
+    val addScheduleAction: String
+    val scheduleTypeLecture: String
+    val scheduleTypeSection: String
+    val scheduleTypeAssignment: String
+    val scheduleTypeExam: String
+    val startTimeLabel: String
+    val endTimeLabel: String
+    val locationHallLabel: String
+    val noScheduleTitle: String
+    val noScheduleSub: String
+    val zoomTitle: String
+    val createZoomAction: String
+    val joinZoomAction: String
+    val liveNowBadge: String
+    val upcomingBadge: String
+    val endedBadge: String
+    val noZoomTitle: String
+    val noZoomSub: String
+    val zoomTopicLabel: String
+    val zoomUrlLabel: String
+    val instructionsTitle: String
+    val addInstructionAction: String
+    val priorityNormal: String
+    val priorityImportant: String
+    val priorityPinned: String
+    val noInstructionsTitle: String
+    val noInstructionsSub: String
+    val tutorialTitle: String
+    val tutorialSubtitle: String
+    val watchTutorialButton: String
+    val tutorialNotSetYet: String
+    val editTutorialVideoUrl: String
+    val editTutorialVideoTitle: String
+    val forFunTitle: String
+    val forFunSubtitle: String
+    val pomodoroTitle: String
+    val pomodoroStart: String
+    val pomodoroPause: String
+    val pomodoroReset: String
+    val triviaTitle: String
+    val triviaNextQuestion: String
+    val triviaScoreLabel: String
+    val sectionMessagesTab: String
+    val departmentRoomsTab: String
+    val sectionMessagesTitle: String
+    val sectionAnnouncementType: String
+    val sectionPinnedBadge: String
+    val noSectionMessages: String
+    val soundNotificationsLabel: String
+    val testSoundAction: String
+    val promoteToSuperAdmin: String
     val demoteToAdmin: String
-)
+}
 
-val EnglishStrings = UniCoreStrings(
-    language = AppLanguage.ENGLISH,
-    languageName = "English",
-    switchLanguageShort = "العربية",
-    appName = "UniCore",
-    appSubtitle = "Your smart university portal for courses, quizzes & AI study",
-    continueWithGoogle = "Continue with Google",
-    roleStudent = "Student",
-    roleAdmin = "Admin",
-    roleSuperAdmin = "Super Admin",
-    navCourses = "Courses",
-    navQuizzes = "Quizzes",
-    navTutor = "AI Tutor",
-    navFiles = "Files",
-    navAccount = "Account",
-    themeSystem = "Auto",
-    themeDark = "Dark",
-    themeLight = "Light",
-    languageLabel = "App Language",
-    themeLabel = "Appearance Theme",
-    appearanceCardTitle = "Language, Theme & Alerts",
-    searchCoursesHint = "Search courses...",
-    allTypes = "All",
-    publishCourse = "Add Course",
-    noCoursesTitle = "No Courses Yet",
-    noCoursesStudentSub = "Courses published by your instructors will appear here.",
-    noCoursesAdminSub = "Tap 'Add Course' to publish materials or OneDrive links.",
-    openResource = "Open Material",
-    deleteLabel = "Delete",
-    byInstructor = "By",
-    courseTitleLabel = "Course Title",
-    courseDescLabel = "Description",
-    courseLinkLabel = "Study Link (HTTPS / OneDrive, optional)",
-    publishAction = "Publish",
-    cancelAction = "Cancel",
-    quizzesTitle = "Quizzes & Assessments",
-    quizzesSubtitle = "Timed assessments with instant instructor grading.",
-    createQuizAction = "Create Quiz",
-    noQuizzesTitle = "No Quizzes Yet",
-    noQuizzesStudentSub = "Active quizzes from your courses will appear here.",
-    noQuizzesAdminSub = "Publish a course first, then tap 'Create Quiz'.",
-    takeQuizAction = "Start Quiz",
-    submittedLocked = "Submitted",
-    mySubmissionsTitle = "My Grades & Submissions",
-    adminGradingTitle = "Grading Queue",
-    noAttemptsYet = "No quiz submissions yet.",
-    autoGradeAction = "Grade Now",
-    verifiedScoreLabel = "Score",
-    minutesShort = "min",
-    submitQuizAction = "Submit Answers",
-    questionWord = "Question",
-    ofWord = "of",
-    nextQuestion = "Next",
-    prevQuestion = "Back",
-    selectCourseLabel = "Course",
-    durationLabel = "Duration (min)",
-    addQuestionAction = "+ Add Question",
-    saveQuizAction = "Save Quiz",
-    tutorBannerTitle = "UniCore Study Tutor",
-    tutorBannerSubtitle = "Smart Academic Assistant",
-    dailyAiQuota = "Daily Free AI Usage",
-    askPromptLabel = "Ask anything about your courses",
-    askPromptPlaceholder = "Summarize today's lecture or explain a concept...",
-    askTutorButton = "Ask Tutor",
-    tutorIdleTitle = "Ask Your AI Tutor",
-    tutorIdleSub = "Choose a quick topic above or type your own study question.",
-    tutorConnecting = "Thinking...",
-    copyAnswer = "Copy",
-    clearLabel = "Clear",
-    quickPrompt1 = "Summarize key concepts in bullet points",
-    quickPrompt2 = "Give me 3 practice questions",
-    quickPrompt3 = "Explain this simply with an example",
-    filesVaultTitle = "Academic File Vault",
-    filesVaultSub = "Safely verify and store PDFs and lecture images on your device.",
-    verifyPdf = "Add PDF",
-    verifyImage = "Add Image",
-    noFilesTitle = "No Saved Files",
-    noFilesSub = "Select a PDF or image to verify and keep it organized here.",
-    notificationsTitle = "Notifications",
-    markAllRead = "Mark all read",
-    noNotificationsTitle = "You're All Caught Up",
-    noNotificationsSub = "Course announcements, new quizzes, and grades will appear here.",
-    sendNotificationTitle = "Send Announcement",
-    notificationTitleLabel = "Notification Title",
-    notificationBodyLabel = "Message",
-    sendToAllLabel = "Broadcast to All Users",
-    sendAction = "Send",
-    enableSystemNotifications = "Enable Phone Notifications",
-    notificationsEnabledLabel = "Phone notifications active",
-    signOutAction = "Sign Out",
-    dailyWritesLabel = "Daily Sync Activity",
-    accountsSectionTitle = "Accounts & Role Management",
-    accountsSectionSub = "Pre-add Student or Admin emails, or promote signed-in users.",
-    addAccountAction = "Add Account",
-    inviteEmailLabel = "Google Email Address",
-    inviteNameLabel = "Full Name",
-    selectRoleLabel = "Assign Role",
-    registeredUsersTitle = "Registered Users",
-    searchUsersHint = "Search users by name...",
-    promoteToAdmin = "Make Admin",
-    demoteToStudent = "Set Student",
-    pendingInvitesTitle = "Added / Pending Accounts",
-    pendingStatus = "Pending Sign-In",
-    claimedStatus = "Active",
-    revokeInvite = "Remove",
-    governanceTitle = "Super Admin Controls",
-    enableAiTutorSwitch = "Enable AI Tutor",
-    emergencyZeroCostLock = "Zero-Cost Safe Lock (Pause Writes)",
-    aiCapPerDay = "AI Cap/Day",
-    writesCapPerDay = "Writes Cap/Day",
-    savePolicyButton = "Save Settings",
-    auditLogsTitle = "Security Audit Logs",
-    auditLogsSubtitle = "Immutable activity history restricted exclusively to Super Admin.",
-    loadingText = "Loading...",
-    attachPdfButton = "Upload PDF",
-    attachImageButton = "Upload Image",
-    uploadFileHint = "Attach a PDF or image directly (up to 2 MB), or add an optional external link.",
-    downloadAndOpenFile = "Open / Download",
-    downloadingLabel = "Downloading...",
-    optionalLinkAndNotes = "External Link (Optional)",
-    driveSyncTitle = "Course Files Library",
-    driveSyncSubtitle = "Uploaded study files and lectures ready to open or download directly.",
-    linkDriveFolder = "Manage Storage",
-    driveFolderTitleLabel = "Storage Label",
-    driveFolderUrlLabel = "Cloud Storage Folder URL",
-    driveSharingNote = "Super Admin only: link a shared Drive folder as background storage. Students only see its files natively in-app.",
-    refreshDrive = "Refresh",
-    noDriveFilesYet = "No study files available in this section yet.",
-    accountStatusActive = "Active",
-    accountStatusDisabled = "Disabled",
-    disableAccountAction = "Disable",
-    enableAccountAction = "Enable",
-    accountSuspendedTitle = "Account Temporarily Disabled",
-    accountSuspendedBody = "A Super Admin temporarily disabled this account without deleting your data. Please contact administration to restore access.",
-    stopAiAction = "Cancel",
-    supportSectionTitle = "Support & Messaging",
-    contactAdminAction = "Message Admin",
-    contactSuperAdminAction = "Message Super Admin",
-    studentInquiriesTitle = "Student Messages",
-    adminToSuperInboxTitle = "Admin Messages",
-    mySentMessagesTitle = "My Messages",
-    supportSubjectLabel = "Subject",
-    supportBodyLabel = "Message",
-    replyAction = "Send Reply",
-    replyHint = "Write your reply...",
-    statusOpen = "Pending",
-    statusReplied = "Replied",
-    noSupportMessages = "No messages yet.",
-    departmentsTitle = "Departments & Study Years",
-    allDepartments = "All Departments",
-    allYears = "All Years",
-    addDepartmentAction = "Add Dept",
-    editDepartmentAction = "Edit Department",
-    departmentNameLabel = "Department Name (e.g. Renewable Energy)",
-    studyYearsLabel = "Study Years / Levels (one per line or comma)",
-    studyYearsHint = "Year 1, Year 2, Year 3, Year 4",
-    selectDepartmentLabel = "Department (Optional)",
-    selectYearLabel = "Academic Year",
-    unassignedDept = "General",
-    quickRenewablePreset = "Add 'Renewable Energy (Years 1-4)'",
-    editCourseAction = "Edit",
-    navChat = "Chat",
-    chatTitle = "Student & Department Chat",
-    chatSubtitle = "Collaborate with classmates by Department & Academic Year.",
-    chatGeneralRoom = "General Hall",
-    chatPlaceholder = "Write a message...",
-    noChatMessages = "No messages in this room yet. Say hello!",
-    banUserAction = "Timed Ban",
-    unbanUserAction = "Unban",
-    timedBanTitle = "Temporary Timed Ban",
-    banReasonLabel = "Ban Reason (optional)",
-    bannedUntilTitle = "Account Temporarily Banned",
-    bannedUntilBody = "Access is paused until:",
-    quizStartLabel = "Opens At",
-    quizEndLabel = "Closes At",
-    quizScheduleAnytime = "Always Open",
-    quizNotStartedYet = "Not Started Yet",
-    quizEndedLocked = "Window Closed",
-    quizAttachImageAction = "Attach Quiz Image",
-    addOptionAction = "+ Option",
-    quizAntiCheatWarning = "Anti-Cheat Active: Leaving the app or switching windows will immediately cancel your quiz.",
-    quizCancelledViolationTitle = "Quiz Cancelled",
-    quizCancelledViolationBadge = "Cancelled (Violation)",
-    resetCancelledAttemptAction = "Unlock Attempt",
-    optionWord = "Option",
-    inAppPreviewTitle = "In-App File Viewer",
-    openExternallyAction = "Open with External App",
-    aiSourceAuto = "Auto from Uploaded Files",
-    aiSourceNone = "General (No File)",
-    aiSourcesPickerTitle = "Study File Source",
-    aiSourcesUsedPrefix = "Source",
-    manageStorageVault = "File Storage (Super Admin)",
-    storageVaultSubtitle = "Manage linked cloud storage folders. Only Super Admin can view, edit, or delete storage links.",
-    addStorageSource = "Add Storage Link",
-    editStorageSource = "Edit Storage Link",
-    noStorageSourcesYet = "No storage folders connected yet.",
-    saveOfflineAction = "Save Offline",
-    offlineReadyBadge = "Offline Ready",
-    openOfflineAction = "Open Offline",
-    removeOfflineAction = "Remove Offline Copy",
-    saveAllOfflineAction = "Save All Offline",
-    offlineOnlyFilter = "Offline Ready",
-    navDue = "Due",
-    navCampus = "Campus",
-    favoritesFilter = "Favorites",
-    mySectionFilter = "My Group",
-    sectionLabel = "Section (e.g. S1)",
-    videoUrlLabel = "Lecture Video URL (YouTube / HTTPS)",
-    videoTitleLabel = "Video Title (optional)",
-    watchVideoAction = "Watch Lecture",
-    placementTitle = "Select Your Academic Group",
-    placementSubtitle = "Choose your department, academic year, and section so UniCore shows only your courses, schedule, and alerts.",
-    placementDepartmentHint = "Department (e.g. Renewable Energy)",
-    placementYearHint = "Academic Year",
-    placementSectionHint = "Section (e.g. Section 1)",
-    savePlacementAction = "Save & Continue",
-    editPlacementAction = "Change Year / Section",
-    myAcademicInfoLabel = "Academic Group",
-    assignmentsTitle = "My Assignments",
-    assignmentsSubtitle = "App coursework & Google Classroom deadlines in one organized place.",
-    addAssignmentAction = "Add Assignment",
-    allAssignmentsFilter = "All",
-    pendingAssignmentsFilter = "Pending",
-    doneAssignmentsFilter = "Done",
-    classroomFilter = "Classroom",
-    dueInPrefix = "Due",
-    overdueBadge = "Overdue",
-    completedBadge = "Completed",
-    dueSoonBadge = "Due Soon",
-    markDoneAction = "Mark Done",
-    markPendingAction = "Reopen",
-    noAssignmentsTitle = "No Assignments Due",
-    noAssignmentsSub = "You're caught up! New assignments or Google Classroom syncs appear here.",
-    connectClassroomAction = "Sync Classroom",
-    classroomConnectedBadge = "Classroom Synced",
-    importClassroomAction = "Import Classroom Task",
-    classroomImportHint = "Connect your Google Classroom coursework or log a Classroom task into My Assignments with 24h auto-reminders.",
-    classroomCourseNameLabel = "Classroom Course Name",
-    dueHoursFromNowLabel = "Deadline (hours from now)",
-    openInClassroom = "Open in Classroom",
-    campusScheduleTab = "Schedule",
-    campusZoomTab = "Zoom Live",
-    campusInstructionsTab = "Notices",
-    campusTutorialTab = "How-To",
-    campusFunTab = "For Fun",
-    scheduleTitle = "Section Schedule",
-    addScheduleAction = "Add Slot",
-    scheduleTypeLecture = "Lecture",
-    scheduleTypeSection = "Section",
-    scheduleTypeAssignment = "Assignment",
-    scheduleTypeExam = "Exam",
-    startTimeLabel = "Start (e.g. 09:00 AM)",
-    endTimeLabel = "End (e.g. 11:00 AM)",
-    locationHallLabel = "Hall / Room / Online",
-    noScheduleTitle = "No Schedule Slots Yet",
-    noScheduleSub = "Weekly lectures and section timetables appear here once published.",
-    zoomTitle = "Live Zoom Lectures",
-    createZoomAction = "Host Zoom",
-    joinZoomAction = "Join Live",
-    liveNowBadge = "LIVE NOW",
-    upcomingBadge = "Upcoming",
-    endedBadge = "Ended",
-    noZoomTitle = "No Live Lectures Scheduled",
-    noZoomSub = "Upcoming Zoom sessions for your year and section will appear here.",
-    zoomTopicLabel = "Topic / Notes",
-    zoomUrlLabel = "Zoom Meeting Link (https://...)",
-    instructionsTitle = "Instructions for Everyone",
-    addInstructionAction = "New Notice",
-    priorityNormal = "General",
-    priorityImportant = "Important",
-    priorityPinned = "Pinned",
-    noInstructionsTitle = "No Instructions Yet",
-    noInstructionsSub = "Campus-wide & group announcements appear here.",
-    tutorialTitle = "How to Use UniCore",
-    tutorialSubtitle = "Watch the official walkthrough video & quick tips to get the most out of every feature.",
-    watchTutorialButton = "Watch Tutorial Video",
-    tutorialNotSetYet = "Tutorial video link not configured yet. A Super Admin can set it in Account Governance.",
-    editTutorialVideoUrl = "App Tutorial Video URL (HTTPS)",
-    editTutorialVideoTitle = "Tutorial Video Title",
-    forFunTitle = "Student Break Zone",
-    forFunSubtitle = "Recharge between lectures with quick brain trivia & a 25/5 Pomodoro focus timer.",
-    pomodoroTitle = "Study Focus Timer (Pomodoro)",
-    pomodoroStart = "Start Focus",
-    pomodoroPause = "Pause",
-    pomodoroReset = "Reset",
-    triviaTitle = "Quick Academic & Tech Trivia",
-    triviaNextQuestion = "Next Question",
-    triviaScoreLabel = "Streak",
-    sectionMessagesTab = "Section Feed",
-    departmentRoomsTab = "Dept Chat",
-    sectionMessagesTitle = "Section Messages & Alerts",
-    sectionAnnouncementType = "Section Notice",
-    sectionPinnedBadge = "Pinned",
-    noSectionMessages = "No messages for this section yet.",
-    soundNotificationsLabel = "UniCore Chime Sound",
-    testSoundAction = "Test Sound",
-    promoteToSuperAdmin = "Make Super Admin",
-    demoteToAdmin = "Set Admin"
-)
+@Immutable
+object EnglishStrings : UniCoreStrings {
+    override val language = AppLanguage.ENGLISH
+    override val languageName = "English"
+    override val switchLanguageShort = "العربية"
+    override val appName = "UniCore"
+    override val appSubtitle = "Your smart university portal for courses, quizzes & AI study"
+    override val continueWithGoogle = "Continue with Google"
+    override val roleStudent = "Student"
+    override val roleAdmin = "Admin"
+    override val roleSuperAdmin = "Super Admin"
+    override val navCourses = "Courses"
+    override val navQuizzes = "Quizzes"
+    override val navTutor = "AI Tutor"
+    override val navFiles = "Files"
+    override val navAccount = "Account"
+    override val themeSystem = "Auto"
+    override val themeDark = "Dark"
+    override val themeLight = "Light"
+    override val languageLabel = "App Language"
+    override val themeLabel = "Appearance Theme"
+    override val appearanceCardTitle = "Language, Theme & Alerts"
+    override val searchCoursesHint = "Search courses..."
+    override val allTypes = "All"
+    override val publishCourse = "Add Course"
+    override val noCoursesTitle = "No Courses Yet"
+    override val noCoursesStudentSub = "Courses published by your instructors will appear here."
+    override val noCoursesAdminSub = "Tap 'Add Course' to publish materials or OneDrive links."
+    override val openResource = "Open Material"
+    override val deleteLabel = "Delete"
+    override val byInstructor = "By"
+    override val courseTitleLabel = "Course Title"
+    override val courseDescLabel = "Description"
+    override val courseLinkLabel = "Study Link (HTTPS / OneDrive, optional)"
+    override val publishAction = "Publish"
+    override val cancelAction = "Cancel"
+    override val quizzesTitle = "Quizzes & Assessments"
+    override val quizzesSubtitle = "Timed assessments with instant instructor grading."
+    override val createQuizAction = "Create Quiz"
+    override val noQuizzesTitle = "No Quizzes Yet"
+    override val noQuizzesStudentSub = "Active quizzes from your courses will appear here."
+    override val noQuizzesAdminSub = "Publish a course first, then tap 'Create Quiz'."
+    override val takeQuizAction = "Start Quiz"
+    override val submittedLocked = "Submitted"
+    override val mySubmissionsTitle = "My Grades & Submissions"
+    override val adminGradingTitle = "Grading Queue"
+    override val noAttemptsYet = "No quiz submissions yet."
+    override val autoGradeAction = "Grade Now"
+    override val verifiedScoreLabel = "Score"
+    override val minutesShort = "min"
+    override val submitQuizAction = "Submit Answers"
+    override val questionWord = "Question"
+    override val ofWord = "of"
+    override val nextQuestion = "Next"
+    override val prevQuestion = "Back"
+    override val selectCourseLabel = "Course"
+    override val durationLabel = "Duration (min)"
+    override val addQuestionAction = "+ Add Question"
+    override val saveQuizAction = "Save Quiz"
+    override val tutorBannerTitle = "UniCore Study Tutor"
+    override val tutorBannerSubtitle = "Smart Academic Assistant"
+    override val dailyAiQuota = "Daily Free AI Usage"
+    override val askPromptLabel = "Ask anything about your courses"
+    override val askPromptPlaceholder = "Summarize today's lecture or explain a concept..."
+    override val askTutorButton = "Ask Tutor"
+    override val tutorIdleTitle = "Ask Your AI Tutor"
+    override val tutorIdleSub = "Choose a quick topic above or type your own study question."
+    override val tutorConnecting = "Thinking..."
+    override val copyAnswer = "Copy"
+    override val clearLabel = "Clear"
+    override val quickPrompt1 = "Summarize key concepts in bullet points"
+    override val quickPrompt2 = "Give me 3 practice questions"
+    override val quickPrompt3 = "Explain this simply with an example"
+    override val filesVaultTitle = "Academic File Vault"
+    override val filesVaultSub = "Safely verify and store PDFs and lecture images on your device."
+    override val verifyPdf = "Add PDF"
+    override val verifyImage = "Add Image"
+    override val noFilesTitle = "No Saved Files"
+    override val noFilesSub = "Select a PDF or image to verify and keep it organized here."
+    override val notificationsTitle = "Notifications"
+    override val markAllRead = "Mark all read"
+    override val noNotificationsTitle = "You're All Caught Up"
+    override val noNotificationsSub = "Course announcements, new quizzes, and grades will appear here."
+    override val sendNotificationTitle = "Send Announcement"
+    override val notificationTitleLabel = "Notification Title"
+    override val notificationBodyLabel = "Message"
+    override val sendToAllLabel = "Broadcast to All Users"
+    override val sendAction = "Send"
+    override val enableSystemNotifications = "Enable Phone Notifications"
+    override val notificationsEnabledLabel = "Phone notifications active"
+    override val signOutAction = "Sign Out"
+    override val dailyWritesLabel = "Daily Sync Activity"
+    override val accountsSectionTitle = "Accounts & Role Management"
+    override val accountsSectionSub = "Pre-add Student or Admin emails, or promote signed-in users."
+    override val addAccountAction = "Add Account"
+    override val inviteEmailLabel = "Google Email Address"
+    override val inviteNameLabel = "Full Name"
+    override val selectRoleLabel = "Assign Role"
+    override val registeredUsersTitle = "Registered Users"
+    override val searchUsersHint = "Search users by name..."
+    override val promoteToAdmin = "Make Admin"
+    override val demoteToStudent = "Set Student"
+    override val pendingInvitesTitle = "Added / Pending Accounts"
+    override val pendingStatus = "Pending Sign-In"
+    override val claimedStatus = "Active"
+    override val revokeInvite = "Remove"
+    override val governanceTitle = "Super Admin Controls"
+    override val enableAiTutorSwitch = "Enable AI Tutor"
+    override val emergencyZeroCostLock = "Zero-Cost Safe Lock (Pause Writes)"
+    override val aiCapPerDay = "AI Cap/Day"
+    override val writesCapPerDay = "Writes Cap/Day"
+    override val savePolicyButton = "Save Settings"
+    override val auditLogsTitle = "Security Audit Logs"
+    override val auditLogsSubtitle = "Immutable activity history restricted exclusively to Super Admin."
+    override val loadingText = "Loading..."
+    override val attachPdfButton = "Upload PDF"
+    override val attachImageButton = "Upload Image"
+    override val uploadFileHint = "Attach a PDF or image directly (up to 2 MB), or add an optional external link."
+    override val downloadAndOpenFile = "Open / Download"
+    override val downloadingLabel = "Downloading..."
+    override val optionalLinkAndNotes = "External Link (Optional)"
+    override val driveSyncTitle = "Course Files Library"
+    override val driveSyncSubtitle = "Uploaded study files and lectures ready to open or download directly."
+    override val linkDriveFolder = "Manage Storage"
+    override val driveFolderTitleLabel = "Storage Label"
+    override val driveFolderUrlLabel = "Cloud Storage Folder URL"
+    override val driveSharingNote = "Super Admin only: link a shared Drive folder as background storage. Students only see its files natively in-app."
+    override val refreshDrive = "Refresh"
+    override val noDriveFilesYet = "No study files available in this section yet."
+    override val accountStatusActive = "Active"
+    override val accountStatusDisabled = "Disabled"
+    override val disableAccountAction = "Disable"
+    override val enableAccountAction = "Enable"
+    override val accountSuspendedTitle = "Account Temporarily Disabled"
+    override val accountSuspendedBody = "A Super Admin temporarily disabled this account without deleting your data. Please contact administration to restore access."
+    override val stopAiAction = "Cancel"
+    override val supportSectionTitle = "Support & Messaging"
+    override val contactAdminAction = "Message Admin"
+    override val contactSuperAdminAction = "Message Super Admin"
+    override val studentInquiriesTitle = "Student Messages"
+    override val adminToSuperInboxTitle = "Admin Messages"
+    override val mySentMessagesTitle = "My Messages"
+    override val supportSubjectLabel = "Subject"
+    override val supportBodyLabel = "Message"
+    override val replyAction = "Send Reply"
+    override val replyHint = "Write your reply..."
+    override val statusOpen = "Pending"
+    override val statusReplied = "Replied"
+    override val noSupportMessages = "No messages yet."
+    override val departmentsTitle = "Departments & Study Years"
+    override val allDepartments = "All Departments"
+    override val allYears = "All Years"
+    override val addDepartmentAction = "Add Dept"
+    override val editDepartmentAction = "Edit Department"
+    override val departmentNameLabel = "Department Name (e.g. Renewable Energy)"
+    override val studyYearsLabel = "Study Years / Levels (one per line or comma)"
+    override val studyYearsHint = "Year 1, Year 2, Year 3, Year 4"
+    override val selectDepartmentLabel = "Department (Optional)"
+    override val selectYearLabel = "Academic Year"
+    override val unassignedDept = "General"
+    override val quickRenewablePreset = "Add 'Renewable Energy (Years 1-4)'"
+    override val editCourseAction = "Edit"
+    override val navChat = "Chat"
+    override val chatTitle = "Student & Department Chat"
+    override val chatSubtitle = "Collaborate with classmates by Department & Academic Year."
+    override val chatGeneralRoom = "General Hall"
+    override val chatPlaceholder = "Write a message..."
+    override val noChatMessages = "No messages in this room yet. Say hello!"
+    override val banUserAction = "Timed Ban"
+    override val unbanUserAction = "Unban"
+    override val timedBanTitle = "Temporary Timed Ban"
+    override val banReasonLabel = "Ban Reason (optional)"
+    override val bannedUntilTitle = "Account Temporarily Banned"
+    override val bannedUntilBody = "Access is paused until:"
+    override val quizStartLabel = "Opens At"
+    override val quizEndLabel = "Closes At"
+    override val quizScheduleAnytime = "Always Open"
+    override val quizNotStartedYet = "Not Started Yet"
+    override val quizEndedLocked = "Window Closed"
+    override val quizAttachImageAction = "Attach Quiz Image"
+    override val addOptionAction = "+ Option"
+    override val quizAntiCheatWarning = "Anti-Cheat Active: Leaving the app or switching windows will immediately cancel your quiz."
+    override val quizCancelledViolationTitle = "Quiz Cancelled"
+    override val quizCancelledViolationBadge = "Cancelled (Violation)"
+    override val resetCancelledAttemptAction = "Unlock Attempt"
+    override val optionWord = "Option"
+    override val inAppPreviewTitle = "In-App File Viewer"
+    override val openExternallyAction = "Open with External App"
+    override val aiSourceAuto = "Auto from Uploaded Files"
+    override val aiSourceNone = "General (No File)"
+    override val aiSourcesPickerTitle = "Study File Source"
+    override val aiSourcesUsedPrefix = "Source"
+    override val manageStorageVault = "File Storage (Super Admin)"
+    override val storageVaultSubtitle = "Manage linked cloud storage folders. Only Super Admin can view, edit, or delete storage links."
+    override val addStorageSource = "Add Storage Link"
+    override val editStorageSource = "Edit Storage Link"
+    override val noStorageSourcesYet = "No storage folders connected yet."
+    override val saveOfflineAction = "Save Offline"
+    override val offlineReadyBadge = "Offline Ready"
+    override val openOfflineAction = "Open Offline"
+    override val removeOfflineAction = "Remove Offline Copy"
+    override val saveAllOfflineAction = "Save All Offline"
+    override val offlineOnlyFilter = "Offline Ready"
+    override val navDue = "Due"
+    override val navCampus = "Campus"
+    override val favoritesFilter = "Favorites"
+    override val mySectionFilter = "My Group"
+    override val sectionLabel = "Section (e.g. S1)"
+    override val videoUrlLabel = "Lecture Video URL (YouTube / HTTPS)"
+    override val videoTitleLabel = "Video Title (optional)"
+    override val watchVideoAction = "Watch Lecture"
+    override val placementTitle = "Select Your Academic Group"
+    override val placementSubtitle = "Choose your department, academic year, and section so UniCore shows only your courses, schedule, and alerts."
+    override val placementDepartmentHint = "Department (e.g. Renewable Energy)"
+    override val placementYearHint = "Academic Year"
+    override val placementSectionHint = "Section (e.g. Section 1)"
+    override val savePlacementAction = "Save & Continue"
+    override val editPlacementAction = "Change Year / Section"
+    override val myAcademicInfoLabel = "Academic Group"
+    override val assignmentsTitle = "My Assignments"
+    override val assignmentsSubtitle = "App coursework & Google Classroom deadlines in one organized place."
+    override val addAssignmentAction = "Add Assignment"
+    override val allAssignmentsFilter = "All"
+    override val pendingAssignmentsFilter = "Pending"
+    override val doneAssignmentsFilter = "Done"
+    override val classroomFilter = "Classroom"
+    override val dueInPrefix = "Due"
+    override val overdueBadge = "Overdue"
+    override val completedBadge = "Completed"
+    override val dueSoonBadge = "Due Soon"
+    override val markDoneAction = "Mark Done"
+    override val markPendingAction = "Reopen"
+    override val noAssignmentsTitle = "No Assignments Due"
+    override val noAssignmentsSub = "You're caught up! New assignments or Google Classroom syncs appear here."
+    override val connectClassroomAction = "Sync Classroom"
+    override val classroomConnectedBadge = "Classroom Synced"
+    override val importClassroomAction = "Import Classroom Task"
+    override val classroomImportHint = "Connect your Google Classroom coursework or log a Classroom task into My Assignments with 24h auto-reminders."
+    override val classroomCourseNameLabel = "Classroom Course Name"
+    override val dueHoursFromNowLabel = "Deadline (hours from now)"
+    override val openInClassroom = "Open in Classroom"
+    override val campusScheduleTab = "Schedule"
+    override val campusZoomTab = "Zoom Live"
+    override val campusInstructionsTab = "Notices"
+    override val campusTutorialTab = "How-To"
+    override val campusFunTab = "For Fun"
+    override val scheduleTitle = "Section Schedule"
+    override val addScheduleAction = "Add Slot"
+    override val scheduleTypeLecture = "Lecture"
+    override val scheduleTypeSection = "Section"
+    override val scheduleTypeAssignment = "Assignment"
+    override val scheduleTypeExam = "Exam"
+    override val startTimeLabel = "Start (e.g. 09:00 AM)"
+    override val endTimeLabel = "End (e.g. 11:00 AM)"
+    override val locationHallLabel = "Hall / Room / Online"
+    override val noScheduleTitle = "No Schedule Slots Yet"
+    override val noScheduleSub = "Weekly lectures and section timetables appear here once published."
+    override val zoomTitle = "Live Zoom Lectures"
+    override val createZoomAction = "Host Zoom"
+    override val joinZoomAction = "Join Live"
+    override val liveNowBadge = "LIVE NOW"
+    override val upcomingBadge = "Upcoming"
+    override val endedBadge = "Ended"
+    override val noZoomTitle = "No Live Lectures Scheduled"
+    override val noZoomSub = "Upcoming Zoom sessions for your year and section will appear here."
+    override val zoomTopicLabel = "Topic / Notes"
+    override val zoomUrlLabel = "Zoom Meeting Link (https://...)"
+    override val instructionsTitle = "Instructions for Everyone"
+    override val addInstructionAction = "New Notice"
+    override val priorityNormal = "General"
+    override val priorityImportant = "Important"
+    override val priorityPinned = "Pinned"
+    override val noInstructionsTitle = "No Instructions Yet"
+    override val noInstructionsSub = "Campus-wide & group announcements appear here."
+    override val tutorialTitle = "How to Use UniCore"
+    override val tutorialSubtitle = "Watch the official walkthrough video & quick tips to get the most out of every feature."
+    override val watchTutorialButton = "Watch Tutorial Video"
+    override val tutorialNotSetYet = "Tutorial video link not configured yet. A Super Admin can set it in Account Governance."
+    override val editTutorialVideoUrl = "App Tutorial Video URL (HTTPS)"
+    override val editTutorialVideoTitle = "Tutorial Video Title"
+    override val forFunTitle = "Student Break Zone"
+    override val forFunSubtitle = "Recharge between lectures with quick brain trivia & a 25/5 Pomodoro focus timer."
+    override val pomodoroTitle = "Study Focus Timer (Pomodoro)"
+    override val pomodoroStart = "Start Focus"
+    override val pomodoroPause = "Pause"
+    override val pomodoroReset = "Reset"
+    override val triviaTitle = "Quick Academic & Tech Trivia"
+    override val triviaNextQuestion = "Next Question"
+    override val triviaScoreLabel = "Streak"
+    override val sectionMessagesTab = "Section Feed"
+    override val departmentRoomsTab = "Dept Chat"
+    override val sectionMessagesTitle = "Section Messages & Alerts"
+    override val sectionAnnouncementType = "Section Notice"
+    override val sectionPinnedBadge = "Pinned"
+    override val noSectionMessages = "No messages for this section yet."
+    override val soundNotificationsLabel = "UniCore Chime Sound"
+    override val testSoundAction = "Test Sound"
+    override val promoteToSuperAdmin = "Make Super Admin"
+    override val demoteToAdmin = "Set Admin"
+}
 
-val ArabicStrings = UniCoreStrings(
-    language = AppLanguage.ARABIC,
-    languageName = "العربية",
-    switchLanguageShort = "EN",
-    appName = "UniCore",
-    appSubtitle = "بوابتك الجامعية للمقررات والاختبارات والمساعد الذكي",
-    continueWithGoogle = "المتابعة بحساب Google",
-    roleStudent = "طالب",
-    roleAdmin = "أدمن",
-    roleSuperAdmin = "سوبر أدمن",
-    navCourses = "المقررات",
-    navQuizzes = "الاختبارات",
-    navTutor = "المساعد",
-    navFiles = "ملفاتي",
-    navAccount = "حسابي",
-    themeSystem = "تلقائي",
-    themeDark = "داكن",
-    themeLight = "فاتح",
-    languageLabel = "لغة التطبيق",
-    themeLabel = "مظهر التطبيق (الثيم)",
-    appearanceCardTitle = "اللغة والمظهر والإشعارات",
-    searchCoursesHint = "ابحث عن مقرر...",
-    allTypes = "الكل",
-    publishCourse = "إضافة مقرر",
-    noCoursesTitle = "لا توجد مقررات بعد",
-    noCoursesStudentSub = "ستظهر هنا المقررات التي ينشرها المحاضرون.",
-    noCoursesAdminSub = "اضغط «إضافة مقرر» لنشر المواد أو روابط OneDrive.",
-    openResource = "فتح المادة العلمية",
-    deleteLabel = "حذف",
-    byInstructor = "بواسطة",
-    courseTitleLabel = "اسم المقرر",
-    courseDescLabel = "الوصف",
-    courseLinkLabel = "رابط المادة (HTTPS أو OneDrive - اختياري)",
-    publishAction = "نشر",
-    cancelAction = "إلغاء",
-    quizzesTitle = "الاختبارات والتقييمات",
-    quizzesSubtitle = "اختبارات مؤقتة بتصحيح فوري من المحاضر.",
-    createQuizAction = "إنشاء اختبار",
-    noQuizzesTitle = "لا توجد اختبارات بعد",
-    noQuizzesStudentSub = "ستظهر هنا الاختبارات المتاحة لمقرراتك.",
-    noQuizzesAdminSub = "أضف مقرراً أولاً ثم اضغط «إنشاء اختبار».",
-    takeQuizAction = "بدء الاختبار",
-    submittedLocked = "تم التسليم",
-    mySubmissionsTitle = "درجاتي وتسليماتي",
-    adminGradingTitle = "طلبات التصحيح",
-    noAttemptsYet = "لا توجد محاولات مسجلة حتى الآن.",
-    autoGradeAction = "تصحيح الآن",
-    verifiedScoreLabel = "الدرجة",
-    minutesShort = "دقيقة",
-    submitQuizAction = "إرسال الإجابات",
-    questionWord = "سؤال",
-    ofWord = "من",
-    nextQuestion = "التالي",
-    prevQuestion = "السابق",
-    selectCourseLabel = "المقرر",
-    durationLabel = "المدة (بالدقائق)",
-    addQuestionAction = "+ إضافة سؤال",
-    saveQuizAction = "حفظ الاختبار",
-    tutorBannerTitle = "مساعد UniCore الدراسي",
-    tutorBannerSubtitle = "مساعد ذكي مجاني للمذاكرة",
-    dailyAiQuota = "الحد المجاني اليومي للذكاء الاصطناعي",
-    askPromptLabel = "اسأل عن أي جزء في المنهج",
-    askPromptPlaceholder = "لخّص المحاضرة أو اشرح مفهوماً بأسلوب مبسط...",
-    askTutorButton = "اسأل المساعد",
-    tutorIdleTitle = "اسأل المساعد الذكي",
-    tutorIdleSub = "اختر اقتراحاً سريعاً أو اكتب سؤالك الدراسي.",
-    tutorConnecting = "جاري التحضير...",
-    copyAnswer = "نسخ",
-    clearLabel = "مسح",
-    quickPrompt1 = "لخّص المفاهيم الأساسية في نقاط",
-    quickPrompt2 = "اعطني 3 أسئلة تدريبية",
-    quickPrompt3 = "اشرح ببساطة مع مثال عملي",
-    filesVaultTitle = "حافظة الملفات الدراسية",
-    filesVaultSub = "فحص وحفظ ملفات PDF والصور الدراسية بأمان على جهازك.",
-    verifyPdf = "إضافة PDF",
-    verifyImage = "إضافة صورة",
-    noFilesTitle = "لا توجد ملفات محفوظة",
-    noFilesSub = "اختر ملف PDF أو صورة لفحصها وحفظها هنا.",
-    notificationsTitle = "الإشعارات والتنبيهات",
-    markAllRead = "تحديد الكل كمقروء",
-    noNotificationsTitle = "لا توجد إشعارات جديدة",
-    noNotificationsSub = "ستصل هنا تنبيهات المقررات والاختبارات والدرجات.",
-    sendNotificationTitle = "إرسال إشعار جديد",
-    notificationTitleLabel = "عنوان الإشعار",
-    notificationBodyLabel = "نص الإشعار",
-    sendToAllLabel = "إرسال لجميع المستخدمين",
-    sendAction = "إرسال",
-    enableSystemNotifications = "تفعيل إشعارات الهاتف",
-    notificationsEnabledLabel = "إشعارات الهاتف مفعلة",
-    signOutAction = "تسجيل الخروج",
-    dailyWritesLabel = "الاستهلاك اليومي للمزامنة",
-    accountsSectionTitle = "إدارة الحسابات والصلاحيات",
-    accountsSectionSub = "أضف حسابات الطلاب أو الأدمن بالإيميل أو رقّ المستخدمين المسجلين.",
-    addAccountAction = "إضافة حساب",
-    inviteEmailLabel = "البريد الإلكتروني (Google)",
-    inviteNameLabel = "الاسم",
-    selectRoleLabel = "الدور المطلوب",
-    registeredUsersTitle = "المستخدمون المسجلون",
-    searchUsersHint = "ابحث بالاسم...",
-    promoteToAdmin = "ترقية لأدمن",
-    demoteToStudent = "إرجاع لطالب",
-    pendingInvitesTitle = "الحسابات المضافة / المعلقة",
-    pendingStatus = "بانتظار الدخول",
-    claimedStatus = "مفعّل",
-    revokeInvite = "حذف",
-    governanceTitle = "إعدادات السوبر أدمن",
-    enableAiTutorSwitch = "تفعيل المساعد الذكي",
-    emergencyZeroCostLock = "قفل الأمان المجاني (إيقاف الكتابة)",
-    aiCapPerDay = "حد المساعد/يوم",
-    writesCapPerDay = "حد الكتابة/يوم",
-    savePolicyButton = "حفظ الإعدادات",
-    auditLogsTitle = "سجل الأمان والمراقبة",
-    auditLogsSubtitle = "سجل نشاط محمي مخصص للسوبر أدمن فقط.",
-    loadingText = "جاري التحميل...",
-    attachPdfButton = "رفع ملف PDF",
-    attachImageButton = "رفع صورة",
-    uploadFileHint = "اختر ملف PDF أو صورة لرفعه مباشرة (حتى 2 ميجابايت) أو أضف رابطاً اختيارياً.",
-    downloadAndOpenFile = "فتح / تحميل الملف",
-    downloadingLabel = "جاري التحميل...",
-    optionalLinkAndNotes = "رابط خارجي (اختياري)",
-    driveSyncTitle = "مكتبة المقررات والملفات",
-    driveSyncSubtitle = "جميع الملفات والمحاضرات متاحة للمعاينة والتحميل مباشرة داخل التطبيق.",
-    linkDriveFolder = "إدارة مخزن الملفات",
-    driveFolderTitleLabel = "اسم المخزن / الفرقة",
-    driveFolderUrlLabel = "رابط مجلد التخزين السحابي (Drive)",
-    driveSharingNote = "مخصص للسوبر أدمن فقط: يتم سحب الملفات وعرضها للطلاب مباشرة داخل التطبيق دون إظهار رابط Drive.",
-    refreshDrive = "تحديث",
-    noDriveFilesYet = "لا توجد ملفات متاحة في هذا القسم حالياً.",
-    accountStatusActive = "نشط",
-    accountStatusDisabled = "موقوف",
-    disableAccountAction = "إيقاف",
-    enableAccountAction = "تفعيل",
-    accountSuspendedTitle = "تم إيقاف الحساب مؤقتاً",
-    accountSuspendedBody = "قام السوبر أدمن بإيقاف هذا الحساب مؤقتاً دون حذف بياناتك. تواصل مع الإدارة لإعادة تفعيل الحساب.",
-    stopAiAction = "إيقاف",
-    supportSectionTitle = "التواصل والرسائل",
-    contactAdminAction = "تواصل مع الأدمن",
-    contactSuperAdminAction = "تواصل مع السوبر أدمن",
-    studentInquiriesTitle = "رسائل واستفسارات الطلاب",
-    adminToSuperInboxTitle = "رسائل الأدمن للسوبر أدمن",
-    mySentMessagesTitle = "رسائلي المرسلة",
-    supportSubjectLabel = "الموضوع",
-    supportBodyLabel = "نص الرسالة",
-    replyAction = "إرسال الرد",
-    replyHint = "اكتب ردك هنا...",
-    statusOpen = "بانتظار الرد",
-    statusReplied = "تم الرد",
-    noSupportMessages = "لا توجد رسائل بعد.",
-    departmentsTitle = "الأقسام والفرق الدراسية",
-    allDepartments = "كل الأقسام",
-    allYears = "كل الفرق",
-    addDepartmentAction = "إضافة قسم",
-    editDepartmentAction = "تعديل القسم",
-    departmentNameLabel = "اسم القسم (مثلاً: طاقة متجددة)",
-    studyYearsLabel = "الفرق الدراسية (افصل بفاصلة أو سطر)",
-    studyYearsHint = "الفرقة الأولى، الفرقة الثانية، الفرقة الثالثة، الفرقة الرابعة",
-    selectDepartmentLabel = "القسم (اختياري)",
-    selectYearLabel = "الفرقة الدراسية",
-    unassignedDept = "عام",
-    quickRenewablePreset = "إضافة قسم «طاقة متجددة» (١ - ٤)",
-    editCourseAction = "تعديل",
-    navChat = "الشات",
-    chatTitle = "شات الطلاب والتخصصات",
-    chatSubtitle = "تواصل مباشر بين طلاب كل قسم وفرقة بمشاركة الأدمن والسوبر أدمن.",
-    chatGeneralRoom = "الشات العام",
-    chatPlaceholder = "اكتب رسالتك هنا...",
-    noChatMessages = "لا توجد رسائل في هذه الغرفة بعد. ابدأ المحادثة!",
-    banUserAction = "حظر مؤقت",
-    unbanUserAction = "فك الحظر",
-    timedBanTitle = "حظر الحساب لمدة محددة",
-    banReasonLabel = "سبب الحظر (اختياري)",
-    bannedUntilTitle = "الحساب محظور مؤقتاً",
-    bannedUntilBody = "سيتم فك الحظر تلقائياً في:",
-    quizStartLabel = "يبدأ في",
-    quizEndLabel = "ينتهي في",
-    quizScheduleAnytime = "متاح دائماً",
-    quizNotStartedYet = "لم يبدأ بعد",
-    quizEndedLocked = "انتهى الوقت",
-    quizAttachImageAction = "إرفاق صورة للاختبار",
-    addOptionAction = "+ اختيار",
-    quizAntiCheatWarning = "تنبيه المراقبة: الخروج من التطبيق أو فتح تطبيق آخر أثناء الاختبار سيؤدي إلى إلغائه فوراً.",
-    quizCancelledViolationTitle = "تم إلغاء الاختبار",
-    quizCancelledViolationBadge = "ملغي (مخالفة)",
-    resetCancelledAttemptAction = "إعادة السماح",
-    optionWord = "اختيار",
-    inAppPreviewTitle = "عارض الملفات الداخلي",
-    openExternallyAction = "فتح بتطبيق خارجي",
-    aiSourceAuto = "تلقائي من الملفات المرفوعة",
-    aiSourceNone = "عام (بدون ملفات)",
-    aiSourcesPickerTitle = "مصدر الشرح من الملفات",
-    aiSourcesUsedPrefix = "المصدر المرفوع",
-    manageStorageVault = "مخزن الملفات (سوبر أدمن)",
-    storageVaultSubtitle = "إدارة روابط التخزين السحابي. السوبر أدمن فقط يمكنه الإضافة أو التعديل أو الحذف.",
-    addStorageSource = "إضافة رابط مخزن",
-    editStorageSource = "تعديل رابط المخزن",
-    noStorageSourcesYet = "لا توجد مجلدات تخزين مربوطة حالياً.",
-    saveOfflineAction = "تنزيل بدون نت",
-    offlineReadyBadge = "متاح بدون نت",
-    openOfflineAction = "فتح بدون نت",
-    removeOfflineAction = "حذف النسخة المحفوظة",
-    saveAllOfflineAction = "تنزيل الكل بدون نت",
-    offlineOnlyFilter = "المتاح بدون نت",
-    navDue = "اللي عليا",
-    navCampus = "الجامعة",
-    favoritesFilter = "المفضلة",
-    mySectionFilter = "فرقتي",
-    sectionLabel = "السكشن (مثال: S1)",
-    videoUrlLabel = "رابط فيديو المحاضرة (يوتيوب / HTTPS)",
-    videoTitleLabel = "عنوان الفيديو (اختياري)",
-    watchVideoAction = "مشاهدة المحاضرة",
-    placementTitle = "تحديد الفرقة والسكشن",
-    placementSubtitle = "اختر التخصص والفرقة الدراسية والسكشن لتظهر لك موادك وجدولك وإشعاراتك فقط دون تداخل.",
-    placementDepartmentHint = "التخصص / القسم (مثال: طاقة متجددة)",
-    placementYearHint = "الفرقة الدراسية",
-    placementSectionHint = "السكشن (مثال: سكشن 1)",
-    savePlacementAction = "حفظ ومتابعة",
-    editPlacementAction = "تغيير الفرقة أو السكشن",
-    myAcademicInfoLabel = "بياناتي الدراسية",
-    assignmentsTitle = "اللي عليا (التكليفات)",
-    assignmentsSubtitle = "جميع أسينمنتات الكلية ومزامنة Google Classroom في مكان واحد.",
-    addAssignmentAction = "إضافة أسينمنت",
-    allAssignmentsFilter = "الكل",
-    pendingAssignmentsFilter = "قيد التنفيذ",
-    doneAssignmentsFilter = "مكتمل",
-    classroomFilter = "Classroom",
-    dueInPrefix = "الموعد",
-    overdueBadge = "متأخر",
-    completedBadge = "تم التسليم",
-    dueSoonBadge = "قريب التسليم",
-    markDoneAction = "تم الإنجاز",
-    markPendingAction = "إعادة للعمل",
-    noAssignmentsTitle = "لا توجد تكليفات عليك الآن",
-    noAssignmentsSub = "أنت منجز! الأسينمنتات الجديدة ومهام Google Classroom ستظهر هنا.",
-    connectClassroomAction = "ربط Classroom",
-    classroomConnectedBadge = "Classroom متصل",
-    importClassroomAction = "إضافة مهمة من Classroom",
-    classroomImportHint = "اربط مهام Google Classroom في «اللي عليا» لتصلك تنبيهات تلقائية قبل الموعد بـ 24 ساعة.",
-    classroomCourseNameLabel = "اسم المادة في Classroom",
-    dueHoursFromNowLabel = "التسليم بعد (عدد الساعات)",
-    openInClassroom = "فتح في Classroom",
-    campusScheduleTab = "الجدول",
-    campusZoomTab = "Zoom لايف",
-    campusInstructionsTab = "تعليمات للكل",
-    campusTutorialTab = "شرح التطبيق",
-    campusFunTab = "للمتعة",
-    scheduleTitle = "جدول المحاضرات والسكاشن",
-    addScheduleAction = "إضافة موعد",
-    scheduleTypeLecture = "محاضرة",
-    scheduleTypeSection = "سكشن",
-    scheduleTypeAssignment = "أسينمنت",
-    scheduleTypeExam = "امتحان",
-    startTimeLabel = "من (مثال: 09:00 ص)",
-    endTimeLabel = "إلى (مثال: 11:00 ص)",
-    locationHallLabel = "المدرج / المعمل / أونلاين",
-    noScheduleTitle = "لا توجد مواعيد مضافة بعد",
-    noScheduleSub = "سيظهر جدول محاضرات وسكاشن فرقتك هنا فور نشره.",
-    zoomTitle = "محاضرات Zoom المباشرة",
-    createZoomAction = "إضافة لايف Zoom",
-    joinZoomAction = "انضمام للبث",
-    liveNowBadge = "مباشر الآن",
-    upcomingBadge = "قادم",
-    endedBadge = "انتهى",
-    noZoomTitle = "لا توجد محاضرات لايف حالياً",
-    noZoomSub = "محاضرات Zoom المجدولة لفرقتك وسكشنك ستظهر هنا.",
-    zoomTopicLabel = "موضوع المحاضرة",
-    zoomUrlLabel = "رابط اجتماع Zoom (https://...)",
-    instructionsTitle = "تعليمات للكل",
-    addInstructionAction = "نشر تعليمات",
-    priorityNormal = "عام",
-    priorityImportant = "مهم",
-    priorityPinned = "مثبّت",
-    noInstructionsTitle = "لا توجد تعليمات حالياً",
-    noInstructionsSub = "التنبيهات العامة وتنبيهات الفرق والسكاشن تظهر هنا.",
-    tutorialTitle = "فيديو شرح استخدام التطبيق",
-    tutorialSubtitle = "شاهد الفيديو الإرشادي وتعرف على جميع أقسام UniCore بسهولة.",
-    watchTutorialButton = "مشاهدة فيديو الشرح",
-    tutorialNotSetYet = "لم يتم تعيين فيديو شرح بعد. يمكن للسوبر أدمن إضافته من الإعدادات.",
-    editTutorialVideoUrl = "رابط فيديو شرح التطبيق (HTTPS)",
-    editTutorialVideoTitle = "عنوان فيديو الشرح",
-    forFunTitle = "استراحة الطالب",
-    forFunSubtitle = "جدد نشاطك بين المحاضرات بأسئلة ذكاء ومؤقت تركيز بومودورو 25/5.",
-    pomodoroTitle = "مؤقت التركيز (Pomodoro)",
-    pomodoroStart = "بدء التركيز",
-    pomodoroPause = "إيقاف مؤقت",
-    pomodoroReset = "إعادة ضبط",
-    triviaTitle = "أسئلة وتحديات سريعة",
-    triviaNextQuestion = "السؤال التالي",
-    triviaScoreLabel = "النقاط",
-    sectionMessagesTab = "رسائل السكشن",
-    departmentRoomsTab = "شات الفرق",
-    sectionMessagesTitle = "رسائل وتنبيهات السكشن",
-    sectionAnnouncementType = "تنبيه سكشن",
-    sectionPinnedBadge = "مثبّت",
-    noSectionMessages = "لا توجد رسائل لهذا السكشن بعد.",
-    soundNotificationsLabel = "نغمة إشعارات UniCore",
-    testSoundAction = "تجربة الصوت",
-    promoteToSuperAdmin = "ترقية لسوبر أدمن",
-    demoteToAdmin = "تعديل لأدمن"
-)
+@Immutable
+object ArabicStrings : UniCoreStrings {
+    override val language = AppLanguage.ARABIC
+    override val languageName = "العربية"
+    override val switchLanguageShort = "EN"
+    override val appName = "UniCore"
+    override val appSubtitle = "بوابتك الجامعية للمقررات والاختبارات والمساعد الذكي"
+    override val continueWithGoogle = "المتابعة بحساب Google"
+    override val roleStudent = "طالب"
+    override val roleAdmin = "أدمن"
+    override val roleSuperAdmin = "سوبر أدمن"
+    override val navCourses = "المقررات"
+    override val navQuizzes = "الاختبارات"
+    override val navTutor = "المساعد"
+    override val navFiles = "ملفاتي"
+    override val navAccount = "حسابي"
+    override val themeSystem = "تلقائي"
+    override val themeDark = "داكن"
+    override val themeLight = "فاتح"
+    override val languageLabel = "لغة التطبيق"
+    override val themeLabel = "مظهر التطبيق (الثيم)"
+    override val appearanceCardTitle = "اللغة والمظهر والإشعارات"
+    override val searchCoursesHint = "ابحث عن مقرر..."
+    override val allTypes = "الكل"
+    override val publishCourse = "إضافة مقرر"
+    override val noCoursesTitle = "لا توجد مقررات بعد"
+    override val noCoursesStudentSub = "ستظهر هنا المقررات التي ينشرها المحاضرون."
+    override val noCoursesAdminSub = "اضغط «إضافة مقرر» لنشر المواد أو روابط OneDrive."
+    override val openResource = "فتح المادة العلمية"
+    override val deleteLabel = "حذف"
+    override val byInstructor = "بواسطة"
+    override val courseTitleLabel = "اسم المقرر"
+    override val courseDescLabel = "الوصف"
+    override val courseLinkLabel = "رابط المادة (HTTPS أو OneDrive - اختياري)"
+    override val publishAction = "نشر"
+    override val cancelAction = "إلغاء"
+    override val quizzesTitle = "الاختبارات والتقييمات"
+    override val quizzesSubtitle = "اختبارات مؤقتة بتصحيح فوري من المحاضر."
+    override val createQuizAction = "إنشاء اختبار"
+    override val noQuizzesTitle = "لا توجد اختبارات بعد"
+    override val noQuizzesStudentSub = "ستظهر هنا الاختبارات المتاحة لمقرراتك."
+    override val noQuizzesAdminSub = "أضف مقرراً أولاً ثم اضغط «إنشاء اختبار»."
+    override val takeQuizAction = "بدء الاختبار"
+    override val submittedLocked = "تم التسليم"
+    override val mySubmissionsTitle = "درجاتي وتسليماتي"
+    override val adminGradingTitle = "طلبات التصحيح"
+    override val noAttemptsYet = "لا توجد محاولات مسجلة حتى الآن."
+    override val autoGradeAction = "تصحيح الآن"
+    override val verifiedScoreLabel = "الدرجة"
+    override val minutesShort = "دقيقة"
+    override val submitQuizAction = "إرسال الإجابات"
+    override val questionWord = "سؤال"
+    override val ofWord = "من"
+    override val nextQuestion = "التالي"
+    override val prevQuestion = "السابق"
+    override val selectCourseLabel = "المقرر"
+    override val durationLabel = "المدة (بالدقائق)"
+    override val addQuestionAction = "+ إضافة سؤال"
+    override val saveQuizAction = "حفظ الاختبار"
+    override val tutorBannerTitle = "مساعد UniCore الدراسي"
+    override val tutorBannerSubtitle = "مساعد ذكي مجاني للمذاكرة"
+    override val dailyAiQuota = "الحد المجاني اليومي للذكاء الاصطناعي"
+    override val askPromptLabel = "اسأل عن أي جزء في المنهج"
+    override val askPromptPlaceholder = "لخّص المحاضرة أو اشرح مفهوماً بأسلوب مبسط..."
+    override val askTutorButton = "اسأل المساعد"
+    override val tutorIdleTitle = "اسأل المساعد الذكي"
+    override val tutorIdleSub = "اختر اقتراحاً سريعاً أو اكتب سؤالك الدراسي."
+    override val tutorConnecting = "جاري التحضير..."
+    override val copyAnswer = "نسخ"
+    override val clearLabel = "مسح"
+    override val quickPrompt1 = "لخّص المفاهيم الأساسية في نقاط"
+    override val quickPrompt2 = "اعطني 3 أسئلة تدريبية"
+    override val quickPrompt3 = "اشرح ببساطة مع مثال عملي"
+    override val filesVaultTitle = "حافظة الملفات الدراسية"
+    override val filesVaultSub = "فحص وحفظ ملفات PDF والصور الدراسية بأمان على جهازك."
+    override val verifyPdf = "إضافة PDF"
+    override val verifyImage = "إضافة صورة"
+    override val noFilesTitle = "لا توجد ملفات محفوظة"
+    override val noFilesSub = "اختر ملف PDF أو صورة لفحصها وحفظها هنا."
+    override val notificationsTitle = "الإشعارات والتنبيهات"
+    override val markAllRead = "تحديد الكل كمقروء"
+    override val noNotificationsTitle = "لا توجد إشعارات جديدة"
+    override val noNotificationsSub = "ستصل هنا تنبيهات المقررات والاختبارات والدرجات."
+    override val sendNotificationTitle = "إرسال إشعار جديد"
+    override val notificationTitleLabel = "عنوان الإشعار"
+    override val notificationBodyLabel = "نص الإشعار"
+    override val sendToAllLabel = "إرسال لجميع المستخدمين"
+    override val sendAction = "إرسال"
+    override val enableSystemNotifications = "تفعيل إشعارات الهاتف"
+    override val notificationsEnabledLabel = "إشعارات الهاتف مفعلة"
+    override val signOutAction = "تسجيل الخروج"
+    override val dailyWritesLabel = "الاستهلاك اليومي للمزامنة"
+    override val accountsSectionTitle = "إدارة الحسابات والصلاحيات"
+    override val accountsSectionSub = "أضف حسابات الطلاب أو الأدمن بالإيميل أو رقّ المستخدمين المسجلين."
+    override val addAccountAction = "إضافة حساب"
+    override val inviteEmailLabel = "البريد الإلكتروني (Google)"
+    override val inviteNameLabel = "الاسم"
+    override val selectRoleLabel = "الدور المطلوب"
+    override val registeredUsersTitle = "المستخدمون المسجلون"
+    override val searchUsersHint = "ابحث بالاسم..."
+    override val promoteToAdmin = "ترقية لأدمن"
+    override val demoteToStudent = "إرجاع لطالب"
+    override val pendingInvitesTitle = "الحسابات المضافة / المعلقة"
+    override val pendingStatus = "بانتظار الدخول"
+    override val claimedStatus = "مفعّل"
+    override val revokeInvite = "حذف"
+    override val governanceTitle = "إعدادات السوبر أدمن"
+    override val enableAiTutorSwitch = "تفعيل المساعد الذكي"
+    override val emergencyZeroCostLock = "قفل الأمان المجاني (إيقاف الكتابة)"
+    override val aiCapPerDay = "حد المساعد/يوم"
+    override val writesCapPerDay = "حد الكتابة/يوم"
+    override val savePolicyButton = "حفظ الإعدادات"
+    override val auditLogsTitle = "سجل الأمان والمراقبة"
+    override val auditLogsSubtitle = "سجل نشاط محمي مخصص للسوبر أدمن فقط."
+    override val loadingText = "جاري التحميل..."
+    override val attachPdfButton = "رفع ملف PDF"
+    override val attachImageButton = "رفع صورة"
+    override val uploadFileHint = "اختر ملف PDF أو صورة لرفعه مباشرة (حتى 2 ميجابايت) أو أضف رابطاً اختيارياً."
+    override val downloadAndOpenFile = "فتح / تحميل الملف"
+    override val downloadingLabel = "جاري التحميل..."
+    override val optionalLinkAndNotes = "رابط خارجي (اختياري)"
+    override val driveSyncTitle = "مكتبة المقررات والملفات"
+    override val driveSyncSubtitle = "جميع الملفات والمحاضرات متاحة للمعاينة والتحميل مباشرة داخل التطبيق."
+    override val linkDriveFolder = "إدارة مخزن الملفات"
+    override val driveFolderTitleLabel = "اسم المخزن / الفرقة"
+    override val driveFolderUrlLabel = "رابط مجلد التخزين السحابي (Drive)"
+    override val driveSharingNote = "مخصص للسوبر أدمن فقط: يتم سحب الملفات وعرضها للطلاب مباشرة داخل التطبيق دون إظهار رابط Drive."
+    override val refreshDrive = "تحديث"
+    override val noDriveFilesYet = "لا توجد ملفات متاحة في هذا القسم حالياً."
+    override val accountStatusActive = "نشط"
+    override val accountStatusDisabled = "موقوف"
+    override val disableAccountAction = "إيقاف"
+    override val enableAccountAction = "تفعيل"
+    override val accountSuspendedTitle = "تم إيقاف الحساب مؤقتاً"
+    override val accountSuspendedBody = "قام السوبر أدمن بإيقاف هذا الحساب مؤقتاً دون حذف بياناتك. تواصل مع الإدارة لإعادة تفعيل الحساب."
+    override val stopAiAction = "إيقاف"
+    override val supportSectionTitle = "التواصل والرسائل"
+    override val contactAdminAction = "تواصل مع الأدمن"
+    override val contactSuperAdminAction = "تواصل مع السوبر أدمن"
+    override val studentInquiriesTitle = "رسائل واستفسارات الطلاب"
+    override val adminToSuperInboxTitle = "رسائل الأدمن للسوبر أدمن"
+    override val mySentMessagesTitle = "رسائلي المرسلة"
+    override val supportSubjectLabel = "الموضوع"
+    override val supportBodyLabel = "نص الرسالة"
+    override val replyAction = "إرسال الرد"
+    override val replyHint = "اكتب ردك هنا..."
+    override val statusOpen = "بانتظار الرد"
+    override val statusReplied = "تم الرد"
+    override val noSupportMessages = "لا توجد رسائل بعد."
+    override val departmentsTitle = "الأقسام والفرق الدراسية"
+    override val allDepartments = "كل الأقسام"
+    override val allYears = "كل الفرق"
+    override val addDepartmentAction = "إضافة قسم"
+    override val editDepartmentAction = "تعديل القسم"
+    override val departmentNameLabel = "اسم القسم (مثلاً: طاقة متجددة)"
+    override val studyYearsLabel = "الفرق الدراسية (افصل بفاصلة أو سطر)"
+    override val studyYearsHint = "الفرقة الأولى، الفرقة الثانية، الفرقة الثالثة، الفرقة الرابعة"
+    override val selectDepartmentLabel = "القسم (اختياري)"
+    override val selectYearLabel = "الفرقة الدراسية"
+    override val unassignedDept = "عام"
+    override val quickRenewablePreset = "إضافة قسم «طاقة متجددة» (١ - ٤)"
+    override val editCourseAction = "تعديل"
+    override val navChat = "الشات"
+    override val chatTitle = "شات الطلاب والتخصصات"
+    override val chatSubtitle = "تواصل مباشر بين طلاب كل قسم وفرقة بمشاركة الأدمن والسوبر أدمن."
+    override val chatGeneralRoom = "الشات العام"
+    override val chatPlaceholder = "اكتب رسالتك هنا..."
+    override val noChatMessages = "لا توجد رسائل في هذه الغرفة بعد. ابدأ المحادثة!"
+    override val banUserAction = "حظر مؤقت"
+    override val unbanUserAction = "فك الحظر"
+    override val timedBanTitle = "حظر الحساب لمدة محددة"
+    override val banReasonLabel = "سبب الحظر (اختياري)"
+    override val bannedUntilTitle = "الحساب محظور مؤقتاً"
+    override val bannedUntilBody = "سيتم فك الحظر تلقائياً في:"
+    override val quizStartLabel = "يبدأ في"
+    override val quizEndLabel = "ينتهي في"
+    override val quizScheduleAnytime = "متاح دائماً"
+    override val quizNotStartedYet = "لم يبدأ بعد"
+    override val quizEndedLocked = "انتهى الوقت"
+    override val quizAttachImageAction = "إرفاق صورة للاختبار"
+    override val addOptionAction = "+ اختيار"
+    override val quizAntiCheatWarning = "تنبيه المراقبة: الخروج من التطبيق أو فتح تطبيق آخر أثناء الاختبار سيؤدي إلى إلغائه فوراً."
+    override val quizCancelledViolationTitle = "تم إلغاء الاختبار"
+    override val quizCancelledViolationBadge = "ملغي (مخالفة)"
+    override val resetCancelledAttemptAction = "إعادة السماح"
+    override val optionWord = "اختيار"
+    override val inAppPreviewTitle = "عارض الملفات الداخلي"
+    override val openExternallyAction = "فتح بتطبيق خارجي"
+    override val aiSourceAuto = "تلقائي من الملفات المرفوعة"
+    override val aiSourceNone = "عام (بدون ملفات)"
+    override val aiSourcesPickerTitle = "مصدر الشرح من الملفات"
+    override val aiSourcesUsedPrefix = "المصدر المرفوع"
+    override val manageStorageVault = "مخزن الملفات (سوبر أدمن)"
+    override val storageVaultSubtitle = "إدارة روابط التخزين السحابي. السوبر أدمن فقط يمكنه الإضافة أو التعديل أو الحذف."
+    override val addStorageSource = "إضافة رابط مخزن"
+    override val editStorageSource = "تعديل رابط المخزن"
+    override val noStorageSourcesYet = "لا توجد مجلدات تخزين مربوطة حالياً."
+    override val saveOfflineAction = "تنزيل بدون نت"
+    override val offlineReadyBadge = "متاح بدون نت"
+    override val openOfflineAction = "فتح بدون نت"
+    override val removeOfflineAction = "حذف النسخة المحفوظة"
+    override val saveAllOfflineAction = "تنزيل الكل بدون نت"
+    override val offlineOnlyFilter = "المتاح بدون نت"
+    override val navDue = "اللي عليا"
+    override val navCampus = "الجامعة"
+    override val favoritesFilter = "المفضلة"
+    override val mySectionFilter = "فرقتي"
+    override val sectionLabel = "السكشن (مثال: S1)"
+    override val videoUrlLabel = "رابط فيديو المحاضرة (يوتيوب / HTTPS)"
+    override val videoTitleLabel = "عنوان الفيديو (اختياري)"
+    override val watchVideoAction = "مشاهدة المحاضرة"
+    override val placementTitle = "تحديد الفرقة والسكشن"
+    override val placementSubtitle = "اختر التخصص والفرقة الدراسية والسكشن لتظهر لك موادك وجدولك وإشعاراتك فقط دون تداخل."
+    override val placementDepartmentHint = "التخصص / القسم (مثال: طاقة متجددة)"
+    override val placementYearHint = "الفرقة الدراسية"
+    override val placementSectionHint = "السكشن (مثال: سكشن 1)"
+    override val savePlacementAction = "حفظ ومتابعة"
+    override val editPlacementAction = "تغيير الفرقة أو السكشن"
+    override val myAcademicInfoLabel = "بياناتي الدراسية"
+    override val assignmentsTitle = "اللي عليا (التكليفات)"
+    override val assignmentsSubtitle = "جميع أسينمنتات الكلية ومزامنة Google Classroom في مكان واحد."
+    override val addAssignmentAction = "إضافة أسينمنت"
+    override val allAssignmentsFilter = "الكل"
+    override val pendingAssignmentsFilter = "قيد التنفيذ"
+    override val doneAssignmentsFilter = "مكتمل"
+    override val classroomFilter = "Classroom"
+    override val dueInPrefix = "الموعد"
+    override val overdueBadge = "متأخر"
+    override val completedBadge = "تم التسليم"
+    override val dueSoonBadge = "قريب التسليم"
+    override val markDoneAction = "تم الإنجاز"
+    override val markPendingAction = "إعادة للعمل"
+    override val noAssignmentsTitle = "لا توجد تكليفات عليك الآن"
+    override val noAssignmentsSub = "أنت منجز! الأسينمنتات الجديدة ومهام Google Classroom ستظهر هنا."
+    override val connectClassroomAction = "ربط Classroom"
+    override val classroomConnectedBadge = "Classroom متصل"
+    override val importClassroomAction = "إضافة مهمة من Classroom"
+    override val classroomImportHint = "اربط مهام Google Classroom في «اللي عليا» لتصلك تنبيهات تلقائية قبل الموعد بـ 24 ساعة."
+    override val classroomCourseNameLabel = "اسم المادة في Classroom"
+    override val dueHoursFromNowLabel = "التسليم بعد (عدد الساعات)"
+    override val openInClassroom = "فتح في Classroom"
+    override val campusScheduleTab = "الجدول"
+    override val campusZoomTab = "Zoom لايف"
+    override val campusInstructionsTab = "تعليمات للكل"
+    override val campusTutorialTab = "شرح التطبيق"
+    override val campusFunTab = "للمتعة"
+    override val scheduleTitle = "جدول المحاضرات والسكاشن"
+    override val addScheduleAction = "إضافة موعد"
+    override val scheduleTypeLecture = "محاضرة"
+    override val scheduleTypeSection = "سكشن"
+    override val scheduleTypeAssignment = "أسينمنت"
+    override val scheduleTypeExam = "امتحان"
+    override val startTimeLabel = "من (مثال: 09:00 ص)"
+    override val endTimeLabel = "إلى (مثال: 11:00 ص)"
+    override val locationHallLabel = "المدرج / المعمل / أونلاين"
+    override val noScheduleTitle = "لا توجد مواعيد مضافة بعد"
+    override val noScheduleSub = "سيظهر جدول محاضرات وسكاشن فرقتك هنا فور نشره."
+    override val zoomTitle = "محاضرات Zoom المباشرة"
+    override val createZoomAction = "إضافة لايف Zoom"
+    override val joinZoomAction = "انضمام للبث"
+    override val liveNowBadge = "مباشر الآن"
+    override val upcomingBadge = "قادم"
+    override val endedBadge = "انتهى"
+    override val noZoomTitle = "لا توجد محاضرات لايف حالياً"
+    override val noZoomSub = "محاضرات Zoom المجدولة لفرقتك وسكشنك ستظهر هنا."
+    override val zoomTopicLabel = "موضوع المحاضرة"
+    override val zoomUrlLabel = "رابط اجتماع Zoom (https://...)"
+    override val instructionsTitle = "تعليمات للكل"
+    override val addInstructionAction = "نشر تعليمات"
+    override val priorityNormal = "عام"
+    override val priorityImportant = "مهم"
+    override val priorityPinned = "مثبّت"
+    override val noInstructionsTitle = "لا توجد تعليمات حالياً"
+    override val noInstructionsSub = "التنبيهات العامة وتنبيهات الفرق والسكاشن تظهر هنا."
+    override val tutorialTitle = "فيديو شرح استخدام التطبيق"
+    override val tutorialSubtitle = "شاهد الفيديو الإرشادي وتعرف على جميع أقسام UniCore بسهولة."
+    override val watchTutorialButton = "مشاهدة فيديو الشرح"
+    override val tutorialNotSetYet = "لم يتم تعيين فيديو شرح بعد. يمكن للسوبر أدمن إضافته من الإعدادات."
+    override val editTutorialVideoUrl = "رابط فيديو شرح التطبيق (HTTPS)"
+    override val editTutorialVideoTitle = "عنوان فيديو الشرح"
+    override val forFunTitle = "استراحة الطالب"
+    override val forFunSubtitle = "جدد نشاطك بين المحاضرات بأسئلة ذكاء ومؤقت تركيز بومودورو 25/5."
+    override val pomodoroTitle = "مؤقت التركيز (Pomodoro)"
+    override val pomodoroStart = "بدء التركيز"
+    override val pomodoroPause = "إيقاف مؤقت"
+    override val pomodoroReset = "إعادة ضبط"
+    override val triviaTitle = "أسئلة وتحديات سريعة"
+    override val triviaNextQuestion = "السؤال التالي"
+    override val triviaScoreLabel = "النقاط"
+    override val sectionMessagesTab = "رسائل السكشن"
+    override val departmentRoomsTab = "شات الفرق"
+    override val sectionMessagesTitle = "رسائل وتنبيهات السكشن"
+    override val sectionAnnouncementType = "تنبيه سكشن"
+    override val sectionPinnedBadge = "مثبّت"
+    override val noSectionMessages = "لا توجد رسائل لهذا السكشن بعد."
+    override val soundNotificationsLabel = "نغمة إشعارات UniCore"
+    override val testSoundAction = "تجربة الصوت"
+    override val promoteToSuperAdmin = "ترقية لسوبر أدمن"
+    override val demoteToAdmin = "تعديل لأدمن"
+}
 
 fun stringsFor(language: AppLanguage): UniCoreStrings = when (language) {
     AppLanguage.ARABIC -> ArabicStrings
     AppLanguage.ENGLISH -> EnglishStrings
 }
 
-val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }
+val LocalAppStrings = staticCompositionLocalOf<UniCoreStrings> { EnglishStrings }

@@ -710,6 +710,7 @@ export default function AccountConsoleView({
           strings={strings}
           language={language}
           onClose={() => setShowConnectionModal(false)}
+          onShowToast={onShowToast}
           onSaved={async (nextClients) => {
             onClientsUpdated?.(nextClients);
             setShowConnectionModal(false);
@@ -954,7 +955,7 @@ function TimedBanModal({ strings, language, user, onClose, onConfirm }) {
   );
 }
 
-function SuperAdminConnectionModal({ strings, language, onClose, onSaved }) {
+function SuperAdminConnectionModal({ strings, language, onClose, onSaved, onShowToast }) {
   const initialCfg = getFirebaseRuntimeConfig();
   const [apiKeyInput, setApiKeyInput] = useState(initialCfg.apiKey);
   const [appIdInput, setAppIdInput] = useState(initialCfg.appId);
@@ -965,17 +966,21 @@ function SuperAdminConnectionModal({ strings, language, onClose, onSaved }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    saveFirebaseOverrideConfig({
-      apiKey: apiKeyInput.trim(),
-      appId: appIdInput.trim(),
-      projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
-      firestoreDatabaseId:
-        dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
-      appCheckDebugToken: appCheckTokenInput.trim(),
-      webRecaptchaKey: webRecaptchaInput.trim()
-    });
-    const nextClients = await reinitializeFirebaseClients();
-    await onSaved(nextClients);
+    try {
+      saveFirebaseOverrideConfig({
+        apiKey: apiKeyInput.trim(),
+        appId: appIdInput.trim(),
+        projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
+        firestoreDatabaseId:
+          dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
+        appCheckDebugToken: appCheckTokenInput.trim(),
+        webRecaptchaKey: webRecaptchaInput.trim()
+      });
+      const nextClients = await reinitializeFirebaseClients();
+      await onSaved(nextClients);
+    } catch (err) {
+      onShowToast?.(err?.message || 'Failed to apply Firebase settings');
+    }
   };
 
   return (

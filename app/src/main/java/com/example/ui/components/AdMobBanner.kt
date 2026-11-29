@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.os.Build
 import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +38,8 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.RequestConfiguration
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,25 +54,48 @@ private val mobileAdsInitialized = AtomicBoolean(false)
 private val _mobileAdsReady = MutableStateFlow(false)
 val mobileAdsReady: StateFlow<Boolean> = _mobileAdsReady.asStateFlow()
 
+private fun isAdsRuntimeSupported(context: Context): Boolean {
+    val gmsAvailable = runCatching {
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+    }.getOrDefault(false)
+    if (!gmsAvailable) return false
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val hasWebView = runCatching { WebView.getCurrentWebViewPackage() != null }.getOrDefault(false)
+        if (!hasWebView) return false
+    }
+    return true
+}
+
 fun initializeMobileAdsOnce(context: Context, enabled: Boolean = true) {
     if (!enabled) return
     if (mobileAdsInitialized.compareAndSet(false, true)) {
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                if (!isAdsRuntimeSupported(appContext)) {
+                    android.util.Log.w("AdMobBanner", "Play Services or WebView unavailable; skipping MobileAds init")
+                    mobileAdsInitialized.set(false)
+                    _mobileAdsReady.value = false
+                    return@launch
+                }
                 MobileAds.initialize(appContext) {
-                    if (BuildConfig.DEBUG) {
-                        runCatching {
+                    runCatching {
+                        if (BuildConfig.DEBUG) {
                             val config = RequestConfiguration.Builder()
                                 .setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
                                 .build()
                             MobileAds.setRequestConfiguration(config)
                         }
+                        _mobileAdsReady.value = true
+                    }.onFailure { err ->
+                        android.util.Log.w("AdMobBanner", "Safe MobileAds callback failed", err)
+                        _mobileAdsReady.value = false
                     }
-                    _mobileAdsReady.value = true
                 }
             } catch (err: Throwable) {
                 android.util.Log.w("AdMobBanner", "Safe MobileAds init skipped", err)
+                mobileAdsInitialized.set(false)
                 _mobileAdsReady.value = false
             }
         }
@@ -176,13 +204,15 @@ fun AdMobBannerBar(
                         modifier = Modifier.align(Alignment.TopCenter),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
-                    AndroidView(
-                        factory = { adView },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight()
-                            .padding(vertical = 2.dp)
-                    )
+                    key(adView) {
+                        AndroidView(
+                            factory = { adView },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                                .padding(vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }

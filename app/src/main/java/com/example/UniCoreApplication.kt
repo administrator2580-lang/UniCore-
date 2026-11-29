@@ -2,15 +2,17 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import com.example.notifications.UniCoreNotificationManager
 import com.google.firebase.FirebaseApp
 import java.io.File
 
 /**
- * Tracks cold-start crashes from before ContentProviders (attachBaseContext) through UI startup.
- * - First startup crash automatically isolates AdMob on next launch.
- * - Repeated consecutive startup crashes enter full safe recovery mode (dependency-free UI)
+ * Tracks cold-start crashes from attachBaseContext through UI startup.
+ * - Non-fatal background SDK crashes (e.g., AdMob/WorkManager/WebView workers) are recorded and
+ *   isolated cleanly without crashing the UI process.
+ * - Main-thread startup crashes automatically isolate AdMob and enter full safe recovery mode
  *   so the exact exception & stack trace can always be viewed and copied in-app.
  */
 object StartupCrashGuard {
@@ -29,29 +31,58 @@ object StartupCrashGuard {
     fun installUncaughtHandlerEarly(base: Context) {
         if (handlerInstalled) return
         handlerInstalled = true
-        val safeContext = base.applicationContext ?: base
+        val safeContext = runCatching { base.applicationContext }.getOrNull() ?: base
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            recordFatalCrash(safeContext, thread.name, throwable)
+            val isMainThread = runCatching {
+                Looper.getMainLooper()?.thread === thread
+            }.getOrDefault(true)
+            val isFatalVmError = throwable is VirtualMachineError
+
+            recordFatalCrash(safeContext, thread.name, throwable, isMainThread)
+
+            if (!isMainThread && !isFatalVmError) {
+                Log.e(
+                    "StartupCrashGuard",
+                    "Prevented crash from background thread '${thread.name}'",
+                    throwable
+                )
+                return@setDefaultUncaughtExceptionHandler
+            }
+
             previousHandler?.uncaughtException(thread, throwable)
         }
     }
 
     fun recordLaunchStart(context: Context) {
         runCatching {
-            val appCtx = context.applicationContext ?: context
+            val appCtx = runCatching { context.applicationContext }.getOrNull() ?: context
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putLong(KEY_LAUNCH_TIMESTAMP, System.currentTimeMillis()).commit()
         }
     }
 
-    fun recordFatalCrash(context: Context, threadName: String, error: Throwable) {
+    fun recordFatalCrash(
+        context: Context,
+        threadName: String,
+        error: Throwable,
+        isMainThread: Boolean = true
+    ) {
         runCatching {
-            val appCtx = context.applicationContext ?: context
+            val appCtx = runCatching { context.applicationContext }.getOrNull() ?: context
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val launchMs = prefs.getLong(KEY_LAUNCH_TIMESTAMP, 0L)
-            val crashedDuringStartup = launchMs == 0L || (System.currentTimeMillis() - launchMs) <= STARTUP_WINDOW_MS
+            val crashedDuringStartup =
+                launchMs == 0L || (System.currentTimeMillis() - launchMs) <= STARTUP_WINDOW_MS
             val root = generateSequence(error) { it.cause }.lastOrNull() ?: error
+            val fullTrace = runCatching { error.stackTraceToString() }.getOrDefault("")
+            val isAdsRelated = fullTrace.contains("gms.ads", ignoreCase = true) ||
+                fullTrace.contains("admob", ignoreCase = true) ||
+                fullTrace.contains("MobileAds", ignoreCase = true) ||
+                fullTrace.contains("AdView", ignoreCase = true) ||
+                fullTrace.contains("dynamite", ignoreCase = true) ||
+                threadName.contains("AdWorker", ignoreCase = true)
+
             val trace = root.stackTrace.take(8).joinToString("\n") { frame ->
                 "  at ${frame.className.substringAfterLast('.')}.${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
             }
@@ -70,20 +101,20 @@ object StartupCrashGuard {
                 File(appCtx.filesDir, CRASH_FILE_NAME).writeText(summary)
             }
 
-            val nextCount = if (crashedDuringStartup) {
+            val nextCount = if (crashedDuringStartup && isMainThread) {
                 prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0) + 1
             } else {
-                0
+                prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0)
             }
 
             val editor = prefs.edit()
                 .putString(KEY_LAST_CRASH, summary)
                 .putInt(KEY_CONSECUTIVE_CRASHES, nextCount)
-            if (crashedDuringStartup) {
+            if (isAdsRelated || crashedDuringStartup) {
                 editor.putBoolean(KEY_ISOLATE_ADS, true)
-                if (nextCount >= 2) {
-                    editor.putBoolean(KEY_FULL_RECOVERY, true)
-                }
+            }
+            if (isMainThread && crashedDuringStartup && (nextCount >= 2 || !isAdsRelated)) {
+                editor.putBoolean(KEY_FULL_RECOVERY, true)
             }
             editor.commit()
         }
@@ -170,15 +201,15 @@ object StartupCrashGuard {
 }
 
 /**
- * Custom Application entry point that hooks early crash protection in attachBaseContext
- * (before ContentProviders execute) and initializes Firebase/notification channels safely.
+ * Custom Application entry point that hooks early crash protection after super.attachBaseContext
+ * and initializes Firebase/notification channels safely.
  */
 class UniCoreApplication : Application() {
 
     override fun attachBaseContext(base: Context) {
-        StartupCrashGuard.installUncaughtHandlerEarly(base)
-        StartupCrashGuard.recordLaunchStart(base)
         super.attachBaseContext(base)
+        StartupCrashGuard.installUncaughtHandlerEarly(this)
+        StartupCrashGuard.recordLaunchStart(this)
     }
 
     override fun onCreate() {

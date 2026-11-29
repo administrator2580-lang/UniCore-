@@ -29,6 +29,7 @@ export default function AiTutorView({
   const [usedSources, setUsedSources] = useState([]);
   const [errorMsg, setErrorMsg] = useState('');
   const abortRef = useRef(null);
+  const answerTextRef = useRef('');
 
   const candidates = useMemo(
     () => buildCandidateList(courses, driveFiles, vaultFiles),
@@ -61,6 +62,7 @@ export default function AiTutorView({
         ? `${strings.aiReadingPrefix} ${matched.map((m) => m.fileName || m.displayTitle).join(' • ')}`
         : strings.tutorConnecting
     );
+    answerTextRef.current = '';
     setAnswerText('');
     setUsedSources([]);
     setErrorMsg('');
@@ -98,9 +100,11 @@ export default function AiTutorView({
         signal: controller.signal,
         onPartial: (partial) => {
           setStatus('STREAMING');
+          answerTextRef.current = partial;
           setAnswerText(partial);
         }
       });
+      answerTextRef.current = finalAnswer;
       setAnswerText(finalAnswer);
       setStatus('SUCCESS');
       if (clients.auth.currentUser?.uid) {
@@ -108,7 +112,7 @@ export default function AiTutorView({
       }
     } catch (err) {
       if (err?.name === 'AbortError') {
-        setStatus(answerText ? 'SUCCESS' : 'IDLE');
+        setStatus(answerTextRef.current ? 'SUCCESS' : 'IDLE');
         return;
       }
       setStatus('ERROR');
@@ -118,7 +122,7 @@ export default function AiTutorView({
 
   const handleCancel = () => {
     abortRef.current?.abort();
-    setStatus(answerText ? 'SUCCESS' : 'IDLE');
+    setStatus(answerTextRef.current ? 'SUCCESS' : 'IDLE');
   };
 
   return (
@@ -226,6 +230,7 @@ export default function AiTutorView({
             onClick={() => {
               setPrompt('');
               setStatus('IDLE');
+              answerTextRef.current = '';
               setAnswerText('');
               setUsedSources([]);
             }}

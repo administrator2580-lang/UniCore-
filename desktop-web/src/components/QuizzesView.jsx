@@ -318,6 +318,10 @@ function TakeQuizModal({ strings, db, quiz, isStudent, onClose, onSubmit, onViol
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const submittedOrCancelledRef = useRef(false);
+  const onViolationRef = useRef(onViolation);
+  onViolationRef.current = onViolation;
+  const violationReasonRef = useRef(strings.quizViolationReasonDefault);
+  violationReasonRef.current = strings.quizViolationReasonDefault;
 
   useEffect(() => {
     let active = true;
@@ -344,16 +348,16 @@ function TakeQuizModal({ strings, db, quiz, isStudent, onClose, onSubmit, onViol
     const triggerViolation = (reason) => {
       if (!armed || submittedOrCancelledRef.current) return;
       submittedOrCancelledRef.current = true;
-      onViolation(selectedRef.current, reason);
+      onViolationRef.current(selectedRef.current, reason);
     };
 
     const onVisibility = () => {
       if (document.hidden) {
-        triggerViolation(strings.quizViolationReasonDefault);
+        triggerViolation(violationReasonRef.current);
       }
     };
     const onBlur = () => {
-      triggerViolation(strings.quizViolationReasonDefault);
+      triggerViolation(violationReasonRef.current);
     };
 
     document.addEventListener('visibilitychange', onVisibility);
@@ -363,7 +367,7 @@ function TakeQuizModal({ strings, db, quiz, isStudent, onClose, onSubmit, onViol
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
     };
-  }, [isStudent]);
+  }, [isStudent, quiz.id]);
 
   const options = String(quiz.optionBlocks?.[index] || 'A|B').split('|');
 
@@ -432,12 +436,8 @@ function TakeQuizModal({ strings, db, quiz, isStudent, onClose, onSubmit, onViol
               type="button"
               className="btn btn-text"
               onClick={() => {
-                if (isStudent) {
-                  submittedOrCancelledRef.current = true;
-                  onViolation(selected, strings.quizViolationReasonDefault);
-                } else {
-                  onClose();
-                }
+                submittedOrCancelledRef.current = true;
+                onClose();
               }}
             >
               {strings.cancelAction}

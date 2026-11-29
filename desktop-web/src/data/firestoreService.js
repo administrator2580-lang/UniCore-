@@ -1909,12 +1909,20 @@ export function subscribeScheduleItems(db, isAdmin, onData, onError) {
   const q = isAdmin
     ? collection(db, 'schedule_items')
     : query(collection(db, 'schedule_items'), where('published', '==', true));
+  const dayNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
   return onSnapshot(
     q,
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (Number(a.dayOfWeek) || 1) - (Number(b.dayOfWeek) || 1));
+        .sort(
+          (a, b) =>
+            dayNum(a.dayOfWeek) - dayNum(b.dayOfWeek) ||
+            String(a.startTimeText || '').localeCompare(String(b.startTimeText || ''))
+        );
       onData(list);
     },
     onError
@@ -1927,7 +1935,7 @@ export async function createScheduleItem(
   {
     title,
     itemType = 'LECTURE',
-    dayOfWeek = 1,
+    dayOfWeek = 0,
     startTimeText,
     endTimeText = '',
     locationOrMode,
@@ -1942,21 +1950,26 @@ export async function createScheduleItem(
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated.');
   assertCleanText(`${title} ${locationOrMode} ${instructorName}`);
-  const tRes = validateBoundedText(title, 'Title', 2, 100);
+  const tRes = validateBoundedText(title, 'Title', 2, 120);
   if (!tRes.valid) throw new Error(tRes.reason);
-  const sRes = validateBoundedText(startTimeText, 'Start time', 1, 30);
+  const sRes = validateBoundedText(startTimeText, 'Start time', 1, 20);
   if (!sRes.valid) throw new Error(sRes.reason);
-  const locRes = validateBoundedText(locationOrMode, 'Location / Hall', 1, 80);
+  const eRes = validateBoundedText(sanitizeText(endTimeText) ? endTimeText : sRes.value, 'End time', 1, 20);
+  if (!eRes.valid) throw new Error(eRes.reason);
+  const locRes = validateBoundedText(locationOrMode, 'Location / Hall', 1, 100);
   if (!locRes.valid) throw new Error(locRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
   if (!vRes.valid) throw new Error(vRes.reason);
 
+  const parsedDay = Number(dayOfWeek);
+  const normalizedDay = Number.isFinite(parsedDay) ? Math.max(0, Math.min(6, Math.trunc(parsedDay))) : 0;
+
   const payload = {
     title: tRes.value,
     itemType: ['LECTURE', 'SECTION', 'ASSIGNMENT', 'EXAM'].includes(itemType) ? itemType : 'LECTURE',
-    dayOfWeek: Math.max(1, Math.min(7, Number(dayOfWeek) || 1)),
+    dayOfWeek: normalizedDay,
     startTimeText: sRes.value,
-    endTimeText: sanitizeText(endTimeText || '').slice(0, 30),
+    endTimeText: eRes.value,
     locationOrMode: locRes.value,
     published: true,
     createdBy: uid,

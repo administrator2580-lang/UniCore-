@@ -28,16 +28,16 @@ import {
   deleteZoomSession,
   matchesStudentScope
 } from '../data/firestoreService';
-import { validateOptionalHttpsUrl } from '../security/validators';
+import { openExternalHttpsUrl } from '../utils/externalLink';
 
 const DAYS_LIST = [
-  { id: 1, ar: 'السبت', en: 'Saturday' },
-  { id: 2, ar: 'الأحد', en: 'Sunday' },
-  { id: 3, ar: 'الاثنين', en: 'Monday' },
-  { id: 4, ar: 'الثلاثاء', en: 'Tuesday' },
-  { id: 5, ar: 'الأربعاء', en: 'Wednesday' },
-  { id: 6, ar: 'الخميس', en: 'Thursday' },
-  { id: 7, ar: 'الجمعة', en: 'Friday' }
+  { id: 0, ar: 'السبت', en: 'Saturday' },
+  { id: 1, ar: 'الأحد', en: 'Sunday' },
+  { id: 2, ar: 'الاثنين', en: 'Monday' },
+  { id: 3, ar: 'الثلاثاء', en: 'Tuesday' },
+  { id: 4, ar: 'الأربعاء', en: 'Wednesday' },
+  { id: 5, ar: 'الخميس', en: 'Thursday' },
+  { id: 6, ar: 'الجمعة', en: 'Friday' }
 ];
 
 const TRIVIA_BANK = [
@@ -98,18 +98,7 @@ export default function CampusHubView({
     return () => clearInterval(id);
   }, []);
 
-  const openExternal = async (url) => {
-    const res = validateOptionalHttpsUrl(url);
-    if (!res.valid || !res.value) {
-      onShowToast(res.reason || 'Invalid HTTPS URL');
-      return;
-    }
-    if (window.unicoreDesktop?.openExternalUrl) {
-      await window.unicoreDesktop.openExternalUrl(res.value);
-    } else {
-      window.open(res.value, '_blank', 'noopener,noreferrer');
-    }
-  };
+  const openExternal = (url) => openExternalHttpsUrl(url, onShowToast);
 
   const scopedSchedule = useMemo(
     () => scheduleItems.filter((s) => matchesStudentScope(userProfile, userRole, s)),
@@ -600,7 +589,7 @@ function ForFunZone({ strings }) {
 function AddScheduleModal({ strings, language, departments, onClose, onSubmit }) {
   const [title, setTitle] = useState('');
   const [itemType, setItemType] = useState('LECTURE');
-  const [dayOfWeek, setDayOfWeek] = useState(1);
+  const [dayOfWeek, setDayOfWeek] = useState(0);
   const [startTimeText, setStartTimeText] = useState('09:00 AM');
   const [endTimeText, setEndTimeText] = useState('11:00 AM');
   const [locationOrMode, setLocationOrMode] = useState('');
@@ -664,11 +653,11 @@ function AddScheduleModal({ strings, language, departments, onClose, onSubmit })
         <div className="row-gap">
           <div className="field-group">
             <label className="field-label">{strings.startTimeLabel}</label>
-            <input className="m3-input" value={startTimeText} onChange={(e) => setStartTimeText(e.target.value)} required />
+            <input className="m3-input" maxLength={20} value={startTimeText} onChange={(e) => setStartTimeText(e.target.value)} required />
           </div>
           <div className="field-group">
             <label className="field-label">{strings.endTimeLabel}</label>
-            <input className="m3-input" value={endTimeText} onChange={(e) => setEndTimeText(e.target.value)} />
+            <input className="m3-input" maxLength={20} value={endTimeText} onChange={(e) => setEndTimeText(e.target.value)} required />
           </div>
         </div>
 

@@ -34,7 +34,7 @@ import {
   updateDriveFolder
 } from '../data/firestoreService';
 import { triggerBrowserFileOpen } from '../data/vaultStorage';
-import { validateOptionalHttpsUrl } from '../security/validators';
+import { openExternalHttpsUrl } from '../utils/externalLink';
 
 const MATERIAL_TYPES = ['FILE', 'NOTES', 'PDF_LINK', 'ONEDRIVE_LINK'];
 
@@ -177,18 +177,7 @@ export default function CoursesView({
     });
   }, [courses, userProfile, userRole, favoritesOnly, favoriteIds, selectedFilter, selectedDept, selectedYear, searchQuery]);
 
-  const openSafeExternalUrl = async (url) => {
-    const check = validateOptionalHttpsUrl(url);
-    if (!check.valid || !check.value) {
-      onShowToast(check.reason || 'Invalid URL');
-      return;
-    }
-    if (window.unicoreDesktop?.openExternalUrl) {
-      await window.unicoreDesktop.openExternalUrl(check.value);
-    } else {
-      window.open(check.value, '_blank', 'noopener,noreferrer');
-    }
-  };
+  const openSafeExternalUrl = (url) => openExternalHttpsUrl(url, onShowToast);
 
   const showBase64InModal = (title, base64, mimeType) => {
     const clean = atob(base64);

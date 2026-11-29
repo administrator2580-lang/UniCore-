@@ -57,19 +57,23 @@ export default function AuthView({
 
   const handleSaveConfig = async (e) => {
     e.preventDefault();
-    saveFirebaseOverrideConfig({
-      apiKey: apiKeyInput.trim(),
-      appId: appIdInput.trim(),
-      projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
-      firestoreDatabaseId:
-        dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
-      appCheckDebugToken: appCheckTokenInput.trim(),
-      webRecaptchaKey: webRecaptchaInput.trim()
-    });
-    const nextClients = await reinitializeFirebaseClients();
-    onClientsUpdated(nextClients);
-    setShowConfigModal(false);
-    onShowToast(language === 'ARABIC' ? 'تم حفظ إعدادات الربط' : 'Connection settings saved');
+    try {
+      saveFirebaseOverrideConfig({
+        apiKey: apiKeyInput.trim(),
+        appId: appIdInput.trim(),
+        projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
+        firestoreDatabaseId:
+          dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
+        appCheckDebugToken: appCheckTokenInput.trim(),
+        webRecaptchaKey: webRecaptchaInput.trim()
+      });
+      const nextClients = await reinitializeFirebaseClients();
+      onClientsUpdated(nextClients);
+      setShowConfigModal(false);
+      onShowToast(language === 'ARABIC' ? 'تم حفظ إعدادات الربط' : 'Connection settings saved');
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to apply Firebase settings');
+    }
   };
 
   return (

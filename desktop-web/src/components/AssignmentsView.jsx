@@ -20,7 +20,7 @@ import {
   toggleAssignmentCompleted
 } from '../data/firestoreService';
 import { fetchGoogleClassroomAssignments, requestClassroomAccessToken } from '../firebase/config';
-import { validateOptionalHttpsUrl } from '../security/validators';
+import { openExternalHttpsUrl } from '../utils/externalLink';
 
 export default function AssignmentsView({
   strings,
@@ -78,18 +78,7 @@ export default function AssignmentsView({
 
   const selectedDept = departments.find((d) => d.id === selectedDeptId) || null;
 
-  const openExternal = async (url) => {
-    const res = validateOptionalHttpsUrl(url);
-    if (!res.valid || !res.value) {
-      onShowToast(res.reason || 'Invalid HTTPS link');
-      return;
-    }
-    if (window.unicoreDesktop?.openExternalUrl) {
-      await window.unicoreDesktop.openExternalUrl(res.value);
-    } else {
-      window.open(res.value, '_blank', 'noopener,noreferrer');
-    }
-  };
+  const openExternal = (url) => openExternalHttpsUrl(url, onShowToast);
 
   const handleSyncClassroom = async () => {
     setSyncingClassroom(true);

@@ -417,18 +417,24 @@ function AuthenticatedShell({
 
   const handleRemoveDriveOffline = async (item) => {
     if (!window.unicoreDesktop?.deleteOfflineDriveFile || !item?.fileId) return;
-    const res = await window.unicoreDesktop.deleteOfflineDriveFile(item.fileId);
-    if (res?.ok) {
-      if (Array.isArray(res.downloadedIds)) {
-        setDownloadedDriveIds(new Set(res.downloadedIds));
-      } else {
-        setDownloadedDriveIds((prev) => {
-          const next = new Set(prev);
-          next.delete(item.fileId);
-          return next;
-        });
+    try {
+      const res = await window.unicoreDesktop.deleteOfflineDriveFile(item.fileId);
+      if (res?.ok) {
+        if (Array.isArray(res.downloadedIds)) {
+          setDownloadedDriveIds(new Set(res.downloadedIds));
+        } else {
+          setDownloadedDriveIds((prev) => {
+            const next = new Set(prev);
+            next.delete(item.fileId);
+            return next;
+          });
+        }
+        onShowToast(`${strings.removeOfflineAction}: ${item.name}`);
+      } else if (res?.error) {
+        onShowToast(res.error);
       }
-      onShowToast(`${strings.removeOfflineAction}: ${item.name}`);
+    } catch (err) {
+      onShowToast(err?.message || 'Could not remove offline file');
     }
   };
 
