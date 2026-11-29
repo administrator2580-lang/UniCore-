@@ -110,6 +110,31 @@ service cloud.firestore {
         url.matches('^https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$');
     }
 
+    function userHasAcademicYear() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'academicYear' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academicYear is string &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academicYear.size() >= 1;
+    }
+
+    function userAcademicYear() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academicYear;
+    }
+
+    function matchesStudentYear(data) {
+      return ('academicYear' in data) && (
+        data.academicYear == 'ALL' ||
+        (userHasAcademicYear() && data.academicYear == userAcademicYear())
+      );
+    }
+
+    function matchesNotificationYear(data) {
+      return ('targetYear' in data) && (
+        data.targetYear == 'ALL' ||
+        (userHasAcademicYear() && data.targetYear == userAcademicYear())
+      );
+    }
+
     // --- Entity Validation Helpers ---
 
     function isValidRoleGrant(data) {
@@ -339,6 +364,10 @@ service cloud.firestore {
 
     function isValidQuiz(data) {
       return data.courseId is string && isValidId(data.courseId) &&
+        (!('departmentId' in data) || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
         data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 180 &&
         (!('startAtMillis' in data) || (data.startAtMillis is int && data.startAtMillis >= 0)) &&
@@ -445,6 +474,10 @@ service cloud.firestore {
         data.body is string && data.body.size() >= 2 && data.body.size() <= 400 &&
         data.category in ['COURSE', 'QUIZ', 'GRADE', 'ROLE', 'SECURITY', 'ANNOUNCEMENT', 'ASSIGNMENT', 'ZOOM'] &&
         data.targetUid is string && (data.targetUid == 'ALL' || isValidId(data.targetUid)) &&
+        (!('targetDepartmentId' in data) || isValidId(data.targetDepartmentId)) &&
+        (!('targetDepartmentName' in data) || (data.targetDepartmentName is string && data.targetDepartmentName.size() >= 1 && data.targetDepartmentName.size() <= 80)) &&
+        data.targetYear is string && data.targetYear.size() >= 1 && data.targetYear.size() <= 40 &&
+        (!('targetSection' in data) || (data.targetSection is string && data.targetSection.size() >= 1 && data.targetSection.size() <= 40)) &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
         isValidTimestamp(data.createdAt);
@@ -673,13 +706,20 @@ service cloud.firestore {
     }
 
     match /courses/{courseId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (existing().published == true || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.published == true || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (
+        isAdmin() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(courseId) &&
         incoming().instructorId == request.auth.uid &&
         incoming().keys().hasAll([
-          'title', 'description', 'instructorId', 'instructorName', 'materialType', 'published', 'createdAt', 'updatedAt'
+          'title', 'description', 'instructorId', 'instructorName', 'materialType',
+          'academicYear', 'published', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'title', 'description', 'instructorId', 'instructorName', 'materialLink', 'materialType',
@@ -703,8 +743,10 @@ service cloud.firestore {
 
       match /chunks/{chunkId} {
         allow get, list: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (
-          isAdmin() ||
-          get(/databases/$(database)/documents/courses/$(courseId)).data.published == true
+          isAdmin() || (
+            get(/databases/$(database)/documents/courses/$(courseId)).data.published == true &&
+            matchesStudentYear(get(/databases/$(database)/documents/courses/$(courseId)).data)
+          )
         );
         allow create: if isAdmin() && isActiveAccount() &&
           isValidId(courseId) &&
@@ -719,13 +761,18 @@ service cloud.firestore {
     }
 
     match /drive_folders/{folderDocId} {
-      allow get, list: if isSignedIn() && isActiveAccount();
+      allow get: if isSignedIn() && isActiveAccount() && isValidDriveFolderId(folderDocId) && (
+        isAdmin() || matchesStudentYear(existing())
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() || matchesStudentYear(resource.data)
+      );
       allow create: if isSuperAdmin() && isActiveAccount() &&
         isValidDriveFolderId(folderDocId) &&
         incoming().folderId == folderDocId &&
         incoming().addedBy == request.auth.uid &&
         incoming().keys().hasAll([
-          'folderId', 'title', 'folderUrl', 'addedBy', 'addedByName', 'createdAt', 'updatedAt'
+          'folderId', 'title', 'folderUrl', 'academicYear', 'addedBy', 'addedByName', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'folderId', 'title', 'folderUrl', 'departmentId', 'departmentName', 'academicYear',
@@ -765,18 +812,19 @@ service cloud.firestore {
     match /assignments/{assignmentId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(assignmentId) && (
         isAdmin() ||
-        (existing().published == true && (existing().ownerUid == 'ALL' || existing().ownerUid == request.auth.uid))
+        existing().ownerUid == request.auth.uid ||
+        (existing().published == true && existing().ownerUid == 'ALL' && matchesStudentYear(existing()))
       );
       allow list: if isSignedIn() && isActiveAccount() && (
         isAdmin() ||
-        resource.data.ownerUid == 'ALL' ||
-        resource.data.ownerUid == request.auth.uid
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.published == true && resource.data.ownerUid == 'ALL' && matchesStudentYear(resource.data))
       );
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(assignmentId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
-          'title', 'description', 'dueAtMillis', 'sourceType', 'ownerUid', 'published',
+          'title', 'description', 'academicYear', 'dueAtMillis', 'sourceType', 'ownerUid', 'published',
           'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
@@ -810,14 +858,20 @@ service cloud.firestore {
     }
 
     match /schedule_items/{itemId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(itemId) && (existing().published == true || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.published == true || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(itemId) && (
+        isAdmin() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(itemId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
           'title', 'itemType', 'dayOfWeek', 'startTimeText', 'endTimeText', 'locationOrMode',
-          'published', 'createdBy', 'createdAt', 'updatedAt'
+          'academicYear', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'title', 'itemType', 'dayOfWeek', 'startTimeText', 'endTimeText', 'locationOrMode',
@@ -839,14 +893,20 @@ service cloud.firestore {
     }
 
     match /zoom_sessions/{sessionId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (existing().published == true || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.published == true || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
+        isAdmin() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(sessionId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
           'title', 'zoomUrl', 'scheduledAtMillis', 'durationMinutes', 'hostName',
-          'published', 'createdBy', 'createdAt', 'updatedAt'
+          'academicYear', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'title', 'topic', 'zoomUrl', 'scheduledAtMillis', 'durationMinutes', 'hostName',
@@ -868,13 +928,19 @@ service cloud.firestore {
     }
 
     match /instructions/{instructionId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(instructionId) && (existing().published == true || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.published == true || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(instructionId) && (
+        isAdmin() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(instructionId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
-          'title', 'body', 'priority', 'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+          'title', 'body', 'priority', 'academicYear', 'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'title', 'body', 'priority', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
@@ -894,10 +960,19 @@ service cloud.firestore {
     }
 
     match /section_messages/{messageId} {
-      allow get, list: if isSignedIn() && isActiveAccount();
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(messageId) && (
+        isAdmin() || (userHasAcademicYear() && existing().academicYear == userAcademicYear())
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() || (userHasAcademicYear() && resource.data.academicYear == userAcademicYear())
+      );
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(messageId) &&
         incoming().senderUid == request.auth.uid &&
+        (
+          isAdmin() ||
+          (userHasAcademicYear() && incoming().academicYear == userAcademicYear())
+        ) &&
         (
           incoming().senderRole == 'STUDENT' ||
           (incoming().senderRole == 'ADMIN' && isAdmin()) ||
@@ -928,16 +1003,23 @@ service cloud.firestore {
     }
 
     match /quizzes/{quizId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (existing().published == true || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.published == true || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
+        isAdmin() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isAdmin() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(quizId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
-          'courseId', 'title', 'durationMinutes', 'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
+          'courseId', 'academicYear', 'title', 'durationMinutes', 'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'courseId', 'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
+          'courseId', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
           'hasImage', 'imageName', 'imageMimeType', 'chunkCount',
           'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
@@ -950,6 +1032,7 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
+          'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
           'hasImage', 'imageName', 'imageMimeType', 'chunkCount',
           'questionPrompts', 'optionBlocks', 'published', 'updatedAt'
@@ -958,8 +1041,10 @@ service cloud.firestore {
 
       match /assets/{chunkId} {
         allow get, list: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
-          isAdmin() ||
-          get(/databases/$(database)/documents/quizzes/$(quizId)).data.published == true
+          isAdmin() || (
+            get(/databases/$(database)/documents/quizzes/$(quizId)).data.published == true &&
+            matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(quizId)).data)
+          )
         );
         allow create: if isAdmin() && isActiveAccount() &&
           isValidId(quizId) &&
@@ -1016,7 +1101,10 @@ service cloud.firestore {
           'userId', 'studentName', 'quizId', 'quizTitle', 'selectedIndices', 'status', 'score', 'graded', 'cancellationReason', 'createdAt', 'updatedAt'
         ]) &&
         isValidQuizAttempt(incoming()) &&
-        exists(/databases/$(database)/documents/quizzes/$(incoming().quizId));
+        exists(/databases/$(database)/documents/quizzes/$(incoming().quizId)) && (
+          isAdmin() ||
+          matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data)
+        );
       allow update: if isAdmin() && isActiveAccount() &&
         isValidId(attemptId) &&
         isValidQuizAttempt(incoming()) &&
@@ -1095,23 +1183,25 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(notificationId) && (
-        existing().targetUid == 'ALL' ||
+        isAdmin() ||
         existing().targetUid == request.auth.uid ||
-        isAdmin()
+        (existing().targetUid == 'ALL' && matchesNotificationYear(existing()))
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        resource.data.targetUid == 'ALL' ||
+        isAdmin() ||
         resource.data.targetUid == request.auth.uid ||
-        isAdmin()
+        (resource.data.targetUid == 'ALL' && matchesNotificationYear(resource.data))
       );
       allow create: if isAdmin() && isActiveAccount() &&
         isValidId(notificationId) &&
         incoming().senderUid == request.auth.uid &&
         incoming().keys().hasAll([
-          'title', 'body', 'category', 'targetUid', 'senderUid', 'senderName', 'createdAt'
+          'title', 'body', 'category', 'targetUid', 'targetYear', 'senderUid', 'senderName', 'createdAt'
         ]) &&
         incoming().keys().hasOnly([
-          'title', 'body', 'category', 'targetUid', 'senderUid', 'senderName', 'createdAt'
+          'title', 'body', 'category', 'targetUid',
+          'targetDepartmentId', 'targetDepartmentName', 'targetYear', 'targetSection',
+          'senderUid', 'senderName', 'createdAt'
         ]) &&
         isValidNotification(incoming());
       allow update: if false;

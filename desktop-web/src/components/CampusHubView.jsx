@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Coffee,
   ExternalLink,
@@ -26,9 +28,11 @@ import {
   deleteInstruction,
   deleteScheduleItem,
   deleteZoomSession,
-  matchesStudentScope
+  matchesStudentScope,
+  toggleAssignmentCompleted
 } from '../data/firestoreService';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { formatAssignmentCountdown } from '../utils/countdown';
 
 const DAYS_LIST = [
   { id: 0, ar: 'السبت', en: 'Saturday' },
@@ -82,11 +86,16 @@ export default function CampusHubView({
   systemSettings,
   departments,
   scheduleItems,
+  assignments = [],
   zoomSessions,
   instructions,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
+  const isArabic = language !== 'ENGLISH';
+  const completedIds = Array.isArray(userProfile?.completedAssignmentIds)
+    ? userProfile.completedAssignmentIds
+    : [];
   const [subTab, setSubTab] = useState('SCHEDULE'); // SCHEDULE | ZOOM | INSTRUCTIONS | GUIDE | FUN
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAddSchedule, setShowAddSchedule] = useState(false);
@@ -103,6 +112,20 @@ export default function CampusHubView({
   const scopedSchedule = useMemo(
     () => scheduleItems.filter((s) => matchesStudentScope(userProfile, userRole, s)),
     [scheduleItems, userProfile, userRole]
+  );
+
+  const scopedAssignments = useMemo(
+    () =>
+      assignments
+        .filter((a) => matchesStudentScope(userProfile, userRole, a))
+        .map((a) => {
+          const isDone = completedIds.includes(a.id);
+          const dueMs = Number(a.dueAtMillis) || 0;
+          const isOverdue = !isDone && dueMs > 0 && nowMs > dueMs;
+          const isDueSoon = !isDone && dueMs >= nowMs && dueMs - nowMs <= 24 * 60 * 60 * 1000;
+          return { ...a, isDone, isOverdue, isDueSoon };
+        }),
+    [assignments, userProfile, userRole, completedIds, nowMs]
   );
 
   const scopedZoom = useMemo(
@@ -173,50 +196,140 @@ export default function CampusHubView({
             ) : null}
           </div>
 
-          {scopedSchedule.length === 0 ? (
+          {scopedSchedule.length === 0 && scopedAssignments.length === 0 ? (
             <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px' }}>
               <CalendarDays size={38} style={{ color: 'var(--primary)' }} />
               <div style={{ fontWeight: 700 }}>{strings.noScheduleTitle}</div>
             </div>
           ) : (
-            scopedSchedule.map((slot) => (
-              <div key={slot.id} className="m3-card">
-                <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                  <div className="chip-row">
-                    <span className="pill pill-primary">{scheduleTypeLabel(slot.itemType)}</span>
-                    <span className="pill pill-secondary">{dayLabel(slot.dayOfWeek)}</span>
-                    <span className="pill pill-tertiary">
-                      {slot.startTimeText}
-                      {slot.endTimeText ? ` - ${slot.endTimeText}` : ''}
-                    </span>
+            <>
+              {scopedSchedule.map((slot) => (
+                <div key={slot.id} className="m3-card">
+                  <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                    <div className="chip-row">
+                      <span className="pill pill-primary">{scheduleTypeLabel(slot.itemType)}</span>
+                      <span className="pill pill-secondary">{dayLabel(slot.dayOfWeek)}</span>
+                      <span className="pill pill-tertiary">
+                        {slot.startTimeText}
+                        {slot.endTimeText ? ` - ${slot.endTimeText}` : ''}
+                      </span>
+                    </div>
+                    {canManage ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ color: 'var(--error)' }}
+                        onClick={() => deleteScheduleItem(db, slot.id).catch((e) => onShowToast(e.message))}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    ) : null}
                   </div>
-                  {canManage ? (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ color: 'var(--error)' }}
-                      onClick={() => deleteScheduleItem(db, slot.id).catch((e) => onShowToast(e.message))}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                  <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{slot.title}</div>
+                  <div className="muted" style={{ fontSize: '0.86rem' }}>
+                    {[slot.locationOrMode, slot.instructorName, slot.academicYear, slot.sectionName]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </div>
+                  {slot.videoUrl ? (
+                    <div>
+                      <button type="button" className="btn btn-tonal" onClick={() => openExternal(slot.videoUrl)}>
+                        <PlayCircle size={15} />
+                        <span>{strings.watchVideoAction}</span>
+                      </button>
+                    </div>
                   ) : null}
                 </div>
-                <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{slot.title}</div>
-                <div className="muted" style={{ fontSize: '0.86rem' }}>
-                  {[slot.locationOrMode, slot.instructorName, slot.academicYear, slot.sectionName]
-                    .filter(Boolean)
-                    .join(' • ')}
-                </div>
-                {slot.videoUrl ? (
-                  <div>
-                    <button type="button" className="btn btn-tonal" onClick={() => openExternal(slot.videoUrl)}>
-                      <PlayCircle size={15} />
-                      <span>{strings.watchVideoAction}</span>
-                    </button>
+              ))}
+
+              {scopedAssignments.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
+                  <div className="row-gap">
+                    <ClipboardList size={18} style={{ color: 'var(--primary)' }} />
+                    <h4 style={{ margin: 0 }}>{strings.scheduleAssignmentsSection}</h4>
                   </div>
-                ) : null}
-              </div>
-            ))
+                  {scopedAssignments.map((item) => {
+                    const dueText = item.dueAtMillis ? new Date(item.dueAtMillis).toLocaleString() : '—';
+                    return (
+                      <div
+                        key={item.id}
+                        className={`m3-card ${item.isOverdue ? 'accent-error' : ''}`}
+                        style={item.isDone ? { opacity: 0.78 } : undefined}
+                      >
+                        <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                          <div className="chip-row">
+                            <span
+                              className={`pill ${
+                                item.isDone
+                                  ? 'pill-secondary'
+                                  : item.isOverdue
+                                    ? 'pill-error'
+                                    : item.isDueSoon
+                                      ? 'pill-tertiary'
+                                      : 'pill-primary'
+                              }`}
+                            >
+                              {item.isDone ? (
+                                <CheckCircle2 size={13} />
+                              ) : item.isOverdue || item.isDueSoon ? (
+                                <AlertTriangle size={13} />
+                              ) : (
+                                <Clock size={13} />
+                              )}
+                              <span>
+                                {item.isDone
+                                  ? strings.completedBadge
+                                  : item.isOverdue
+                                    ? strings.overdueBadge
+                                    : item.isDueSoon
+                                      ? strings.dueSoonBadge
+                                      : strings.upcomingBadge}
+                              </span>
+                            </span>
+                            {!item.isDone && item.dueAtMillis > 0 ? (
+                              <span className={`pill ${item.isOverdue ? 'pill-error' : item.isDueSoon ? 'pill-tertiary' : 'pill-secondary'}`}>
+                                ⏳ {formatAssignmentCountdown(item.dueAtMillis, nowMs, isArabic)}
+                              </span>
+                            ) : null}
+                            {item.courseTitle ? (
+                              <span className="pill pill-secondary">{item.courseTitle}</span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            fontSize: '1.03rem',
+                            textDecoration: item.isDone ? 'line-through' : 'none'
+                          }}
+                        >
+                          {item.title}
+                        </div>
+                        <div className="muted" style={{ fontSize: '0.83rem' }}>
+                          {[dueText, item.academicYear && item.academicYear !== 'ALL' ? item.academicYear : null, item.sectionName]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            className={`btn ${item.isDone ? 'btn-secondary' : 'btn-primary'}`}
+                            onClick={() =>
+                              toggleAssignmentCompleted(db, auth, item.id, completedIds).catch((e) =>
+                                onShowToast(e.message)
+                              )
+                            }
+                          >
+                            <CheckCircle2 size={15} />
+                            <span>{item.isDone ? strings.completedBadge : strings.markDoneAction}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}

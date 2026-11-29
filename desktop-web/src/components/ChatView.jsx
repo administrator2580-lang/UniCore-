@@ -66,21 +66,24 @@ export default function ChatView({
     return () => unsub();
   }, [db, roomId, chatTab]);
 
+  const isAdmin = userRole !== 'STUDENT';
+  const studentYear = userProfile?.academicYear || '';
+
   useEffect(() => {
     if (chatTab !== 'SECTION') return undefined;
     const unsub = subscribeSectionMessages(
       db,
+      isAdmin,
+      studentYear,
       (list) => setSectionMessages(list),
       (err) => onShowToast(err.message)
     );
     return () => unsub();
-  }, [db, chatTab]);
+  }, [db, chatTab, isAdmin, studentYear]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
-
-  const isAdmin = userRole !== 'STUDENT';
 
   const scopedSectionMessages = useMemo(
     () => sectionMessages.filter((m) => matchesStudentScope(userProfile, userRole, m)),

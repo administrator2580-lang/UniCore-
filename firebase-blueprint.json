@@ -287,10 +287,14 @@
     },
     "Quiz": {
       "title": "Quiz",
-      "description": "Published quiz questions without answer keys.",
+      "description": "Published quiz questions without answer keys, scoped by academic year/department/section.",
       "type": "object",
       "properties": {
         "courseId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "sectionName": { "type": "string" },
         "title": { "type": "string" },
         "durationMinutes": { "type": "integer" },
         "questionPrompts": { "type": "array" },
@@ -300,7 +304,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["courseId", "title", "durationMinutes", "questionPrompts", "optionBlocks", "published", "createdBy", "createdAt", "updatedAt"]
+      "required": ["courseId", "academicYear", "title", "durationMinutes", "questionPrompts", "optionBlocks", "published", "createdBy", "createdAt", "updatedAt"]
     },
     "QuizAnswerKey": {
       "title": "QuizAnswerKey",
@@ -369,18 +373,22 @@
     },
     "UniNotification": {
       "title": "UniNotification",
-      "description": "Zero-cost broadcast or user-targeted notification stored in /notifications/{notificationId}.",
+      "description": "Zero-cost broadcast, year/department/section-targeted, or user-targeted notification stored in /notifications/{notificationId}.",
       "type": "object",
       "properties": {
         "title": { "type": "string" },
         "body": { "type": "string" },
         "category": { "type": "string", "enum": ["COURSE", "QUIZ", "GRADE", "ROLE", "SECURITY", "ANNOUNCEMENT", "ASSIGNMENT", "ZOOM"] },
         "targetUid": { "type": "string" },
+        "targetDepartmentId": { "type": "string" },
+        "targetDepartmentName": { "type": "string" },
+        "targetYear": { "type": "string" },
+        "targetSection": { "type": "string" },
         "senderUid": { "type": "string" },
         "senderName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["title", "body", "category", "targetUid", "senderUid", "senderName", "createdAt"]
+      "required": ["title", "body", "category", "targetUid", "targetYear", "senderUid", "senderName", "createdAt"]
     },
     "SupportMessage": {
       "title": "SupportMessage",

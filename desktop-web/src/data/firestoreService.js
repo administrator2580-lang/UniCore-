@@ -81,6 +81,24 @@ export function matchesStudentScope(userProfile, userRole, item) {
   return deptMatches && yearMatches && sectionMatches;
 }
 
+export function matchesNotificationScope(notification, currentUid, userProfile, userRole) {
+  if (normalizeUserRole(userRole) !== 'STUDENT') return true;
+  if (!notification) return false;
+  if (notification.targetUid === currentUid) return true;
+  if (notification.targetUid !== 'ALL') return false;
+  return matchesStudentScope(userProfile, userRole, {
+    departmentId: notification.targetDepartmentId,
+    departmentName: notification.targetDepartmentName,
+    academicYear: notification.targetYear,
+    sectionName: notification.targetSection
+  });
+}
+
+function allowedStudentYears(studentYear) {
+  const clean = sanitizeText(studentYear || '').slice(0, 40);
+  return clean && clean.toUpperCase() !== 'ALL' ? ['ALL', clean] : ['ALL'];
+}
+
 export function currentUtcDayKey() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -377,10 +395,14 @@ export function subscribeSystemSettings(db, onData) {
   );
 }
 
-export function subscribeCourses(db, isAdmin, onData, onError) {
+export function subscribeCourses(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
     ? collection(db, 'courses')
-    : query(collection(db, 'courses'), where('published', '==', true));
+    : query(
+        collection(db, 'courses'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
   return onSnapshot(
     q,
     (snap) => {
@@ -406,9 +428,12 @@ export function subscribeDepartments(db, onData, onError) {
   );
 }
 
-export function subscribeDriveFolders(db, onData, onError) {
+export function subscribeDriveFolders(db, isAdmin, studentYear, onData, onError) {
+  const q = isAdmin
+    ? collection(db, 'drive_folders')
+    : query(collection(db, 'drive_folders'), where('academicYear', 'in', allowedStudentYears(studentYear)));
   return onSnapshot(
-    collection(db, 'drive_folders'),
+    q,
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -419,10 +444,14 @@ export function subscribeDriveFolders(db, onData, onError) {
   );
 }
 
-export function subscribeQuizzes(db, isAdmin, onData, onError) {
+export function subscribeQuizzes(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
     ? collection(db, 'quizzes')
-    : query(collection(db, 'quizzes'), where('published', '==', true));
+    : query(
+        collection(db, 'quizzes'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
   return onSnapshot(
     q,
     (snap) => {
@@ -464,20 +493,56 @@ export function subscribeVerifiedFiles(db, uid, onData, onError) {
   );
 }
 
-export function subscribeNotifications(db, uid, isAdmin, onData, onError) {
-  const q = isAdmin
-    ? collection(db, 'notifications')
-    : query(collection(db, 'notifications'), where('targetUid', 'in', ['ALL', uid]));
-  return onSnapshot(
-    q,
+export function subscribeNotifications(db, uid, isAdmin, studentYear, onData, onError) {
+  if (isAdmin) {
+    return onSnapshot(
+      collection(db, 'notifications'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt));
+        onData(list);
+      },
+      onError
+    );
+  }
+
+  let personalList = [];
+  let sharedList = [];
+  const emitMerged = () => {
+    const map = new Map();
+    [...personalList, ...sharedList].forEach((n) => map.set(n.id, n));
+    const merged = Array.from(map.values()).sort(
+      (a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt)
+    );
+    onData(merged);
+  };
+
+  const u1 = onSnapshot(
+    query(collection(db, 'notifications'), where('targetUid', '==', uid)),
     (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt));
-      onData(list);
+      personalList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emitMerged();
     },
     onError
   );
+  const u2 = onSnapshot(
+    query(
+      collection(db, 'notifications'),
+      where('targetUid', '==', 'ALL'),
+      where('targetYear', 'in', allowedStudentYears(studentYear))
+    ),
+    (snap) => {
+      sharedList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emitMerged();
+    },
+    onError
+  );
+
+  return () => {
+    u1();
+    u2();
+  };
 }
 
 export function subscribeSupportMessages(db, uid, role, onData, onError) {
@@ -576,7 +641,20 @@ export function subscribeAuditLogs(db, onData, onError) {
 
 // --- Write Operations ---
 
-export async function sendNotification(db, auth, { title, body, category = 'ANNOUNCEMENT', targetUid = 'ALL' }) {
+export async function sendNotification(
+  db,
+  auth,
+  {
+    title,
+    body,
+    category = 'ANNOUNCEMENT',
+    targetUid = 'ALL',
+    targetDepartmentId = null,
+    targetDepartmentName = null,
+    targetYear = 'ALL',
+    targetSection = null
+  }
+) {
   assertCleanText(`${title} ${body}`);
   const tRes = validateBoundedText(title, 'Notification title', 2, 100);
   if (!tRes.valid) throw new Error(tRes.reason);
@@ -590,16 +668,29 @@ export async function sendNotification(db, auth, { title, body, category = 'ANNO
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore Admin').slice(0, 60);
   if (senderName.length < 2) senderName = 'Admin';
 
-  const notifId = makeShortId('notif');
-  await setDoc(doc(db, 'notifications', notifId), {
+  const cleanYear = sanitizeText(targetYear || '').slice(0, 40) || 'ALL';
+  const payload = {
     title: tRes.value,
     body: bRes.value,
     category,
     targetUid: safeTarget,
+    targetYear: cleanYear,
     senderUid: uid,
     senderName,
     createdAt: serverTimestamp()
-  });
+  };
+  if (targetDepartmentId && isValidId(targetDepartmentId)) {
+    payload.targetDepartmentId = targetDepartmentId;
+  }
+  if (targetDepartmentName && sanitizeText(targetDepartmentName).length >= 1) {
+    payload.targetDepartmentName = sanitizeText(targetDepartmentName).slice(0, 80);
+  }
+  if (targetSection && sanitizeText(targetSection)) {
+    payload.targetSection = sanitizeText(targetSection).slice(0, 40);
+  }
+
+  const notifId = makeShortId('notif');
+  await setDoc(doc(db, 'notifications', notifId), payload);
 
   await logAuditEvent(db, auth, 'NOTIFICATION_SENT', 'INFO', `notifications/${notifId}`, `Sent ${category} notification to ${safeTarget}.`);
 }
@@ -671,9 +762,7 @@ export async function createCourseWithOptionalFile(
   if (departmentName && sanitizeText(departmentName).length >= 2) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
-  }
+  payload.academicYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   if (sectionName && sanitizeText(sectionName)) {
     payload.sectionName = sanitizeText(sectionName).slice(0, 40);
   }
@@ -711,7 +800,11 @@ export async function createCourseWithOptionalFile(
     title: tRes.value,
     body: validated ? `${instructorName} uploaded ${validated.originalName}.` : `${instructorName} published new course material.`,
     category: 'COURSE',
-    targetUid: 'ALL'
+    targetUid: 'ALL',
+    targetDepartmentId: payload.departmentId || null,
+    targetDepartmentName: payload.departmentName || null,
+    targetYear: payload.academicYear,
+    targetSection: payload.sectionName || null
   });
 }
 
@@ -735,7 +828,7 @@ export async function updateCourseDetails(
       departmentName && sanitizeText(departmentName).length >= 2
         ? sanitizeText(departmentName).slice(0, 80)
         : deleteField(),
-    academicYear: academicYear && sanitizeText(academicYear) ? sanitizeText(academicYear).slice(0, 40) : deleteField(),
+    academicYear: sanitizeText(academicYear || '').slice(0, 40) || 'ALL',
     sectionName: sectionName && sanitizeText(sectionName) ? sanitizeText(sectionName).slice(0, 40) : deleteField(),
     videoUrl: vRes.value ? vRes.value : deleteField(),
     videoTitle: videoTitle && sanitizeText(videoTitle) ? sanitizeText(videoTitle).slice(0, 120) : deleteField(),
@@ -874,9 +967,7 @@ export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId
   if (departmentName && sanitizeText(departmentName).length >= 2) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
-  }
+  payload.academicYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
 
   await setDoc(doc(db, 'drive_folders', dRes.folderId), payload);
   await logAuditEvent(
@@ -891,7 +982,10 @@ export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId
     title: tRes.value,
     body: `${addedByName} added new study materials to ${tRes.value}.`,
     category: 'COURSE',
-    targetUid: 'ALL'
+    targetUid: 'ALL',
+    targetDepartmentId: payload.departmentId || null,
+    targetDepartmentName: payload.departmentName || null,
+    targetYear: payload.academicYear
   });
 }
 
@@ -908,6 +1002,8 @@ export async function updateDriveFolder(
   const dRes = extractGoogleDriveFolder(folderUrl);
   if (!dRes.valid) throw new Error(dRes.reason);
 
+  const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+
   if (dRes.folderId === existingFolderId) {
     const updates = {
       title: tRes.value,
@@ -917,8 +1013,7 @@ export async function updateDriveFolder(
         departmentName && sanitizeText(departmentName).length >= 2
           ? sanitizeText(departmentName).slice(0, 80)
           : deleteField(),
-      academicYear:
-        academicYear && sanitizeText(academicYear) ? sanitizeText(academicYear).slice(0, 40) : deleteField(),
+      academicYear: cleanYear,
       updatedAt: serverTimestamp()
     };
     await updateDoc(doc(db, 'drive_folders', existingFolderId), updates);
@@ -937,6 +1032,7 @@ export async function updateDriveFolder(
       folderId: dRes.folderId,
       title: tRes.value,
       folderUrl: dRes.canonicalUrl,
+      academicYear: cleanYear,
       addedBy: uid,
       addedByName,
       createdAt: serverTimestamp(),
@@ -945,9 +1041,6 @@ export async function updateDriveFolder(
     if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
     if (departmentName && sanitizeText(departmentName).length >= 2) {
       payload.departmentName = sanitizeText(departmentName).slice(0, 80);
-    }
-    if (academicYear && sanitizeText(academicYear)) {
-      payload.academicYear = sanitizeText(academicYear).slice(0, 40);
     }
     await setDoc(doc(db, 'drive_folders', dRes.folderId), payload);
     if (existingFolderId) {
@@ -983,7 +1076,21 @@ export async function unlinkDriveFolder(db, folderId, auth = null) {
 export async function createQuizWithAnswerKey(
   db,
   auth,
-  { courseId, title, durationMinutes, startAtMillis = 0, endAtMillis = 0, imageFile = null, prompts, optionBlocks, correctIndices }
+  {
+    courseId,
+    title,
+    durationMinutes,
+    startAtMillis = 0,
+    endAtMillis = 0,
+    imageFile = null,
+    prompts,
+    optionBlocks,
+    correctIndices,
+    departmentId = null,
+    departmentName = null,
+    academicYear = null,
+    sectionName = null
+  }
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated.');
@@ -1041,9 +1148,11 @@ export async function createQuizWithAnswerKey(
 
   const mins = Math.max(1, Math.min(180, Number(durationMinutes) || 15));
   const quizRef = doc(collection(db, 'quizzes'));
+  const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
 
   const payload = {
     courseId,
+    academicYear: cleanYear,
     title: tRes.value,
     durationMinutes: mins,
     questionPrompts: cleanPrompts,
@@ -1054,6 +1163,13 @@ export async function createQuizWithAnswerKey(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
+  if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
+  if (departmentName && sanitizeText(departmentName).length >= 1) {
+    payload.departmentName = sanitizeText(departmentName).slice(0, 80);
+  }
+  if (sectionName && sanitizeText(sectionName)) {
+    payload.sectionName = sanitizeText(sectionName).slice(0, 40);
+  }
   if (startMs > 0) payload.startAtMillis = startMs;
   if (endMs > 0) payload.endAtMillis = endMs;
   if (imgMeta) {
@@ -1094,7 +1210,11 @@ export async function createQuizWithAnswerKey(
     title: tRes.value,
     body: `New ${cleanPrompts.length}-question quiz published (${mins} min).`,
     category: 'QUIZ',
-    targetUid: 'ALL'
+    targetUid: 'ALL',
+    targetDepartmentId: payload.departmentId || null,
+    targetDepartmentName: payload.departmentName || null,
+    targetYear: payload.academicYear,
+    targetSection: payload.sectionName || null
   });
 }
 
@@ -1758,22 +1878,57 @@ export async function toggleAssignmentCompleted(db, auth, assignmentId, currentC
 
 // --- Assignments & Google Classroom ("اللي عليا") ---
 
-export function subscribeAssignments(db, uid, isAdmin, onData, onError) {
-  // CRITICAL: Student queries must NEVER add where('published', '==', true) because personal CLASSROOM docs check ownerUid == uid
-  const q = isAdmin
-    ? collection(db, 'assignments')
-    : query(collection(db, 'assignments'), where('ownerUid', 'in', ['ALL', uid]));
-  return onSnapshot(
-    q,
+export function subscribeAssignments(db, uid, isAdmin, studentYear, onData, onError) {
+  if (isAdmin) {
+    return onSnapshot(
+      collection(db, 'assignments'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (Number(a.dueAtMillis) || 0) - (Number(b.dueAtMillis) || 0));
+        onData(list);
+      },
+      onError
+    );
+  }
+
+  let personalList = [];
+  let sharedList = [];
+  const emitMerged = () => {
+    const map = new Map();
+    [...personalList, ...sharedList].forEach((a) => map.set(a.id, a));
+    const merged = Array.from(map.values()).sort(
+      (a, b) => (Number(a.dueAtMillis) || 0) - (Number(b.dueAtMillis) || 0)
+    );
+    onData(merged);
+  };
+
+  const u1 = onSnapshot(
+    query(collection(db, 'assignments'), where('ownerUid', '==', uid)),
     (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((a) => isAdmin || a.published !== false || a.ownerUid === uid)
-        .sort((a, b) => (Number(a.dueAtMillis) || 0) - (Number(b.dueAtMillis) || 0));
-      onData(list);
+      personalList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emitMerged();
     },
     onError
   );
+  const u2 = onSnapshot(
+    query(
+      collection(db, 'assignments'),
+      where('ownerUid', '==', 'ALL'),
+      where('published', '==', true),
+      where('academicYear', 'in', allowedStudentYears(studentYear))
+    ),
+    (snap) => {
+      sharedList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emitMerged();
+    },
+    onError
+  );
+
+  return () => {
+    u1();
+    u2();
+  };
 }
 
 export async function createAssignment(
@@ -1811,9 +1966,11 @@ export async function createAssignment(
   if (senderName.length < 2) senderName = 'User';
 
   const docRef = doc(collection(db, 'assignments'));
+  const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const payload = {
     title: tRes.value,
     description: dRes.value,
+    academicYear: cleanYear,
     dueAtMillis: dueMs,
     sourceType: sourceType === 'CLASSROOM' ? 'CLASSROOM' : 'APP',
     ownerUid: ownerUid === 'ALL' ? 'ALL' : uid,
@@ -1828,11 +1985,8 @@ export async function createAssignment(
   if (cRes.value) payload.classroomLink = cRes.value;
   if (vRes.value) payload.videoUrl = vRes.value;
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
-  if (departmentName && sanitizeText(departmentName).length >= 2) {
+  if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
-  }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
   }
   if (sectionName && sanitizeText(sectionName)) {
     payload.sectionName = sanitizeText(sectionName).slice(0, 40);
@@ -1845,7 +1999,11 @@ export async function createAssignment(
       title: `أسينمنت جديد: ${tRes.value}`,
       body: `${courseTitle ? `${courseTitle} • ` : ''}الموعد: ${new Date(dueMs).toLocaleString()}`,
       category: 'ASSIGNMENT',
-      targetUid: 'ALL'
+      targetUid: 'ALL',
+      targetDepartmentId: payload.departmentId || null,
+      targetDepartmentName: payload.departmentName || null,
+      targetYear: payload.academicYear,
+      targetSection: payload.sectionName || null
     });
   }
   return docRef.id;
@@ -1870,6 +2028,7 @@ export async function importClassroomAssignments(db, auth, items, userProfile) {
       title: cleanTitle,
       description: cleanDesc,
       courseTitle: cleanCourse,
+      academicYear: sanitizeText(userProfile?.academicYear || '').slice(0, 40) || 'ALL',
       dueAtMillis: Number(item.dueAtMillis) || Date.now() + 7 * 24 * 60 * 60 * 1000,
       sourceType: 'CLASSROOM',
       ownerUid: uid,
@@ -1884,7 +2043,6 @@ export async function importClassroomAssignments(db, auth, items, userProfile) {
       payload.departmentId = userProfile.departmentId;
     }
     if (userProfile?.departmentName) payload.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
-    if (userProfile?.academicYear) payload.academicYear = sanitizeText(userProfile.academicYear).slice(0, 40);
     if (userProfile?.sectionName) payload.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
 
     await setDoc(doc(db, 'assignments', docId), payload, { merge: true });
@@ -1905,10 +2063,14 @@ export async function deleteAssignment(db, assignmentId) {
 
 // --- Per-Section Weekly Schedule ---
 
-export function subscribeScheduleItems(db, isAdmin, onData, onError) {
+export function subscribeScheduleItems(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
     ? collection(db, 'schedule_items')
-    : query(collection(db, 'schedule_items'), where('published', '==', true));
+    : query(
+        collection(db, 'schedule_items'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
   const dayNum = (v) => {
     const n = Number(v);
     return Number.isFinite(n) ? n : 0;
@@ -1971,6 +2133,7 @@ export async function createScheduleItem(
     startTimeText: sRes.value,
     endTimeText: eRes.value,
     locationOrMode: locRes.value,
+    academicYear: sanitizeText(academicYear || '').slice(0, 40) || 'ALL',
     published: true,
     createdBy: uid,
     createdAt: serverTimestamp(),
@@ -1980,11 +2143,8 @@ export async function createScheduleItem(
     payload.instructorName = sanitizeText(instructorName).slice(0, 60);
   }
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
-  if (departmentName && sanitizeText(departmentName).length >= 2) {
+  if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
-  }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
   }
   if (sectionName && sanitizeText(sectionName)) {
     payload.sectionName = sanitizeText(sectionName).slice(0, 40);
@@ -2001,10 +2161,14 @@ export async function deleteScheduleItem(db, id) {
 
 // --- Live Zoom Sessions ---
 
-export function subscribeZoomSessions(db, isAdmin, onData, onError) {
+export function subscribeZoomSessions(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
     ? collection(db, 'zoom_sessions')
-    : query(collection(db, 'zoom_sessions'), where('published', '==', true));
+    : query(
+        collection(db, 'zoom_sessions'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
   return onSnapshot(
     q,
     (snap) => {
@@ -2051,6 +2215,7 @@ export async function createZoomSession(
     scheduledAtMillis: whenMs,
     durationMinutes: dur,
     hostName,
+    academicYear: sanitizeText(academicYear || '').slice(0, 40) || 'ALL',
     published: true,
     createdBy: uid,
     createdByName: hostName,
@@ -2059,11 +2224,8 @@ export async function createZoomSession(
   };
   if (topic && sanitizeText(topic)) payload.topic = sanitizeText(topic).slice(0, 300);
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
-  if (departmentName && sanitizeText(departmentName).length >= 2) {
+  if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
-  }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
   }
   if (sectionName && sanitizeText(sectionName)) {
     payload.sectionName = sanitizeText(sectionName).slice(0, 40);
@@ -2076,7 +2238,11 @@ export async function createZoomSession(
     title: `محاضرة Zoom: ${tRes.value}`,
     body: `${hostName} • ${new Date(whenMs).toLocaleString()}`,
     category: 'ZOOM',
-    targetUid: 'ALL'
+    targetUid: 'ALL',
+    targetDepartmentId: payload.departmentId || null,
+    targetDepartmentName: payload.departmentName || null,
+    targetYear: payload.academicYear,
+    targetSection: payload.sectionName || null
   });
 }
 
@@ -2086,10 +2252,14 @@ export async function deleteZoomSession(db, id) {
 
 // --- Instructions for Everyone ("تعليمات للكل") ---
 
-export function subscribeInstructions(db, isAdmin, onData, onError) {
+export function subscribeInstructions(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
     ? collection(db, 'instructions')
-    : query(collection(db, 'instructions'), where('published', '==', true));
+    : query(
+        collection(db, 'instructions'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
   return onSnapshot(
     q,
     (snap) => {
@@ -2127,6 +2297,7 @@ export async function createInstruction(
     title: tRes.value,
     body: bRes.value,
     priority: ['NORMAL', 'IMPORTANT', 'PINNED'].includes(priority) ? priority : 'NORMAL',
+    academicYear: sanitizeText(academicYear || '').slice(0, 40) || 'ALL',
     published: true,
     createdBy: uid,
     createdByName,
@@ -2134,11 +2305,8 @@ export async function createInstruction(
     updatedAt: serverTimestamp()
   };
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
-  if (departmentName && sanitizeText(departmentName).length >= 2) {
+  if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
-  }
-  if (academicYear && sanitizeText(academicYear)) {
-    payload.academicYear = sanitizeText(academicYear).slice(0, 40);
   }
   if (sectionName && sanitizeText(sectionName)) {
     payload.sectionName = sanitizeText(sectionName).slice(0, 40);
@@ -2149,7 +2317,11 @@ export async function createInstruction(
     title: tRes.value,
     body: bRes.value.slice(0, 140),
     category: 'ANNOUNCEMENT',
-    targetUid: 'ALL'
+    targetUid: 'ALL',
+    targetDepartmentId: payload.departmentId || null,
+    targetDepartmentName: payload.departmentName || null,
+    targetYear: payload.academicYear,
+    targetSection: payload.sectionName || null
   });
 }
 
@@ -2159,8 +2331,20 @@ export async function deleteInstruction(db, id) {
 
 // --- Section Messages ("مسدجات السكشن") ---
 
-export function subscribeSectionMessages(db, onData, onError) {
-  const q = query(collection(db, 'section_messages'), orderBy('createdAt', 'desc'), limit(120));
+export function subscribeSectionMessages(db, isAdmin, studentYear, onData, onError) {
+  const cleanYear = sanitizeText(studentYear || '').slice(0, 40);
+  if (!isAdmin && !cleanYear) {
+    onData([]);
+    return () => {};
+  }
+  const q = isAdmin
+    ? query(collection(db, 'section_messages'), orderBy('createdAt', 'desc'), limit(120))
+    : query(
+        collection(db, 'section_messages'),
+        where('academicYear', '==', cleanYear),
+        orderBy('createdAt', 'desc'),
+        limit(120)
+      );
   return onSnapshot(
     q,
     (snap) => {

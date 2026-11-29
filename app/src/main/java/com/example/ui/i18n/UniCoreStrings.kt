@@ -304,6 +304,13 @@ interface UniCoreStrings {
     val testSoundAction: String
     val promoteToSuperAdmin: String
     val demoteToAdmin: String
+    val syncClassroomAuto: String
+    val syncingClassroom: String
+    val manualImportOption: String
+    val scheduleAssignmentsSection: String
+    val targetAudienceLabel: String
+    val allYearsOption: String
+    val allSectionsOption: String
 }
 
 @Immutable
@@ -605,6 +612,13 @@ object EnglishStrings : UniCoreStrings {
     override val testSoundAction = "Test Sound"
     override val promoteToSuperAdmin = "Make Super Admin"
     override val demoteToAdmin = "Set Admin"
+    override val syncClassroomAuto = "Auto Sync Classroom"
+    override val syncingClassroom = "Syncing Classroom..."
+    override val manualImportOption = "Manual Import"
+    override val scheduleAssignmentsSection = "Active Assignments & Deadlines"
+    override val targetAudienceLabel = "Target Audience"
+    override val allYearsOption = "All Years"
+    override val allSectionsOption = "All Sections"
 }
 
 @Immutable
@@ -906,6 +920,13 @@ object ArabicStrings : UniCoreStrings {
     override val testSoundAction = "تجربة الصوت"
     override val promoteToSuperAdmin = "ترقية لسوبر أدمن"
     override val demoteToAdmin = "تعديل لأدمن"
+    override val syncClassroomAuto = "مزامنة Classroom تلقائياً"
+    override val syncingClassroom = "جاري مزامنة Classroom..."
+    override val manualImportOption = "إضافة يدوية"
+    override val scheduleAssignmentsSection = "المهام والواجبات النشطة"
+    override val targetAudienceLabel = "الجمهور المستهدف"
+    override val allYearsOption = "كل الفرق"
+    override val allSectionsOption = "كل السكاشن"
 }
 
 fun stringsFor(language: AppLanguage): UniCoreStrings = when (language) {

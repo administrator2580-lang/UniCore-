@@ -322,6 +322,10 @@ data class SectionMessage(
 data class Quiz(
     @DocumentId val id: String = "",
     val courseId: String = "",
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String? = null,
+    val sectionName: String? = null,
     val title: String = "",
     val durationMinutes: Long = 15L,
     val startAtMillis: Long = 0L,
@@ -447,6 +451,10 @@ data class UniNotification(
     val body: String = "",
     val category: String = NotificationCategory.ANNOUNCEMENT.name,
     val targetUid: String = "ALL",
+    val targetDepartmentId: String? = null,
+    val targetDepartmentName: String? = null,
+    val targetYear: String? = null,
+    val targetSection: String? = null,
     val senderUid: String = "",
     val senderName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -540,5 +548,48 @@ object AcademicScopeFilter {
     }
 }
 
+object NotificationScopeFilter {
+    fun matches(
+        notification: UniNotification,
+        currentUserId: String,
+        userProfile: UserProfile?,
+        userRole: UserRole
+    ): Boolean {
+        if (userRole != UserRole.STUDENT) return true
+        if (notification.targetUid == currentUserId) return true
+        if (notification.targetUid != "ALL") return false
+        return AcademicScopeFilter.matchesStudentScope(
+            userProfile = userProfile,
+            userRole = userRole,
+            itemDeptId = notification.targetDepartmentId,
+            itemDeptName = notification.targetDepartmentName,
+            itemYear = notification.targetYear,
+            itemSection = notification.targetSection
+        )
+    }
+}
 
+fun formatAssignmentCountdown(
+    dueAtMillis: Long,
+    nowMillis: Long,
+    isArabic: Boolean
+): String {
+    if (dueAtMillis <= 0L) return if (isArabic) "بدون موعد محدد" else "No fixed deadline"
+    val diff = dueAtMillis - nowMillis
+    val absSec = kotlin.math.abs(diff) / 1000L
+    val days = absSec / 86400L
+    val hours = (absSec % 86400L) / 3600L
+    val minutes = (absSec % 3600L) / 60L
 
+    val durationText = when {
+        days > 0L -> if (isArabic) "${days} ي • ${hours} س • ${minutes} د" else "${days}d ${hours}h ${minutes}m"
+        hours > 0L -> if (isArabic) "${hours} س • ${minutes} د" else "${hours}h ${minutes}m"
+        minutes > 0L -> if (isArabic) "${minutes} د" else "${minutes}m"
+        else -> if (isArabic) "أقل من دقيقة" else "< 1m"
+    }
+    return if (diff >= 0L) {
+        if (isArabic) "متبقي $durationText" else "$durationText left"
+    } else {
+        if (isArabic) "متأخر منذ $durationText" else "Overdue by $durationText"
+    }
+}

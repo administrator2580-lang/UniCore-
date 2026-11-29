@@ -115,19 +115,44 @@ class UniCoreGovernanceRepository(
         )
     }
 
-    fun observeNotifications(isAdmin: Boolean): Flow<List<UniNotification>> = flow {
+    fun observeNotifications(
+        isAdmin: Boolean,
+        studentYear: String = ""
+    ): Flow<List<UniNotification>> = flow {
         val uid = requireUserId()
         val path = "notifications"
-        val query = if (isAdmin) {
-            db.collection(path)
+        val cleanYear = studentYear.trim()
+        val notificationsFlow: Flow<List<UniNotification>> = if (isAdmin) {
+            db.collection(path).snapshots().map { snap ->
+                snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         } else {
-            db.collection(path).whereIn("targetUid", listOf("ALL", uid))
-        }
-        emitAll(
-            query.snapshots()
+            val sharedQuery = if (cleanYear.isNotBlank()) {
+                db.collection(path)
+                    .whereEqualTo("targetUid", "ALL")
+                    .whereIn("targetYear", listOf("ALL", cleanYear))
+            } else {
+                db.collection(path)
+                    .whereEqualTo("targetUid", "ALL")
+                    .whereEqualTo("targetYear", "ALL")
+            }
+            val sharedFlow = sharedQuery.snapshots().map { snap ->
+                snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val personalFlow = db.collection(path)
+                .whereEqualTo("targetUid", uid)
+                .snapshots()
                 .map { snap ->
                     snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+            combine(sharedFlow, personalFlow) { shared, personal ->
+                (shared + personal).distinctBy { it.id }
+            }
+        }
+        emitAll(
+            notificationsFlow
+                .map { list ->
+                    list.sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
@@ -152,12 +177,20 @@ class UniCoreGovernanceRepository(
         )
     }
 
-    fun observeDriveFolders(): Flow<List<DriveFolderLink>> = flow {
+    fun observeDriveFolders(
+        isAdmin: Boolean = false,
+        studentYear: String = ""
+    ): Flow<List<DriveFolderLink>> = flow {
         val uid = requireUserId()
         val path = "drive_folders"
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path).whereEqualTo("academicYear", "ALL")
+        }
         emitAll(
-            db.collection(path)
-                .snapshots()
+            query.snapshots()
                 .map { snap ->
                     snap.toObjects(DriveFolderLink::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
@@ -685,10 +718,13 @@ class UniCoreGovernanceRepository(
                 .ifBlank { "Admin" }
                 .let { if (it.length < 2) "Admin" else it }
 
+            val safeYear = academicYear?.let { InputValidator.sanitizeText(it).take(40) }
+                ?.takeIf { it.isNotBlank() } ?: "ALL"
             val payload = mutableMapOf<String, Any>(
                 "folderId" to folderId,
                 "title" to cleanTitle,
                 "folderUrl" to canonicalUrl,
+                "academicYear" to safeYear,
                 "addedBy" to uid,
                 "addedByName" to addedByName,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -697,9 +733,6 @@ class UniCoreGovernanceRepository(
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank() && departmentName.length >= 2) {
                 payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            }
-            if (!academicYear.isNullOrBlank()) {
-                payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             }
 
             db.collection("drive_folders").document(folderId).set(payload).await()
@@ -714,7 +747,10 @@ class UniCoreGovernanceRepository(
                 title = cleanTitle,
                 body = "New study materials are now available in the Courses library ($cleanTitle).",
                 category = NotificationCategory.COURSE,
-                targetUid = "ALL"
+                targetUid = "ALL",
+                targetDepartmentId = departmentId,
+                targetDepartmentName = departmentName,
+                targetYear = safeYear
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -769,9 +805,9 @@ class UniCoreGovernanceRepository(
                 ?.let { InputValidator.sanitizeText(it).take(80) }
                 ?: FieldValue.delete()
             updates["academicYear"] = academicYear
-                ?.takeIf { InputValidator.sanitizeText(it).isNotBlank() }
                 ?.let { InputValidator.sanitizeText(it).take(40) }
-                ?: FieldValue.delete()
+                ?.takeIf { it.isNotBlank() }
+                ?: "ALL"
 
             db.collection("drive_folders").document(cleanOldId).update(updates).await()
 
@@ -1031,7 +1067,11 @@ class UniCoreGovernanceRepository(
         title: String,
         body: String,
         category: NotificationCategory,
-        targetUid: String
+        targetUid: String,
+        targetDepartmentId: String? = null,
+        targetDepartmentName: String? = null,
+        targetYear: String? = null,
+        targetSection: String? = null
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Notification title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -1049,6 +1089,8 @@ class UniCoreGovernanceRepository(
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
             }
         }
+        val safeTargetYear = targetYear?.let { InputValidator.sanitizeText(it).take(40) }
+            ?.takeIf { it.isNotBlank() } ?: "ALL"
         val notifId = "notif_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val docPath = "notifications/$notifId"
         return try {
@@ -1058,23 +1100,37 @@ class UniCoreGovernanceRepository(
                 .ifBlank { "UniCore Admin" }
                 .let { if (it.length < 2) "Admin" else it }
 
-            db.collection("notifications").document(notifId).set(
-                mapOf(
-                    "title" to cleanTitle,
-                    "body" to cleanBody,
-                    "category" to category.name,
-                    "targetUid" to safeTarget,
-                    "senderUid" to uid,
-                    "senderName" to senderName,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "body" to cleanBody,
+                "category" to category.name,
+                "targetUid" to safeTarget,
+                "targetYear" to safeTargetYear,
+                "senderUid" to uid,
+                "senderName" to senderName,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (safeTarget == "ALL") {
+                if (!targetDepartmentId.isNullOrBlank()) {
+                    payload["targetDepartmentId"] = targetDepartmentId.trim().take(128)
+                }
+                if (!targetDepartmentName.isNullOrBlank()) {
+                    val cleanDept = InputValidator.sanitizeText(targetDepartmentName).take(80)
+                    if (cleanDept.isNotBlank()) payload["targetDepartmentName"] = cleanDept
+                }
+                if (!targetSection.isNullOrBlank()) {
+                    val cleanSec = InputValidator.sanitizeText(targetSection).take(40)
+                    if (cleanSec.isNotBlank()) payload["targetSection"] = cleanSec
+                }
+            }
+
+            db.collection("notifications").document(notifId).set(payload).await()
 
             logAuditEvent(
                 action = "NOTIFICATION_SENT",
                 severity = AuditSeverity.INFO,
                 targetPath = docPath,
-                details = "Sent ${category.name} notification to $safeTarget."
+                details = "Sent ${category.name} notification to $safeTarget ($safeTargetYear)."
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

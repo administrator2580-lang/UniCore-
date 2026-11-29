@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,10 +50,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,12 +71,19 @@ import com.example.data.model.AssignmentItem
 import com.example.data.model.Course
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.model.formatAssignmentCountdown
+import com.example.data.preferences.AppLanguage
+import com.example.data.repository.ClassroomAuthOutcome
+import com.example.data.repository.GoogleClassroomSyncHelper
+import com.example.data.repository.GoogleClassroomTask
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class AssignmentFilterTab { ALL, PENDING, DONE, CLASSROOM }
 
@@ -98,10 +111,12 @@ fun MyDueAssignmentsScreen(
         videoUrl: String?
     ) -> Unit,
     onImportClassroomTask: (title: String, courseTitle: String, dueAtMillis: Long, classroomUrl: String?) -> Unit,
+    onSyncClassroomTasks: (List<GoogleClassroomTask>) -> Unit,
     onDeleteAssignment: (String) -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
+    val scope = rememberCoroutineScope()
     val canManage = userRole != UserRole.STUDENT
     val completedIds = remember(userProfile?.completedAssignmentIds) {
         userProfile?.completedAssignmentIds?.toSet() ?: emptySet()
@@ -113,6 +128,85 @@ fun MyDueAssignmentsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showClassroomDialog by remember { mutableStateOf(false) }
     var selectedDeptFilterId by remember { mutableStateOf<String?>(null) }
+    var isSyncingClassroom by remember { mutableStateOf(false) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val runClassroomFetch: (String) -> Unit = { accessToken ->
+        scope.launch {
+            isSyncingClassroom = true
+            try {
+                val res = GoogleClassroomSyncHelper.fetchActiveCoursework(accessToken)
+                res.onSuccess { tasks ->
+                    onSyncClassroomTasks(tasks)
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.localizedMessage ?: "Google Classroom sync failed.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                isSyncingClassroom = false
+            }
+        }
+    }
+
+    val classroomAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val token = GoogleClassroomSyncHelper.extractAccessTokenFromIntent(context, result.data)
+            if (!token.isNullOrBlank()) {
+                runClassroomFetch(token)
+            } else {
+                isSyncingClassroom = false
+                Toast.makeText(context, "Could not obtain Classroom token.", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            isSyncingClassroom = false
+        }
+    }
+
+    val startClassroomSync: () -> Unit = {
+        val activity = context as? Activity
+        if (activity == null) {
+            showClassroomDialog = true
+        } else {
+            scope.launch {
+                isSyncingClassroom = true
+                when (val outcome = GoogleClassroomSyncHelper.requestAuthorization(activity)) {
+                    is ClassroomAuthOutcome.Authorized -> {
+                        runClassroomFetch(outcome.accessToken)
+                    }
+                    is ClassroomAuthOutcome.NeedsResolution -> {
+                        runCatching {
+                            classroomAuthLauncher.launch(
+                                IntentSenderRequest.Builder(outcome.pendingIntent).build()
+                            )
+                        }.onFailure { err ->
+                            isSyncingClassroom = false
+                            Toast.makeText(
+                                context,
+                                err.localizedMessage ?: "Unable to launch Classroom authorization.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    is ClassroomAuthOutcome.Failed -> {
+                        isSyncingClassroom = false
+                        Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
 
     val openHttps: (String) -> Unit = { rawUrl ->
         val valid = InputValidator.validateOptionalHttpsUrl(rawUrl)
@@ -179,12 +273,28 @@ fun MyDueAssignmentsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { showClassroomDialog = true },
+                            onClick = startClassroomSync,
+                            enabled = !isSyncingClassroom,
                             modifier = Modifier.testTag("sync_classroom_button")
                         ) {
-                            Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (isSyncingClassroom) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(Modifier.size(6.dp))
-                            Text(strings.connectClassroomAction)
+                            Text(if (isSyncingClassroom) strings.syncingClassroom else strings.syncClassroomAuto)
+                        }
+                        OutlinedButton(
+                            onClick = { showClassroomDialog = true },
+                            modifier = Modifier.testTag("manual_import_classroom_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.manualImportOption)
                         }
                         if (canManage) {
                             Button(
@@ -269,7 +379,6 @@ fun MyDueAssignmentsScreen(
             }
             is UiState.Error -> item { ErrorBannerCard(assignmentsState.message) }
             is UiState.Success -> {
-                val nowMs = System.currentTimeMillis()
                 val scopedList = assignmentsState.data.filter { item ->
                     val inUserScope = AcademicScopeFilter.matchesStudentScope(
                         userProfile = userProfile,
@@ -301,13 +410,14 @@ fun MyDueAssignmentsScreen(
                 } else {
                     items(scopedList, key = { it.id }) { item ->
                         val isDone = item.id in completedIds
-                        val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMs
-                        val isDueSoon = !isDone && !isOverdue && item.dueAtMillis > nowMs &&
-                            (item.dueAtMillis - nowMs) <= 24 * 60 * 60 * 1000L
+                        val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMillis
+                        val isDueSoon = !isDone && !isOverdue && item.dueAtMillis > nowMillis &&
+                            (item.dueAtMillis - nowMillis) <= 24 * 60 * 60 * 1000L
                         val canDelete = canManage || (item.sourceType == "CLASSROOM" && item.ownerUid == currentUserId)
 
                         AssignmentCard(
                             item = item,
+                            nowMillis = nowMillis,
                             isDone = isDone,
                             isOverdue = isOverdue,
                             isDueSoon = isDueSoon,
@@ -362,6 +472,7 @@ fun MyDueAssignmentsScreen(
 @Composable
 private fun AssignmentCard(
     item: AssignmentItem,
+    nowMillis: Long,
     isDone: Boolean,
     isOverdue: Boolean,
     isDueSoon: Boolean,
@@ -371,9 +482,17 @@ private fun AssignmentCard(
     onDelete: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isArabic = strings.language == AppLanguage.ARABIC
     val dueText = remember(item.dueAtMillis) {
         if (item.dueAtMillis > 0L) {
             SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()).format(Date(item.dueAtMillis))
+        } else {
+            ""
+        }
+    }
+    val countdownText = remember(item.dueAtMillis, nowMillis, isArabic, isDone) {
+        if (item.dueAtMillis > 0L && !isDone) {
+            formatAssignmentCountdown(item.dueAtMillis, nowMillis, isArabic)
         } else {
             ""
         }
@@ -497,22 +616,51 @@ private fun AssignmentCard(
                 )
             }
 
-            if (dueText.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (dueText.isNotBlank() || countdownText.isNotBlank()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        Icons.Default.Schedule,
-                        contentDescription = null,
-                        tint = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "${strings.dueInPrefix}: $dueText",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (dueText.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${strings.dueInPrefix}: $dueText",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (countdownText.isNotBlank()) {
+                        Surface(
+                            color = when {
+                                isOverdue -> MaterialTheme.colorScheme.errorContainer
+                                isDueSoon -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            },
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = "⏳ $countdownText",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    isOverdue -> MaterialTheme.colorScheme.onErrorContainer
+                                    isDueSoon -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
 

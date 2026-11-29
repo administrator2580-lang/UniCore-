@@ -43,6 +43,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -331,13 +332,23 @@ class UniCoreRepository(
         )
     }
 
-    fun observeCourses(isAdmin: Boolean): Flow<List<Course>> = flow {
+    private fun sanitizeYearOrAll(rawYear: String?): String =
+        rawYear?.let { InputValidator.sanitizeText(it).take(40) }
+            ?.takeIf { it.isNotBlank() }
+            ?: "ALL"
+
+    fun observeCourses(isAdmin: Boolean, studentYear: String = ""): Flow<List<Course>> = flow {
         val uid = requireUserId()
         val path = "courses"
-        val query = if (isAdmin) {
-            db.collection(path)
-        } else {
-            db.collection(path).whereEqualTo("published", true)
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
             query.snapshots()
@@ -352,13 +363,18 @@ class UniCoreRepository(
         )
     }
 
-    fun observeQuizzes(isAdmin: Boolean): Flow<List<Quiz>> = flow {
+    fun observeQuizzes(isAdmin: Boolean, studentYear: String = ""): Flow<List<Quiz>> = flow {
         val uid = requireUserId()
         val path = "quizzes"
-        val query = if (isAdmin) {
-            db.collection(path)
-        } else {
-            db.collection(path).whereEqualTo("published", true)
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
             query.snapshots()
@@ -486,12 +502,14 @@ class UniCoreRepository(
             val resolvedType = if (attachedFile != null) MaterialType.FILE else materialType
             docPath = docRef.path
 
+            val safeYear = sanitizeYearOrAll(academicYear)
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "description" to cleanDesc,
                 "instructorId" to uid,
                 "instructorName" to instructorName,
                 "materialType" to resolvedType.name,
+                "academicYear" to safeYear,
                 "hasAttachment" to (attachedFile != null),
                 "published" to if (attachedFile != null) false else published,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -501,9 +519,6 @@ class UniCoreRepository(
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank() && departmentName.length >= 2) {
                 payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            }
-            if (!academicYear.isNullOrBlank()) {
-                payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             }
             if (!sectionName.isNullOrBlank()) {
                 payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
@@ -554,7 +569,11 @@ class UniCoreRepository(
                         "$instructorName published new course material."
                     },
                     category = NotificationCategory.COURSE,
-                    targetUid = "ALL"
+                    targetUid = "ALL",
+                    targetDepartmentId = departmentId,
+                    targetDepartmentName = departmentName,
+                    targetYear = safeYear,
+                    targetSection = sectionName
                 )
             }
             Result.success(Unit)
@@ -606,11 +625,7 @@ class UniCoreRepository(
             } else {
                 FieldValue.delete()
             }
-            updates["academicYear"] = if (!academicYear.isNullOrBlank()) {
-                InputValidator.sanitizeText(academicYear).take(40)
-            } else {
-                FieldValue.delete()
-            }
+            updates["academicYear"] = sanitizeYearOrAll(academicYear)
             updates["sectionName"] = if (!sectionName.isNullOrBlank()) {
                 InputValidator.sanitizeText(sectionName).take(40)
             } else {
@@ -738,7 +753,11 @@ class UniCoreRepository(
         questionPrompts: List<String>,
         optionBlocks: List<String>,
         correctOptionIndices: List<Int>,
-        governance: UniCoreGovernanceRepository
+        governance: UniCoreGovernanceRepository,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        sectionName: String? = null
     ): Result<Unit> {
         var docPath = "quizzes"
         val quizRef = db.collection("quizzes").document()
@@ -796,10 +815,21 @@ class UniCoreRepository(
                 idx.coerceIn(0, (count - 1).coerceAtLeast(0)).toLong()
             }
 
+            val parentCourseSnap = runCatching {
+                db.collection("courses").document(courseId).get().await()
+            }.getOrNull()
+            val resolvedDeptId = departmentId?.takeIf { it.isNotBlank() } ?: parentCourseSnap?.getString("departmentId")
+            val resolvedDeptName = departmentName?.takeIf { it.isNotBlank() } ?: parentCourseSnap?.getString("departmentName")
+            val resolvedYear = sanitizeYearOrAll(
+                academicYear?.takeIf { it.isNotBlank() } ?: parentCourseSnap?.getString("academicYear")
+            )
+            val resolvedSection = sectionName?.takeIf { it.isNotBlank() } ?: parentCourseSnap?.getString("sectionName")
+
             docPath = quizRef.path
             val mins = durationMinutes.coerceIn(1, 180).toLong()
             val payload = mutableMapOf<String, Any>(
                 "courseId" to courseId,
+                "academicYear" to resolvedYear,
                 "title" to cleanTitle,
                 "durationMinutes" to mins,
                 "questionPrompts" to cleanPrompts,
@@ -810,6 +840,15 @@ class UniCoreRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (!resolvedDeptId.isNullOrBlank()) payload["departmentId"] = resolvedDeptId
+            if (!resolvedDeptName.isNullOrBlank()) {
+                val cleanDept = InputValidator.sanitizeText(resolvedDeptName).take(80)
+                if (cleanDept.isNotBlank()) payload["departmentName"] = cleanDept
+            }
+            if (!resolvedSection.isNullOrBlank()) {
+                val cleanSec = InputValidator.sanitizeText(resolvedSection).take(40)
+                if (cleanSec.isNotBlank()) payload["sectionName"] = cleanSec
+            }
             if (safeStartMs > 0L) payload["startAtMillis"] = safeStartMs
             if (safeEndMs > 0L) payload["endAtMillis"] = safeEndMs
             if (quizImage != null) {
@@ -857,7 +896,11 @@ class UniCoreRepository(
                 title = cleanTitle,
                 body = "New ${cleanPrompts.size}-question quiz published ($mins min).",
                 category = NotificationCategory.QUIZ,
-                targetUid = "ALL"
+                targetUid = "ALL",
+                targetDepartmentId = resolvedDeptId,
+                targetDepartmentName = resolvedDeptName,
+                targetYear = resolvedYear,
+                targetSection = resolvedSection
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1279,19 +1322,43 @@ class UniCoreRepository(
 
     // --- Assignments ("اللي عليا" & Google Classroom) ---
 
-    fun observeAssignments(isAdmin: Boolean): Flow<List<AssignmentItem>> = flow {
+    fun observeAssignments(isAdmin: Boolean, studentYear: String = ""): Flow<List<AssignmentItem>> = flow {
         val uid = requireUserId()
         val path = "assignments"
-        val query = if (isAdmin) {
-            db.collection(path)
+        val cleanYear = studentYear.trim()
+        val assignmentsFlow: Flow<List<AssignmentItem>> = if (isAdmin) {
+            db.collection(path).snapshots().map { snap ->
+                snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         } else {
-            db.collection(path).whereIn("ownerUid", listOf("ALL", uid))
-        }
-        emitAll(
-            query.snapshots()
+            val sharedQuery = if (cleanYear.isNotBlank()) {
+                db.collection(path)
+                    .whereEqualTo("ownerUid", "ALL")
+                    .whereEqualTo("published", true)
+                    .whereIn("academicYear", listOf("ALL", cleanYear))
+            } else {
+                db.collection(path)
+                    .whereEqualTo("ownerUid", "ALL")
+                    .whereEqualTo("published", true)
+                    .whereEqualTo("academicYear", "ALL")
+            }
+            val sharedFlow = sharedQuery.snapshots().map { snap ->
+                snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val personalFlow = db.collection(path)
+                .whereEqualTo("ownerUid", uid)
+                .snapshots()
                 .map { snap ->
                     snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { isAdmin || it.published }
+                }
+            combine(sharedFlow, personalFlow) { shared, personal ->
+                (shared + personal).distinctBy { it.id }
+            }
+        }
+        emitAll(
+            assignmentsFlow
+                .map { list ->
+                    list.filter { isAdmin || it.published }
                         .sortedBy { if (it.dueAtMillis > 0L) it.dueAtMillis else Long.MAX_VALUE }
                 }
                 .catch { error ->
@@ -1340,12 +1407,14 @@ class UniCoreRepository(
             val isClassroomPersonal = sourceType == "CLASSROOM"
             val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Instructor")
                 .take(60).ifBlank { "Instructor" }.let { if (it.length < 2) "Instructor" else it }
+            val safeYear = sanitizeYearOrAll(academicYear)
 
             val docRef = db.collection("assignments").document()
             docPath = docRef.path
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "description" to cleanDesc,
+                "academicYear" to safeYear,
                 "dueAtMillis" to dueAtMillis.coerceAtLeast(0L),
                 "sourceType" to if (isClassroomPersonal) "CLASSROOM" else "APP",
                 "ownerUid" to if (isClassroomPersonal) uid else "ALL",
@@ -1359,7 +1428,6 @@ class UniCoreRepository(
             if (!courseTitle.isNullOrBlank()) payload["courseTitle"] = InputValidator.sanitizeText(courseTitle).take(100)
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
             if (cleanClassroomLink != null) payload["classroomLink"] = cleanClassroomLink
             if (cleanVideoUrl != null) payload["videoUrl"] = cleanVideoUrl
@@ -1378,10 +1446,91 @@ class UniCoreRepository(
                     title = cleanTitle,
                     body = "New assignment posted${if (!courseTitle.isNullOrBlank()) " ($courseTitle)" else ""}. Check deadlines in UniCore.",
                     category = NotificationCategory.ASSIGNMENT,
-                    targetUid = "ALL"
+                    targetUid = "ALL",
+                    targetDepartmentId = departmentId,
+                    targetDepartmentName = departmentName,
+                    targetYear = safeYear,
+                    targetSection = sectionName
                 )
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertClassroomAssignments(
+        tasks: List<GoogleClassroomTask>,
+        studentDepartmentId: String?,
+        studentDepartmentName: String?,
+        studentYear: String?,
+        studentSection: String?
+    ): Result<Int> {
+        var docPath = "assignments"
+        return try {
+            val uid = requireUserId()
+            val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Student")
+                .take(60).ifBlank { "Student" }.let { if (it.length < 2) "Student" else it }
+            val safeYear = sanitizeYearOrAll(studentYear)
+            var count = 0
+
+            for (task in tasks) {
+                val safeExt = task.externalId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)
+                if (safeExt.isBlank()) continue
+                val cleanTitle = InputValidator.sanitizeText(task.title).take(120)
+                if (cleanTitle.length < 2) continue
+                val cleanDesc = InputValidator.sanitizeText(task.description).take(800)
+                val cleanCourseTitle = InputValidator.sanitizeText(task.courseTitle).take(100)
+                val cleanLink = task.classroomLink?.let { link ->
+                    (InputValidator.validateOptionalHttpsUrl(link) as? InputValidator.ValidationResult.Valid)?.value
+                }
+
+                val docId = "gc_${uid.take(24)}_$safeExt".take(128)
+                val docRef = db.collection("assignments").document(docId)
+                docPath = docRef.path
+                val existing = runCatching { docRef.get().await() }.getOrNull()
+                if (existing != null && existing.exists()) {
+                    val updates = mutableMapOf<String, Any>(
+                        "title" to cleanTitle,
+                        "description" to cleanDesc,
+                        "dueAtMillis" to task.dueAtMillis.coerceAtLeast(0L),
+                        "academicYear" to safeYear,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (cleanCourseTitle.isNotBlank()) updates["courseTitle"] = cleanCourseTitle
+                    if (cleanLink != null) updates["classroomLink"] = cleanLink
+                    docRef.update(updates).await()
+                } else {
+                    val payload = mutableMapOf<String, Any>(
+                        "title" to cleanTitle,
+                        "description" to cleanDesc,
+                        "academicYear" to safeYear,
+                        "dueAtMillis" to task.dueAtMillis.coerceAtLeast(0L),
+                        "sourceType" to "CLASSROOM",
+                        "ownerUid" to uid,
+                        "published" to true,
+                        "createdBy" to uid,
+                        "createdByName" to creatorName,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (cleanCourseTitle.isNotBlank()) payload["courseTitle"] = cleanCourseTitle
+                    if (!studentDepartmentId.isNullOrBlank()) payload["departmentId"] = studentDepartmentId
+                    if (!studentDepartmentName.isNullOrBlank()) {
+                        payload["departmentName"] = InputValidator.sanitizeText(studentDepartmentName).take(80)
+                    }
+                    if (!studentSection.isNullOrBlank()) {
+                        payload["sectionName"] = InputValidator.sanitizeText(studentSection).take(40)
+                    }
+                    if (cleanLink != null) payload["classroomLink"] = cleanLink
+                    docRef.set(payload).await()
+                }
+                count++
+            }
+            Result.success(count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1406,13 +1555,18 @@ class UniCoreRepository(
 
     // --- Section Schedule ---
 
-    fun observeScheduleItems(isAdmin: Boolean): Flow<List<ScheduleItem>> = flow {
+    fun observeScheduleItems(isAdmin: Boolean, studentYear: String = ""): Flow<List<ScheduleItem>> = flow {
         val uid = requireUserId()
         val path = "schedule_items"
-        val query = if (isAdmin) {
-            db.collection(path)
-        } else {
-            db.collection(path).whereEqualTo("published", true)
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
             query.snapshots()
@@ -1470,6 +1624,7 @@ class UniCoreRepository(
 
             val docRef = db.collection("schedule_items").document()
             docPath = docRef.path
+            val safeYear = sanitizeYearOrAll(academicYear)
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "itemType" to itemType.name,
@@ -1477,6 +1632,7 @@ class UniCoreRepository(
                 "startTimeText" to cleanStart,
                 "endTimeText" to cleanEnd,
                 "locationOrMode" to cleanLocation,
+                "academicYear" to safeYear,
                 "published" to true,
                 "createdBy" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -1487,7 +1643,6 @@ class UniCoreRepository(
             }
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
             if (!courseId.isNullOrBlank()) payload["courseId"] = courseId
             if (cleanVideo != null) payload["videoUrl"] = cleanVideo
@@ -1526,13 +1681,18 @@ class UniCoreRepository(
 
     // --- Live Zoom Sessions ---
 
-    fun observeZoomSessions(isAdmin: Boolean): Flow<List<ZoomSession>> = flow {
+    fun observeZoomSessions(isAdmin: Boolean, studentYear: String = ""): Flow<List<ZoomSession>> = flow {
         val uid = requireUserId()
         val path = "zoom_sessions"
-        val query = if (isAdmin) {
-            db.collection(path)
-        } else {
-            db.collection(path).whereEqualTo("published", true)
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
             query.snapshots()
@@ -1579,12 +1739,14 @@ class UniCoreRepository(
 
             val docRef = db.collection("zoom_sessions").document()
             docPath = docRef.path
+            val safeYear = sanitizeYearOrAll(academicYear)
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "zoomUrl" to cleanUrl,
                 "scheduledAtMillis" to scheduledAtMillis.coerceAtLeast(0L),
                 "durationMinutes" to durationMinutes.coerceIn(5, 360).toLong(),
                 "hostName" to hostName,
+                "academicYear" to safeYear,
                 "published" to true,
                 "createdBy" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -1593,7 +1755,6 @@ class UniCoreRepository(
             if (cleanTopic.isNotBlank()) payload["topic"] = cleanTopic
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
             if (!courseId.isNullOrBlank()) payload["courseId"] = courseId
 
@@ -1609,7 +1770,11 @@ class UniCoreRepository(
                 title = cleanTitle,
                 body = "Live Zoom session scheduled by $hostName.",
                 category = NotificationCategory.ZOOM,
-                targetUid = "ALL"
+                targetUid = "ALL",
+                targetDepartmentId = departmentId,
+                targetDepartmentName = departmentName,
+                targetYear = safeYear,
+                targetSection = sectionName
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1636,13 +1801,18 @@ class UniCoreRepository(
 
     // --- General / Year / Section Instructions ("تعليمات للكل") ---
 
-    fun observeInstructions(isAdmin: Boolean): Flow<List<InstructionNotice>> = flow {
+    fun observeInstructions(isAdmin: Boolean, studentYear: String = ""): Flow<List<InstructionNotice>> = flow {
         val uid = requireUserId()
         val path = "instructions"
-        val query = if (isAdmin) {
-            db.collection(path)
-        } else {
-            db.collection(path).whereEqualTo("published", true)
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
             query.snapshots()
@@ -1687,10 +1857,12 @@ class UniCoreRepository(
 
             val docRef = db.collection("instructions").document()
             docPath = docRef.path
+            val safeYear = sanitizeYearOrAll(academicYear)
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "body" to cleanBody,
                 "priority" to priority.name,
+                "academicYear" to safeYear,
                 "published" to true,
                 "createdBy" to uid,
                 "createdByName" to authorName,
@@ -1699,7 +1871,6 @@ class UniCoreRepository(
             )
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
 
             docRef.set(payload).await()
@@ -1714,7 +1885,11 @@ class UniCoreRepository(
                 title = cleanTitle,
                 body = cleanBody.take(200),
                 category = NotificationCategory.ANNOUNCEMENT,
-                targetUid = "ALL"
+                targetUid = "ALL",
+                targetDepartmentId = departmentId,
+                targetDepartmentName = departmentName,
+                targetYear = safeYear,
+                targetSection = sectionName
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1741,12 +1916,21 @@ class UniCoreRepository(
 
     // --- Section Messages ("رسائل وتنبيهات كل سكشن") ---
 
-    fun observeSectionMessages(): Flow<List<SectionMessage>> = flow {
+    fun observeSectionMessages(isAdmin: Boolean = false, studentYear: String = ""): Flow<List<SectionMessage>> = flow {
         val uid = requireUserId()
         val path = "section_messages"
-        emitAll(
+        val cleanYear = studentYear.trim()
+        if (!isAdmin && cleanYear.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val query = if (isAdmin) {
             db.collection(path)
-                .snapshots()
+        } else {
+            db.collection(path).whereEqualTo("academicYear", cleanYear)
+        }
+        emitAll(
+            query.snapshots()
                 .map { snap ->
                     snap.toObjects(SectionMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(

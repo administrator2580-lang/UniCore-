@@ -19,6 +19,7 @@ export default function NotificationsDrawer({
   db,
   auth,
   userRole,
+  departments = [],
   notifications,
   readIds,
   onMarkRead,
@@ -29,7 +30,11 @@ export default function NotificationsDrawer({
   const [showComposer, setShowComposer] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [targetDeptId, setTargetDeptId] = useState('');
+  const [targetYear, setTargetYear] = useState('');
+  const [targetSection, setTargetSection] = useState('');
 
+  const chosenDept = departments.find((d) => d.id === targetDeptId) || null;
   const hasUnread = notifications.some((n) => !readIds.includes(n.id));
 
   const categoryIcon = (cat) => {
@@ -93,9 +98,21 @@ export default function NotificationsDrawer({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   try {
-                    await sendNotification(db, auth, { title, body, category: 'ANNOUNCEMENT', targetUid: 'ALL' });
+                    await sendNotification(db, auth, {
+                      title,
+                      body,
+                      category: 'ANNOUNCEMENT',
+                      targetUid: 'ALL',
+                      targetDepartmentId: chosenDept?.id || null,
+                      targetDepartmentName: chosenDept?.name || null,
+                      targetYear: targetYear.trim() || 'ALL',
+                      targetSection: targetSection.trim() || null
+                    });
                     setTitle('');
                     setBody('');
+                    setTargetDeptId('');
+                    setTargetYear('');
+                    setTargetSection('');
                     setShowComposer(false);
                     onShowToast(strings.sendAction);
                   } catch (err) {
@@ -118,6 +135,44 @@ export default function NotificationsDrawer({
                   onChange={(e) => setBody(e.target.value)}
                   required
                 />
+                <span className="field-label">{strings.targetAudienceLabel}</span>
+                {departments.length > 0 ? (
+                  <select
+                    className="m3-input"
+                    value={targetDeptId}
+                    onChange={(e) => {
+                      setTargetDeptId(e.target.value);
+                      setTargetYear('');
+                    }}
+                  >
+                    <option value="">{strings.allDepartments}</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                ) : null}
+                <div className="row-gap">
+                  <input
+                    className="m3-input"
+                    list="notif-year-options"
+                    placeholder={strings.allYears}
+                    value={targetYear}
+                    onChange={(e) => setTargetYear(e.target.value)}
+                  />
+                  {chosenDept?.years?.length ? (
+                    <datalist id="notif-year-options">
+                      {chosenDept.years.map((yr) => (
+                        <option key={yr} value={yr} />
+                      ))}
+                    </datalist>
+                  ) : null}
+                  <input
+                    className="m3-input"
+                    placeholder={strings.allSectionsOption}
+                    value={targetSection}
+                    onChange={(e) => setTargetSection(e.target.value)}
+                  />
+                </div>
                 <button type="submit" className="btn btn-primary">
                   <Send size={15} />
                   <span>
@@ -171,7 +226,14 @@ export default function NotificationsDrawer({
                       </div>
                       <div className="muted" style={{ marginTop: '4px' }}>{n.body}</div>
                       <div style={{ color: 'var(--primary)', fontSize: '0.78rem', fontWeight: 600, marginTop: '4px' }}>
-                        {n.senderName}
+                        {[
+                          n.senderName,
+                          n.targetDepartmentName,
+                          n.targetYear && n.targetYear !== 'ALL' ? n.targetYear : null,
+                          n.targetSection
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}
                       </div>
                     </div>
                   </div>

@@ -17,6 +17,7 @@ import {
   deleteQuiz,
   gradeQuizAttemptAsAdmin,
   loadQuizImageDataUrl,
+  matchesStudentScope,
   resetCancelledAttemptAsSuperAdmin,
   submitQuizAttempt
 } from '../data/firestoreService';
@@ -42,6 +43,8 @@ export default function QuizzesView({
   db,
   auth,
   userRole,
+  userProfile,
+  departments = [],
   courses,
   quizzes,
   attempts,
@@ -52,6 +55,10 @@ export default function QuizzesView({
   const [showCreateQuiz, setShowCreateQuiz] = useState(false);
   const [violationBanner, setViolationBanner] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const scopedQuizzes = canManage
+    ? quizzes
+    : quizzes.filter((q) => matchesStudentScope(userProfile, userRole, q));
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -93,7 +100,7 @@ export default function QuizzesView({
         </div>
       ) : null}
 
-      {quizzes.length === 0 ? (
+      {scopedQuizzes.length === 0 ? (
         <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px 18px' }}>
           <ClipboardCheck size={40} style={{ color: 'var(--primary)' }} />
           <div style={{ fontWeight: 700 }}>{strings.noQuizzesTitle}</div>
@@ -102,7 +109,7 @@ export default function QuizzesView({
           </div>
         </div>
       ) : (
-        quizzes.map((quiz) => {
+        scopedQuizzes.map((quiz) => {
           const matchingAttempt = attempts.find((a) => a.quizId === quiz.id);
           const alreadyAttempted = Boolean(matchingAttempt);
           const isViolation = matchingAttempt?.status === 'CANCELLED_VIOLATION';
@@ -143,6 +150,18 @@ export default function QuizzesView({
                   ) : null}
                 </div>
               </div>
+
+              {(quiz.departmentName || (quiz.academicYear && quiz.academicYear !== 'ALL') || quiz.sectionName) ? (
+                <div className="muted" style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                  {[
+                    quiz.departmentName,
+                    quiz.academicYear && quiz.academicYear !== 'ALL' ? quiz.academicYear : null,
+                    quiz.sectionName
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </div>
+              ) : null}
 
               {(startMs > 0 || endMs > 0) ? (
                 <div className="row-gap muted" style={{ fontSize: '0.82rem' }}>
@@ -291,6 +310,7 @@ export default function QuizzesView({
         <CreateQuizModal
           strings={strings}
           courses={courses}
+          departments={departments}
           onClose={() => setShowCreateQuiz(false)}
           onConfirm={async (payload) => {
             try {
@@ -465,8 +485,14 @@ function TakeQuizModal({ strings, db, quiz, isStudent, onClose, onSubmit, onViol
   );
 }
 
-function CreateQuizModal({ strings, courses, onClose, onConfirm }) {
-  const [courseId, setCourseId] = useState(courses[0]?.id || '');
+function CreateQuizModal({ strings, courses, departments = [], onClose, onConfirm }) {
+  const initialCourse = courses[0] || null;
+  const [courseId, setCourseId] = useState(initialCourse?.id || '');
+  const [deptId, setDeptId] = useState(initialCourse?.departmentId || '');
+  const [academicYear, setAcademicYear] = useState(
+    initialCourse?.academicYear && initialCourse.academicYear !== 'ALL' ? initialCourse.academicYear : ''
+  );
+  const [sectionName, setSectionName] = useState(initialCourse?.sectionName || '');
   const [title, setTitle] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(15);
   const [startLocal, setStartLocal] = useState('');
@@ -476,6 +502,16 @@ function CreateQuizModal({ strings, courses, onClose, onConfirm }) {
   const [drafts, setDrafts] = useState([
     { prompt: '', options: ['', '', '', ''], correctIdx: 0 }
   ]);
+
+  const chosenDept = departments.find((d) => d.id === deptId) || null;
+  const selectedCourseObj = courses.find((c) => c.id === courseId) || null;
+
+  const handleSelectCourse = (c) => {
+    setCourseId(c.id);
+    setDeptId(c.departmentId || '');
+    setAcademicYear(c.academicYear && c.academicYear !== 'ALL' ? c.academicYear : '');
+    setSectionName(c.sectionName || '');
+  };
 
   const updateDraft = (idx, patch) => {
     setDrafts((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
@@ -541,6 +577,10 @@ function CreateQuizModal({ strings, courses, onClose, onConfirm }) {
             startAtMillis,
             endAtMillis,
             imageFile,
+            departmentId: chosenDept?.id || selectedCourseObj?.departmentId || null,
+            departmentName: chosenDept?.name || selectedCourseObj?.departmentName || null,
+            academicYear: academicYear.trim() || 'ALL',
+            sectionName: sectionName.trim() || null,
             prompts: drafts.map((d) => d.prompt),
             optionBlocks: drafts.map((d) => d.options.map((x) => x.trim()).filter(Boolean).join('|')),
             correctIndices: drafts.map((d) => d.correctIdx)
@@ -556,11 +596,50 @@ function CreateQuizModal({ strings, courses, onClose, onConfirm }) {
               key={c.id}
               type="button"
               className={`m3-chip ${courseId === c.id ? 'selected' : ''}`}
-              onClick={() => setCourseId(c.id)}
+              onClick={() => handleSelectCourse(c)}
             >
               {c.title}
             </button>
           ))}
+        </div>
+
+        {departments.length > 0 ? (
+          <select
+            className="m3-input"
+            value={deptId}
+            onChange={(e) => {
+              setDeptId(e.target.value);
+              setAcademicYear('');
+            }}
+          >
+            <option value="">{strings.allDepartments}</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>{d.name}</option>
+            ))}
+          </select>
+        ) : null}
+
+        <div className="row-gap">
+          <input
+            className="m3-input"
+            list="quiz-year-options"
+            placeholder={strings.allYears}
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+          />
+          {chosenDept?.years?.length ? (
+            <datalist id="quiz-year-options">
+              {chosenDept.years.map((yr) => (
+                <option key={yr} value={yr} />
+              ))}
+            </datalist>
+          ) : null}
+          <input
+            className="m3-input"
+            placeholder={strings.allSectionsOption}
+            value={sectionName}
+            onChange={(e) => setSectionName(e.target.value)}
+          />
         </div>
 
         <div className="field-group">

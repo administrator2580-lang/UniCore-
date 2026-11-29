@@ -20,7 +20,9 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-6286461019975986~8066691573"
+    manifestPlaceholders["ADMOB_APP_ID"] = System.getenv("ADMOB_APP_ID")
+      ?.takeIf { it.isNotBlank() }
+      ?: "ca-app-pub-6286461019975986~8066691573"
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -122,6 +124,7 @@ dependencies {
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.ads)
+  implementation(libs.play.services.auth)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

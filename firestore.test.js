@@ -68,6 +68,8 @@ async function seedRolesAndBaseData() {
       userId: STUDENT_A,
       displayName: "Alice Student",
       role: "STUDENT",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
       aiCallsToday: 0,
       writesToday: 0,
       quotaDayKey: "2026-11-22",
@@ -78,6 +80,8 @@ async function seedRolesAndBaseData() {
       userId: STUDENT_B,
       displayName: "Bob Student",
       role: "STUDENT",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 2",
       aiCallsToday: 1,
       writesToday: 2,
       quotaDayKey: "2026-11-22",
@@ -102,12 +106,14 @@ async function seedRolesAndBaseData() {
       instructorName: "Dr. Carol",
       materialLink: "https://onedrive.live.com/sample-notes",
       materialType: "ONEDRIVE_LINK",
+      academicYear: "ALL",
       published: true,
       createdAt: ts,
       updatedAt: ts,
     });
     await db.collection("quizzes").doc("quiz_1").set({
       courseId: "course_cs101",
+      academicYear: "ALL",
       title: "Zero-Trust Midterm",
       durationMinutes: 30,
       questionPrompts: ["What enforces server-side RBAC in Spark Firestore?"],
@@ -244,6 +250,7 @@ test("4. Student cannot access Admin/SuperAdmin collections, system settings wri
       instructorId: STUDENT_A,
       instructorName: "Alice",
       materialType: "NOTES",
+      academicYear: "ALL",
       published: true,
       createdAt: pastDate(),
       updatedAt: pastDate(),
@@ -503,6 +510,7 @@ test("9. File upload validation, HTTPS-only URLs, ghost fields, and query alignm
       instructorName: "Dr. Carol",
       materialLink: "javascript:alert(1)",
       materialType: "PDF_LINK",
+      academicYear: "ALL",
       published: true,
       createdAt: pastDate(),
       updatedAt: pastDate(),
@@ -518,10 +526,24 @@ test("9. File upload validation, HTTPS-only URLs, ghost fields, and query alignm
     })
   );
 
-  // Student filtered queries succeed, unfiltered fail
-  await assertSucceeds(aliceDb.collection("courses").where("published", "==", true).get());
+  // Student year-filtered queries succeed, unfiltered fail
+  await assertSucceeds(
+    aliceDb
+      .collection("courses")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertFails(aliceDb.collection("courses").where("published", "==", true).get());
   await assertFails(aliceDb.collection("courses").get());
-  await assertSucceeds(aliceDb.collection("quizzes").where("published", "==", true).get());
+  await assertSucceeds(
+    aliceDb
+      .collection("quizzes")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertFails(aliceDb.collection("quizzes").where("published", "==", true).get());
   await assertFails(aliceDb.collection("quizzes").get());
   await assertSucceeds(
     aliceDb.collection("quiz_attempts").where("userId", "==", STUDENT_A).get()
@@ -691,6 +713,7 @@ test("12. Notifications RBAC: Admins send broadcasts/targeted alerts; Students r
       body: "Review CS101 Zero-Trust notes.",
       category: "COURSE",
       targetUid: "ALL",
+      targetYear: "ALL",
       senderUid: ADMIN_UID,
       senderName: "Dr. Carol",
       createdAt: pastDate(),
@@ -703,6 +726,7 @@ test("12. Notifications RBAC: Admins send broadcasts/targeted alerts; Students r
       body: "Your Midterm grade is ready.",
       category: "GRADE",
       targetUid: STUDENT_B,
+      targetYear: "ALL",
       senderUid: ADMIN_UID,
       senderName: "Dr. Carol",
       createdAt: pastDate(),
@@ -716,6 +740,7 @@ test("12. Notifications RBAC: Admins send broadcasts/targeted alerts; Students r
       body: "Class canceled",
       category: "ANNOUNCEMENT",
       targetUid: "ALL",
+      targetYear: "ALL",
       senderUid: STUDENT_A,
       senderName: "Alice Student",
       createdAt: pastDate(),
@@ -725,13 +750,28 @@ test("12. Notifications RBAC: Admins send broadcasts/targeted alerts; Students r
   // Alice cannot read Bob's private grade notification directly or via unfiltered list
   await assertFails(aliceDb.collection("notifications").doc("notif_bob_1").get());
   await assertFails(aliceDb.collection("notifications").get());
+  await assertFails(aliceDb.collection("notifications").where("targetUid", "==", "ALL").get());
 
-  // Aligned whereIn(["ALL", uid]) query succeeds for Alice and Bob
+  // Aligned queries succeed for Alice and Bob (split broadcast+year query & personal query)
   await assertSucceeds(
-    aliceDb.collection("notifications").where("targetUid", "in", ["ALL", STUDENT_A]).get()
+    aliceDb
+      .collection("notifications")
+      .where("targetUid", "==", "ALL")
+      .where("targetYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
   );
   await assertSucceeds(
-    bobDb.collection("notifications").where("targetUid", "in", ["ALL", STUDENT_B]).get()
+    aliceDb.collection("notifications").where("targetUid", "==", STUDENT_A).get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("notifications")
+      .where("targetUid", "==", "ALL")
+      .where("targetYear", "in", ["ALL", "الفرقة الثانية"])
+      .get()
+  );
+  await assertSucceeds(
+    bobDb.collection("notifications").where("targetUid", "==", STUDENT_B).get()
   );
 });
 
@@ -751,6 +791,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
       instructorId: ADMIN_UID,
       instructorName: "Dr. Carol",
       materialType: "FILE",
+      academicYear: "ALL",
       hasAttachment: true,
       attachmentName: "lecture1.pdf",
       attachmentMimeType: "application/pdf",
@@ -771,7 +812,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
     })
   );
 
-  // Student CAN read published course chunks, CANNOT write/delete chunks
+  // Student CAN read published course chunks in their year, CANNOT write/delete chunks
   await assertSucceeds(
     aliceDb.collection("courses").doc("course_pdf_1").collection("chunks").get()
   );
@@ -789,6 +830,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
       folderId: "1AbCdEfGhIjKlMnOp",
       title: "Admin Unauthorized Folder",
       folderUrl: "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp",
+      academicYear: "ALL",
       addedBy: ADMIN_UID,
       addedByName: "Dr. Carol",
       createdAt: pastDate(),
@@ -802,6 +844,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
       folderId: "1AbCdEfGhIjKlMnOp",
       title: "Bad Non-Drive Host",
       folderUrl: "https://evil.example.com/folders/1AbCdEfGhIjKlMnOp",
+      academicYear: "ALL",
       addedBy: SUPER_ADMIN_UID,
       addedByName: "Super Dave",
       createdAt: pastDate(),
@@ -815,6 +858,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
       folderId: "1AbCdEfGhIjKlMnOp",
       title: "NCT 1 Storage",
       folderUrl: "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp",
+      academicYear: "ALL",
       addedBy: SUPER_ADMIN_UID,
       addedByName: "Super Dave",
       createdAt: pastDate(),
@@ -826,6 +870,7 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
     superDb.collection("drive_folders").doc("1AbCdEfGhIjKlMnOp").update({
       title: "NCT 1 Updated",
       folderUrl: "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp?usp=sharing",
+      academicYear: "ALL",
       updatedAt: pastDate(100),
     })
   );
@@ -841,8 +886,11 @@ test("13. Course file chunks & Drive storage folders RBAC: SuperAdmin manages st
     adminDb.collection("drive_folders").doc("1AbCdEfGhIjKlMnOp").delete()
   );
 
-  // Student CAN list drive_folders for transparent app sync, CANNOT create, update, or delete
-  await assertSucceeds(aliceDb.collection("drive_folders").get());
+  // Student CAN query year-matched drive_folders for app sync, CANNOT create, update, or delete
+  await assertSucceeds(
+    aliceDb.collection("drive_folders").where("academicYear", "in", ["ALL", "الفرقة الأولى"]).get()
+  );
+  await assertFails(aliceDb.collection("drive_folders").get());
   await assertFails(
     aliceDb.collection("drive_folders").doc("1AbCdEfGhIjKlMnOp").delete()
   );
@@ -909,11 +957,29 @@ test("14. Super Admin can disable/re-enable accounts without deleting; disabled 
   await assertSucceeds(aliceDb.collection("users").doc(STUDENT_A).get());
 
   // Disabled Alice is blocked from courses, drive folders, quizzes, attempts, and notifications
-  await assertFails(aliceDb.collection("courses").where("published", "==", true).get());
-  await assertFails(aliceDb.collection("drive_folders").get());
-  await assertFails(aliceDb.collection("quizzes").where("published", "==", true).get());
   await assertFails(
-    aliceDb.collection("notifications").where("targetUid", "in", ["ALL", STUDENT_A]).get()
+    aliceDb
+      .collection("courses")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertFails(
+    aliceDb.collection("drive_folders").where("academicYear", "in", ["ALL", "الفرقة الأولى"]).get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("quizzes")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("notifications")
+      .where("targetUid", "==", "ALL")
+      .where("targetYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
   );
 
   // Super Admin re-enables Alice without losing her record
@@ -923,8 +989,16 @@ test("14. Super Admin can disable/re-enable accounts without deleting; disabled 
       updatedAt: pastDate(100),
     })
   );
-  await assertSucceeds(aliceDb.collection("courses").where("published", "==", true).get());
-  await assertSucceeds(aliceDb.collection("drive_folders").get());
+  await assertSucceeds(
+    aliceDb
+      .collection("courses")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("drive_folders").where("academicYear", "in", ["ALL", "الفرقة الأولى"]).get()
+  );
 });
 
 test("15. Support messaging RBAC: Students contact Admins only; Admins ONLY contact Super Admin", async () => {
@@ -1242,6 +1316,7 @@ test("19. Assignments ('اللي عليا') & Google Classroom isolation rules",
     aliceDb.collection("assignments").doc("assign_gc_alice").set({
       title: "GC Homework",
       description: "Synced from Classroom",
+      academicYear: "الفرقة الأولى",
       dueAtMillis: Date.now() + 172800000,
       classroomLink: "https://classroom.google.com/c/123",
       sourceType: "CLASSROOM",
@@ -1254,12 +1329,21 @@ test("19. Assignments ('اللي عليا') & Google Classroom isolation rules",
     })
   );
 
-  // Alice filtered query (where ownerUid in ['ALL', STUDENT_A]) succeeds; Bob cannot read Alice's personal Classroom assignment
+  // Alice aligned split queries succeed; Bob cannot read Alice's personal Classroom assignment or Year 1 shared assignment
   await assertSucceeds(
-    aliceDb.collection("assignments").where("ownerUid", "in", ["ALL", STUDENT_A]).get()
+    aliceDb
+      .collection("assignments")
+      .where("ownerUid", "==", "ALL")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("assignments").where("ownerUid", "==", STUDENT_A).get()
   );
   await assertFails(bobDb.collection("assignments").doc("assign_gc_alice").get());
-  await assertFails(bobDb.collection("assignments").where("ownerUid", "in", ["ALL", STUDENT_A]).get());
+  await assertFails(bobDb.collection("assignments").doc("assign_shared").get());
+  await assertFails(bobDb.collection("assignments").where("ownerUid", "==", STUDENT_A).get());
 });
 
 test("20. Schedule items, Zoom sessions, Instructions, and Course lecture videos RBAC", async () => {
@@ -1326,10 +1410,28 @@ test("20. Schedule items, Zoom sessions, Instructions, and Course lecture videos
     })
   );
 
-  // Active student can query published collections
-  await assertSucceeds(aliceDb.collection("schedule_items").where("published", "==", true).get());
-  await assertSucceeds(aliceDb.collection("zoom_sessions").where("published", "==", true).get());
-  await assertSucceeds(aliceDb.collection("instructions").where("published", "==", true).get());
+  // Active student can query published collections matching their academicYear + ALL
+  await assertSucceeds(
+    aliceDb
+      .collection("schedule_items")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("zoom_sessions")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("instructions")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الأولى"])
+      .get()
+  );
 
   // Student cannot write or delete schedule/zoom/instructions
   await assertFails(aliceDb.collection("schedule_items").doc("sched_1").delete());
@@ -1359,7 +1461,7 @@ test("21. Section messages RBAC: Students post MESSAGE unpinned; Admins post pin
     })
   );
 
-  // Student posts valid section MESSAGE
+  // Student posts valid section MESSAGE in own academicYear
   await assertSucceeds(
     aliceDb.collection("section_messages").doc("sec_alice_1").set({
       departmentName: "طاقة متجددة",
@@ -1371,6 +1473,22 @@ test("21. Section messages RBAC: Students post MESSAGE unpinned; Admins post pin
       messageType: "MESSAGE",
       isPinned: false,
       text: "Hello Section 1 classmates!",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Alice cannot post in Year 2 (Bob's year)
+  await assertFails(
+    aliceDb.collection("section_messages").doc("sec_cross_year").set({
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 2",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      senderRole: "STUDENT",
+      messageType: "MESSAGE",
+      isPinned: false,
+      text: "Cross year spam",
       createdAt: pastDate(),
     })
   );
@@ -1391,8 +1509,203 @@ test("21. Section messages RBAC: Students post MESSAGE unpinned; Admins post pin
     })
   );
 
+  // Alice can query Year 1 section messages; Bob (Year 2) cannot read Year 1 section messages
+  await assertSucceeds(
+    aliceDb.collection("section_messages").where("academicYear", "==", "الفرقة الأولى").get()
+  );
+  await assertFails(
+    bobDb.collection("section_messages").where("academicYear", "==", "الفرقة الأولى").get()
+  );
+
   // Bob cannot delete Alice's message; Admin can delete any message
   await assertFails(bobDb.collection("section_messages").doc("sec_alice_1").delete());
   await assertSucceeds(adminDb.collection("section_messages").doc("sec_alice_1").delete());
 });
+
+test("22. Strict Year Isolation across courses, quizzes, attempts, drive folders, schedule, zoom, instructions, and targeted notifications", async () => {
+  await seedRolesAndBaseData();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore(); // الفرقة الأولى
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();   // الفرقة الثانية
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true })
+    .firestore();
+
+  // Year 2 exclusive items
+  await assertSucceeds(
+    adminDb.collection("courses").doc("course_y2").set({
+      title: "Year 2 Control Systems",
+      description: "Year 2 only",
+      instructorId: ADMIN_UID,
+      instructorName: "Dr. Carol",
+      materialType: "NOTES",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("courses").doc("course_y2").collection("chunks").doc("0").set({
+      chunkIndex: 0,
+      data: "JVBERi0xLjQK",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_y2").set({
+      courseId: "course_y2",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 2",
+      title: "Year 2 Control Quiz",
+      durationMinutes: 20,
+      questionPrompts: ["Gain margin unit?"],
+      optionBlocks: ["dB|Hz|Volt|Ohm"],
+      published: true,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_y2").collection("assets").doc("0").set({
+      chunkIndex: 0,
+      data: "iVBORw0KGgo=",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("drive_folders").doc("2XyZaBcDeFgHiJkLm").set({
+      folderId: "2XyZaBcDeFgHiJkLm",
+      title: "Year 2 Drive",
+      folderUrl: "https://drive.google.com/drive/folders/2XyZaBcDeFgHiJkLm",
+      academicYear: "الفرقة الثانية",
+      addedBy: SUPER_ADMIN_UID,
+      addedByName: "Super Dave",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("schedule_items").doc("sched_y2").set({
+      title: "Year 2 Lab",
+      itemType: "SECTION",
+      dayOfWeek: 1,
+      startTimeText: "10:00",
+      endTimeText: "12:00",
+      locationOrMode: "Lab 3",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 2",
+      published: true,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("zoom_sessions").doc("zoom_y2").set({
+      title: "Year 2 Zoom",
+      zoomUrl: "https://zoom.us/j/9988776655",
+      scheduledAtMillis: Date.now() + 3600000,
+      durationMinutes: 45,
+      hostName: "Dr. Carol",
+      academicYear: "الفرقة الثانية",
+      published: true,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("instructions").doc("inst_y2").set({
+      title: "Year 2 Notice",
+      body: "Year 2 lab report due Thursday.",
+      priority: "IMPORTANT",
+      academicYear: "الفرقة الثانية",
+      published: true,
+      createdBy: ADMIN_UID,
+      createdByName: "Dr. Carol",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_y2").set({
+      title: "Year 2 Assignment",
+      body: "Only for Year 2 students.",
+      category: "ASSIGNMENT",
+      targetUid: "ALL",
+      targetDepartmentName: "طاقة متجددة",
+      targetYear: "الفرقة الثانية",
+      targetSection: "سيكشن 2",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Alice (Year 1) is strictly blocked from reading ANY Year 2 resource or querying Year 2
+  await assertFails(aliceDb.collection("courses").doc("course_y2").get());
+  await assertFails(aliceDb.collection("courses").doc("course_y2").collection("chunks").get());
+  await assertFails(aliceDb.collection("quizzes").doc("quiz_y2").get());
+  await assertFails(aliceDb.collection("quizzes").doc("quiz_y2").collection("assets").get());
+  await assertFails(aliceDb.collection("drive_folders").doc("2XyZaBcDeFgHiJkLm").get());
+  await assertFails(aliceDb.collection("schedule_items").doc("sched_y2").get());
+  await assertFails(aliceDb.collection("zoom_sessions").doc("zoom_y2").get());
+  await assertFails(aliceDb.collection("instructions").doc("inst_y2").get());
+  await assertFails(aliceDb.collection("notifications").doc("notif_y2").get());
+  await assertFails(
+    aliceDb
+      .collection("quizzes")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الثانية"])
+      .get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("notifications")
+      .where("targetUid", "==", "ALL")
+      .where("targetYear", "in", ["ALL", "الفرقة الثانية"])
+      .get()
+  );
+
+  // Alice cannot even submit a quiz attempt for Year 2 quiz
+  await assertFails(
+    aliceDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_y2`).set({
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      quizId: "quiz_y2",
+      quizTitle: "Year 2 Control Quiz",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Bob (Year 2) CAN read Year 2 resources and Year 2 targeted notifications via aligned queries
+  await assertSucceeds(bobDb.collection("courses").doc("course_y2").get());
+  await assertSucceeds(bobDb.collection("quizzes").doc("quiz_y2").get());
+  await assertSucceeds(bobDb.collection("quizzes").doc("quiz_y2").collection("assets").get());
+  await assertSucceeds(bobDb.collection("notifications").doc("notif_y2").get());
+  await assertSucceeds(
+    bobDb
+      .collection("quizzes")
+      .where("published", "==", true)
+      .where("academicYear", "in", ["ALL", "الفرقة الثانية"])
+      .get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("notifications")
+      .where("targetUid", "==", "ALL")
+      .where("targetYear", "in", ["ALL", "الفرقة الثانية"])
+      .get()
+  );
+});
+
 

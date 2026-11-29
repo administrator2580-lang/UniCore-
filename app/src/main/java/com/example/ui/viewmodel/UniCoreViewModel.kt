@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -216,19 +217,26 @@ class UniCoreViewModel(
             ready && (role == UserRole.SUPER_ADMIN || (profile?.accountDisabled != true && !timedBanned))
         }
 
+    private val studentAcademicYearFlow: Flow<String> =
+        userProfile.map { it?.academicYear?.trim().orEmpty() }.distinctUntilChanged()
+
     val coursesState: StateFlow<UiState<List<Course>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeCourses(isAdmin).asUiState("courses")
+                else repository.observeCourses(isAdmin, year).asUiState("courses")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val driveFoldersState: StateFlow<UiState<List<DriveFolderLink>>> =
-        isActiveSessionFlow
-            .flatMapLatest { active ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else governance.observeDriveFolders().asUiState("drive_folders")
+                else governance.observeDriveFolders(isAdmin, year).asUiState("drive_folders")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -251,10 +259,12 @@ class UniCoreViewModel(
     }
 
     val quizzesState: StateFlow<UiState<List<Quiz>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeQuizzes(isAdmin).asUiState("quizzes")
+                else repository.observeQuizzes(isAdmin, year).asUiState("quizzes")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -282,10 +292,12 @@ class UniCoreViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val notificationsState: StateFlow<UiState<List<UniNotification>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else governance.observeNotifications(isAdmin).asUiState("notifications")
+                else governance.observeNotifications(isAdmin, year).asUiState("notifications")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -339,42 +351,52 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val assignmentsState: StateFlow<UiState<List<AssignmentItem>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeAssignments(isAdmin).asUiState("assignments")
+                else repository.observeAssignments(isAdmin, year).asUiState("assignments")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val scheduleItemsState: StateFlow<UiState<List<ScheduleItem>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeScheduleItems(isAdmin).asUiState("schedule_items")
+                else repository.observeScheduleItems(isAdmin, year).asUiState("schedule_items")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val zoomSessionsState: StateFlow<UiState<List<ZoomSession>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeZoomSessions(isAdmin).asUiState("zoom_sessions")
+                else repository.observeZoomSessions(isAdmin, year).asUiState("zoom_sessions")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val instructionsState: StateFlow<UiState<List<InstructionNotice>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeInstructions(isAdmin).asUiState("instructions")
+                else repository.observeInstructions(isAdmin, year).asUiState("instructions")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val sectionMessagesState: StateFlow<UiState<List<SectionMessage>>> =
-        isActiveSessionFlow
-            .flatMapLatest { active ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isAdmin, year) ->
                 if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeSectionMessages().asUiState("section_messages")
+                else repository.observeSectionMessages(isAdmin, year).asUiState("section_messages")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -874,7 +896,11 @@ class UniCoreViewModel(
         quizImageUri: Uri?,
         questionPrompts: List<String>,
         optionBlocks: List<String>,
-        correctIndices: List<Int>
+        correctIndices: List<Int>,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        sectionName: String? = null
     ) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) {
@@ -906,6 +932,8 @@ class UniCoreViewModel(
                 null
             }
 
+            val selectedCourse = (coursesState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == courseId }
             val result = repository.createQuizWithAnswerKey(
                 courseId = courseId,
                 title = title,
@@ -916,7 +944,11 @@ class UniCoreViewModel(
                 questionPrompts = questionPrompts,
                 optionBlocks = optionBlocks,
                 correctOptionIndices = correctIndices,
-                governance = governance
+                governance = governance,
+                departmentId = departmentId ?: selectedCourse?.departmentId,
+                departmentName = departmentName ?: selectedCourse?.departmentName,
+                academicYear = academicYear ?: selectedCourse?.academicYear,
+                sectionName = sectionName ?: selectedCourse?.sectionName
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Quiz created." },
@@ -1689,6 +1721,32 @@ class UniCoreViewModel(
         }
     }
 
+    fun syncGoogleClassroomTasks(tasks: List<com.example.data.repository.GoogleClassroomTask>) {
+        viewModelScope.launch {
+            if (tasks.isEmpty()) {
+                repository.setClassroomConnected(true)
+                _statusBanner.value = "Google Classroom connected (no upcoming coursework)."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val profile = userProfile.value
+            val res = repository.upsertClassroomAssignments(
+                tasks = tasks,
+                studentDepartmentId = profile?.departmentId,
+                studentDepartmentName = profile?.departmentName,
+                studentYear = profile?.academicYear,
+                studentSection = profile?.sectionName
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { count ->
+                    viewModelScope.launch { repository.setClassroomConnected(true) }
+                    "Synced $count tasks from Google Classroom."
+                },
+                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Google Classroom sync failed.") }
+            )
+        }
+    }
+
     fun deleteAssignment(assignmentId: String) {
         viewModelScope.launch {
             val res = repository.deleteAssignment(assignmentId)
@@ -1897,10 +1955,27 @@ class UniCoreViewModel(
         }
     }
 
-    fun sendBroadcastNotification(title: String, body: String, category: NotificationCategory) {
+    fun sendBroadcastNotification(
+        title: String,
+        body: String,
+        category: NotificationCategory,
+        targetDepartmentId: String? = null,
+        targetDepartmentName: String? = null,
+        targetYear: String? = null,
+        targetSection: String? = null
+    ) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) return@launch
-            val res = governance.sendNotification(title, body, category, "ALL")
+            val res = governance.sendNotification(
+                title = title,
+                body = body,
+                category = category,
+                targetUid = "ALL",
+                targetDepartmentId = targetDepartmentId,
+                targetDepartmentName = targetDepartmentName,
+                targetYear = targetYear,
+                targetSection = targetSection
+            )
             _statusBanner.value = res.fold(
                 onSuccess = { "Notification sent." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not send notification.") }

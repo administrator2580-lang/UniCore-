@@ -304,7 +304,9 @@ export const EnglishStrings = {
   promoteToSuperAdmin: 'Make Super Admin',
   demoteToAdmin: 'Set Admin',
   soundAlertsLabel: 'UniCore Custom Notification Sound',
-  testSoundAction: 'Test Sound'
+  testSoundAction: 'Test Sound',
+  scheduleAssignmentsSection: 'Active Assignments',
+  targetAudienceLabel: 'Target Scope (Optional)'
 };
 
 export const ArabicStrings = {
@@ -613,7 +615,9 @@ export const ArabicStrings = {
   promoteToSuperAdmin: 'ترقية لسوبر أدمن',
   demoteToAdmin: 'تخفيض لأدمن',
   soundAlertsLabel: 'صوت إشعارات UniCore المميز',
-  testSoundAction: 'تجربة الصوت'
+  testSoundAction: 'تجربة الصوت',
+  scheduleAssignmentsSection: 'الأسينمنتات النشطة',
+  targetAudienceLabel: 'الفئة المستهدفة (اختياري)'
 };
 
 export function stringsFor(lang) {

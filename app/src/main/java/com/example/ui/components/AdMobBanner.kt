@@ -79,14 +79,18 @@ fun initializeMobileAdsOnce(context: Context, enabled: Boolean = true) {
                     _mobileAdsReady.value = false
                     return@launch
                 }
+                runCatching {
+                    if (BuildConfig.DEBUG) {
+                        val config = RequestConfiguration.Builder()
+                            .setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
+                            .build()
+                        MobileAds.setRequestConfiguration(config)
+                    }
+                }.onFailure { err ->
+                    android.util.Log.w("AdMobBanner", "Safe RequestConfiguration failed", err)
+                }
                 MobileAds.initialize(appContext) {
                     runCatching {
-                        if (BuildConfig.DEBUG) {
-                            val config = RequestConfiguration.Builder()
-                                .setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
-                                .build()
-                            MobileAds.setRequestConfiguration(config)
-                        }
                         _mobileAdsReady.value = true
                     }.onFailure { err ->
                         android.util.Log.w("AdMobBanner", "Safe MobileAds callback failed", err)

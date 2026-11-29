@@ -22,6 +22,7 @@ import { getFirebaseClients, signOutUnified } from './firebase/config';
 import {
   ensureUserSessionProfile,
   getCachedUserRole,
+  matchesNotificationScope,
   matchesStudentScope,
   normalizeUserRole,
   subscribeAssignments,
@@ -300,6 +301,7 @@ function AuthenticatedShell({
   const isTimedBannedNonSuper = banUntilMillis > nowMs && userRole !== 'SUPER_ADMIN';
   const isBlockedNonSuper = isDisabledNonSuper || isTimedBannedNonSuper;
   const isAdmin = userRole !== 'STUDENT';
+  const studentYear = userProfile?.academicYear || '';
 
   useEffect(() => {
     if (banUntilMillis <= Date.now()) return undefined;
@@ -310,24 +312,26 @@ function AuthenticatedShell({
   useEffect(() => {
     if (isBlockedNonSuper) return undefined;
     const unsubs = [
-      subscribeCourses(db, isAdmin, setCourses, (e) => onShowToast(e.message)),
+      subscribeCourses(db, isAdmin, studentYear, setCourses, (e) => onShowToast(e.message)),
       subscribeDepartments(db, setDepartments, (e) => onShowToast(e.message)),
-      subscribeAssignments(db, uid, isAdmin, setAssignments, (e) => onShowToast(e.message)),
-      subscribeScheduleItems(db, isAdmin, setScheduleItems, (e) => onShowToast(e.message)),
-      subscribeZoomSessions(db, isAdmin, setZoomSessions, (e) => onShowToast(e.message)),
-      subscribeInstructions(db, isAdmin, setInstructions, (e) => onShowToast(e.message)),
+      subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(e.message)),
+      subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(e.message)),
+      subscribeZoomSessions(db, isAdmin, studentYear, setZoomSessions, (e) => onShowToast(e.message)),
+      subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) => onShowToast(e.message)),
       subscribeDriveFolders(
         db,
+        isAdmin,
+        studentYear,
         (folders) => {
           setDriveFolders(folders);
           setDriveFoldersLoaded(true);
         },
         (e) => onShowToast(e.message)
       ),
-      subscribeQuizzes(db, isAdmin, setQuizzes, (e) => onShowToast(e.message)),
+      subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(e.message)),
       subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(e.message)),
       subscribeVerifiedFiles(db, uid, setFiles, (e) => onShowToast(e.message)),
-      subscribeNotifications(db, uid, isAdmin, setNotifications, (e) => onShowToast(e.message)),
+      subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(e.message)),
       subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) => onShowToast(e.message))
     ];
     if (isAdmin) {
@@ -343,7 +347,7 @@ function AuthenticatedShell({
       setAuditLogs([]);
     }
     return () => unsubs.forEach((u) => u && u());
-  }, [db, uid, userRole, isAdmin, isBlockedNonSuper]);
+  }, [db, uid, userRole, isAdmin, isBlockedNonSuper, studentYear]);
 
   const refreshDriveNow = async (foldersToSync = driveFolders) => {
     if (!window.unicoreDesktop?.syncDriveFolders) return;
@@ -481,16 +485,21 @@ function AuthenticatedShell({
     }
   };
 
+  const scopedNotifications = useMemo(
+    () => notifications.filter((n) => matchesNotificationScope(n, uid, userProfile, userRole)),
+    [notifications, uid, userProfile, userRole]
+  );
+
   // Desktop Notification + Custom UniCore Sound on newly arriving notifications
   useEffect(() => {
-    if (!notifications.length) return;
+    if (!scopedNotifications.length) return;
     const state = seenNotifsRef.current;
     if (!state.initialized) {
-      notifications.forEach((n) => state.ids.add(n.id));
+      scopedNotifications.forEach((n) => state.ids.add(n.id));
       state.initialized = true;
       return;
     }
-    const fresh = notifications.filter((n) => !state.ids.has(n.id));
+    const fresh = scopedNotifications.filter((n) => !state.ids.has(n.id));
     fresh.forEach((n) => state.ids.add(n.id));
     const actionable = fresh.filter((n) => !prefs.readNotificationIds.includes(n.id) && n.senderUid !== uid);
     if (actionable.length > 0 && prefs.soundEnabled) {
@@ -505,7 +514,7 @@ function AuthenticatedShell({
         new Notification(n.title, { body: n.body, icon: '/assets/icon.png' });
       });
     }
-  }, [notifications, prefs.desktopNotificationsEnabled, prefs.soundEnabled, prefs.readNotificationIds, uid]);
+  }, [scopedNotifications, prefs.desktopNotificationsEnabled, prefs.soundEnabled, prefs.readNotificationIds, uid]);
 
   // 24h-Before-Deadline Assignment Reminder Scheduler (checks every 60s)
   useEffect(() => {
@@ -601,7 +610,7 @@ function AuthenticatedShell({
     );
   }
 
-  const unreadCount = notifications.filter((n) => !prefs.readNotificationIds.includes(n.id)).length;
+  const unreadCount = scopedNotifications.filter((n) => !prefs.readNotificationIds.includes(n.id)).length;
   const roleLabel =
     userRole === 'SUPER_ADMIN'
       ? strings.roleSuperAdmin
@@ -753,6 +762,7 @@ function AuthenticatedShell({
                 systemSettings={systemSettings}
                 departments={departments}
                 scheduleItems={scheduleItems}
+                assignments={assignments}
                 zoomSessions={zoomSessions}
                 instructions={instructions}
                 onShowToast={onShowToast}
@@ -765,6 +775,8 @@ function AuthenticatedShell({
                 db={db}
                 auth={auth}
                 userRole={userRole}
+                userProfile={userProfile}
+                departments={departments}
                 courses={courses}
                 quizzes={quizzes}
                 attempts={attempts}
@@ -879,7 +891,8 @@ function AuthenticatedShell({
           db={db}
           auth={auth}
           userRole={userRole}
-          notifications={notifications}
+          departments={departments}
+          notifications={scopedNotifications}
           readIds={prefs.readNotificationIds}
           onMarkRead={(id) =>
             setPrefs((p) => ({

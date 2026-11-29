@@ -83,6 +83,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.model.AcademicScopeFilter
+import com.example.data.model.NotificationScopeFilter
 import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.AppThemeMode
@@ -126,7 +127,7 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val ENABLE_ADMOB_ON_STARTUP = false
+private const val ENABLE_ADMOB_ON_STARTUP = true
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -485,21 +486,26 @@ private fun UniCoreAuthenticatedShell(
     }
 
     val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
-    val unreadCount = remember(notifications, prefs.readNotificationIds) {
-        notifications.count { it.id !in prefs.readNotificationIds }
+    val scopedNotifications = remember(notifications, currentUserId, userProfile, userRole) {
+        notifications.filter { item ->
+            NotificationScopeFilter.matches(item, currentUserId, userProfile, userRole)
+        }
+    }
+    val unreadCount = remember(scopedNotifications, prefs.readNotificationIds) {
+        scopedNotifications.count { it.id !in prefs.readNotificationIds }
     }
 
     // Dispatch local tray notifications only for newly incoming unread alerts after initial snapshot seed
     val seenNotificationIds = remember(currentUserId) { mutableSetOf<String>() }
     var initializedNotifications by remember(currentUserId) { mutableStateOf(false) }
-    LaunchedEffect(notificationsState, prefs.systemNotificationsEnabled, prefs.notificationSoundEnabled) {
-        val currentList = (notificationsState as? UiState.Success)?.data ?: return@LaunchedEffect
+    LaunchedEffect(scopedNotifications, prefs.systemNotificationsEnabled, prefs.notificationSoundEnabled) {
+        if (notificationsState !is UiState.Success) return@LaunchedEffect
         if (!initializedNotifications) {
-            seenNotificationIds.addAll(currentList.map { it.id })
+            seenNotificationIds.addAll(scopedNotifications.map { it.id })
             initializedNotifications = true
             return@LaunchedEffect
         }
-        val newAlerts = currentList.filter { it.id !in seenNotificationIds }
+        val newAlerts = scopedNotifications.filter { it.id !in seenNotificationIds }
         seenNotificationIds.addAll(newAlerts.map { it.id })
         if (prefs.systemNotificationsEnabled) {
             newAlerts
@@ -858,6 +864,7 @@ private fun UniCoreAuthenticatedShell(
                                         courseTitles = listOf(courseTitle)
                                     )
                                 },
+                                onSyncClassroomTasks = viewModel::syncGoogleClassroomTasks,
                                 onDeleteAssignment = viewModel::deleteAssignment
                             )
                             UniCoreTab.CAMPUS -> CampusHubScreen(
@@ -866,8 +873,10 @@ private fun UniCoreAuthenticatedShell(
                                 systemSettings = systemSettings,
                                 departmentsState = departmentsState,
                                 scheduleItemsState = scheduleItemsState,
+                                assignmentsState = assignmentsState,
                                 zoomSessionsState = zoomSessionsState,
                                 instructionsState = instructionsState,
+                                onToggleAssignmentCompleted = viewModel::toggleAssignmentCompleted,
                                 onCreateScheduleItem = { title, type, day, startTxt, endTxt, location, instructor, deptId, deptName, year, section, courseId, videoUrl ->
                                     viewModel.createScheduleItem(
                                         title = title,
@@ -931,8 +940,10 @@ private fun UniCoreAuthenticatedShell(
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
                                 coursesState = coursesState,
+                                departmentsState = departmentsState,
                                 userRole = userRole,
-                                onCreateQuiz = { courseId, title, duration, startMs, endMs, imageUri, prompts, blocks, corrects ->
+                                userProfile = userProfile,
+                                onCreateQuiz = { courseId, title, duration, startMs, endMs, imageUri, prompts, blocks, corrects, deptId, deptName, year, section ->
                                     viewModel.createQuiz(
                                         context = context,
                                         courseId = courseId,
@@ -943,7 +954,11 @@ private fun UniCoreAuthenticatedShell(
                                         quizImageUri = imageUri,
                                         questionPrompts = prompts,
                                         optionBlocks = blocks,
-                                        correctIndices = corrects
+                                        correctIndices = corrects,
+                                        departmentId = deptId,
+                                        departmentName = deptName,
+                                        academicYear = year,
+                                        sectionName = section
                                     )
                                 },
                                 onDeleteQuiz = viewModel::deleteQuiz,
@@ -1040,10 +1055,14 @@ private fun UniCoreAuthenticatedShell(
     }
 
     if (showNotificationsSheet) {
+        val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
         NotificationsSheet(
             notificationsState = notificationsState,
             readIds = prefs.readNotificationIds,
+            currentUserId = currentUserId,
             userRole = userRole,
+            userProfile = userProfile,
+            departments = departments,
             onDismiss = { showNotificationsSheet = false },
             onMarkRead = { notifId ->
                 scope.launch { prefsRepository.markNotificationRead(notifId) }
@@ -1051,7 +1070,17 @@ private fun UniCoreAuthenticatedShell(
             onMarkAllRead = { ids ->
                 scope.launch { prefsRepository.markAllNotificationsRead(ids) }
             },
-            onSendAnnouncement = viewModel::sendBroadcastNotification,
+            onSendAnnouncement = { title, body, category, deptId, deptName, year, section ->
+                viewModel.sendBroadcastNotification(
+                    title = title,
+                    body = body,
+                    category = category,
+                    targetDepartmentId = deptId,
+                    targetDepartmentName = deptName,
+                    targetYear = year,
+                    targetSection = section
+                )
+            },
             onPermissionResult = { granted ->
                 scope.launch { prefsRepository.setSystemNotificationsEnabled(granted) }
             }

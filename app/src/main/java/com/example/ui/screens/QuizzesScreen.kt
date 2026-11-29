@@ -78,9 +78,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.Course
 import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
+import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
@@ -103,8 +106,24 @@ fun QuizzesScreen(
     quizzesState: UiState<List<Quiz>>,
     attemptsState: UiState<List<QuizAttempt>>,
     coursesState: UiState<List<Course>>,
+    departmentsState: UiState<List<AcademicDepartment>>,
     userRole: UserRole,
-    onCreateQuiz: (String, String, Int, Long, Long, Uri?, List<String>, List<String>, List<Int>) -> Unit,
+    userProfile: UserProfile?,
+    onCreateQuiz: (
+        courseId: String,
+        title: String,
+        durationMinutes: Int,
+        startAtMillis: Long,
+        endAtMillis: Long,
+        quizImageUri: Uri?,
+        questionPrompts: List<String>,
+        optionBlocks: List<String>,
+        correctIndices: List<Int>,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?
+    ) -> Unit,
     onDeleteQuiz: (String) -> Unit,
     onSubmitAttempt: (Quiz, List<Int>) -> Unit,
     onCancelForViolation: (Quiz, List<Int>, String) -> Unit,
@@ -131,6 +150,7 @@ fun QuizzesScreen(
     }
 
     val courses = (coursesState as? UiState.Success)?.data.orEmpty()
+    val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
     val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -174,7 +194,17 @@ fun QuizzesScreen(
                 is UiState.Loading -> item { CircularProgressIndicator() }
                 is UiState.Error -> item { ErrorBannerCard(quizzesState.message) }
                 is UiState.Success -> {
-                    if (quizzesState.data.isEmpty()) {
+                    val scopedQuizzes = quizzesState.data.filter { quiz ->
+                        AcademicScopeFilter.matchesStudentScope(
+                            userProfile = userProfile,
+                            userRole = userRole,
+                            itemDeptId = quiz.departmentId,
+                            itemDeptName = quiz.departmentName,
+                            itemYear = quiz.academicYear,
+                            itemSection = quiz.sectionName
+                        )
+                    }
+                    if (scopedQuizzes.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Default.Quiz,
@@ -187,7 +217,7 @@ fun QuizzesScreen(
                             )
                         }
                     } else {
-                        items(quizzesState.data, key = { it.id }) { quiz ->
+                        items(scopedQuizzes, key = { it.id }) { quiz ->
                             val myAttempt = attempts.firstOrNull {
                                 it.quizId == quiz.id && it.userId == currentUserId
                             }
@@ -249,6 +279,25 @@ fun QuizzesScreen(
                                                     )
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    val quizScopeMeta = listOfNotNull(
+                                        quiz.departmentName?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) },
+                                        quiz.academicYear?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) },
+                                        quiz.sectionName?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) }
+                                    ).joinToString(" • ")
+                                    if (quizScopeMeta.isNotBlank()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                            shape = MaterialTheme.shapes.small
+                                        ) {
+                                            Text(
+                                                text = quizScopeMeta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
                                         }
                                     }
 
@@ -479,9 +528,24 @@ fun QuizzesScreen(
     if (showCreateQuizDialog && courses.isNotEmpty()) {
         CreateQuizDialog(
             courses = courses,
+            departments = departments,
             onDismiss = { showCreateQuizDialog = false },
-            onConfirm = { courseId, title, duration, startMs, endMs, imageUri, prompts, optionBlocks, correctIndices ->
-                onCreateQuiz(courseId, title, duration, startMs, endMs, imageUri, prompts, optionBlocks, correctIndices)
+            onConfirm = { courseId, title, duration, startMs, endMs, imageUri, prompts, optionBlocks, correctIndices, deptId, deptName, year, section ->
+                onCreateQuiz(
+                    courseId,
+                    title,
+                    duration,
+                    startMs,
+                    endMs,
+                    imageUri,
+                    prompts,
+                    optionBlocks,
+                    correctIndices,
+                    deptId,
+                    deptName,
+                    year,
+                    section
+                )
                 showCreateQuizDialog = false
             }
         )
@@ -681,18 +745,40 @@ private fun TakeQuizDialog(
 @Composable
 private fun CreateQuizDialog(
     courses: List<Course>,
+    departments: List<AcademicDepartment>,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, Int, Long, Long, Uri?, List<String>, List<String>, List<Int>) -> Unit
+    onConfirm: (
+        courseId: String,
+        title: String,
+        durationMinutes: Int,
+        startAtMillis: Long,
+        endAtMillis: Long,
+        imageUri: Uri?,
+        prompts: List<String>,
+        optionBlocks: List<String>,
+        correctIndices: List<Int>,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
-    var selectedCourseId by remember { mutableStateOf(courses.first().id) }
+    val initialCourse = courses.first()
+    var selectedCourseId by remember { mutableStateOf(initialCourse.id) }
+    var chosenDeptId by remember { mutableStateOf(initialCourse.departmentId) }
+    var chosenYear by remember {
+        mutableStateOf(initialCourse.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) })
+    }
+    var sectionName by remember { mutableStateOf(initialCourse.sectionName.orEmpty()) }
     var title by remember { mutableStateOf("") }
     var duration by remember { mutableIntStateOf(15) }
     var startAtMillis by remember { mutableLongStateOf(0L) }
     var endAtMillis by remember { mutableLongStateOf(0L) }
     var quizImageUri by remember { mutableStateOf<Uri?>(null) }
     val drafts = remember { mutableStateListOf(QuestionDraft()) }
+    val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -743,11 +829,31 @@ private fun CreateQuizDialog(
                     courses.forEach { course ->
                         FilterChip(
                             selected = selectedCourseId == course.id,
-                            onClick = { selectedCourseId = course.id },
+                            onClick = {
+                                selectedCourseId = course.id
+                                chosenDeptId = course.departmentId
+                                chosenYear = course.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }
+                                sectionName = course.sectionName.orEmpty()
+                            },
                             label = { Text(course.title) }
                         )
                     }
                 }
+
+                DepartmentYearPickerBlock(
+                    departments = departments,
+                    selectedDeptId = chosenDeptId,
+                    selectedYear = chosenYear,
+                    onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
+                    onSelectYear = { chosenYear = it }
+                )
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text(strings.sectionLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 OutlinedTextField(
                     value = title,
@@ -971,7 +1077,11 @@ private fun CreateQuizDialog(
                         quizImageUri,
                         prompts,
                         blocks,
-                        corrects
+                        corrects,
+                        chosenDept?.id,
+                        chosenDept?.name,
+                        chosenYear ?: "ALL",
+                        sectionName.trim().ifBlank { null }
                     )
                 },
                 enabled = title.isNotBlank() && drafts.all { d ->

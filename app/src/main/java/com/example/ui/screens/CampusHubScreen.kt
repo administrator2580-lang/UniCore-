@@ -23,8 +23,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.HelpOutline
@@ -32,7 +34,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -54,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,10 +67,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
+import com.example.data.model.AssignmentItem
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
 import com.example.data.model.ScheduleItem
@@ -74,6 +81,7 @@ import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.ZoomSession
+import com.example.data.model.formatAssignmentCountdown
 import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
@@ -92,8 +100,10 @@ fun CampusHubScreen(
     systemSettings: SystemSettings,
     departmentsState: UiState<List<AcademicDepartment>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
+    assignmentsState: UiState<List<AssignmentItem>>,
     zoomSessionsState: UiState<List<ZoomSession>>,
     instructionsState: UiState<List<InstructionNotice>>,
+    onToggleAssignmentCompleted: (String) -> Unit,
     onCreateScheduleItem: (
         title: String,
         itemType: ScheduleItemType,
@@ -206,6 +216,8 @@ fun CampusHubScreen(
                 userRole = userRole,
                 userProfile = userProfile,
                 scheduleState = scheduleItemsState,
+                assignmentsState = assignmentsState,
+                onToggleAssignmentCompleted = onToggleAssignmentCompleted,
                 onAddSlot = { showCreateSchedule = true },
                 onDeleteSlot = onDeleteScheduleItem,
                 onOpenVideo = openHttps
@@ -284,17 +296,44 @@ private fun ScheduleSectionView(
     userRole: UserRole,
     userProfile: UserProfile?,
     scheduleState: UiState<List<ScheduleItem>>,
+    assignmentsState: UiState<List<AssignmentItem>>,
+    onToggleAssignmentCompleted: (String) -> Unit,
     onAddSlot: () -> Unit,
     onDeleteSlot: (String) -> Unit,
     onOpenVideo: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val dayNames = if (strings.language == AppLanguage.ARABIC) {
+    val isArabic = strings.language == AppLanguage.ARABIC
+    val dayNames = if (isArabic) {
         listOf("السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
     } else {
         listOf("Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri")
     }
     var selectedDay by remember { mutableStateOf<Int?>(null) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val completedIds = remember(userProfile?.completedAssignmentIds) {
+        userProfile?.completedAssignmentIds?.toSet() ?: emptySet()
+    }
+    val scopedAssignments = remember(assignmentsState, userProfile, userRole) {
+        (assignmentsState as? UiState.Success)?.data.orEmpty().filter { item ->
+            AcademicScopeFilter.matchesStudentScope(
+                userProfile = userProfile,
+                userRole = userRole,
+                itemDeptId = item.departmentId,
+                itemDeptName = item.departmentName,
+                itemYear = item.academicYear,
+                itemSection = item.sectionName
+            )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -356,7 +395,7 @@ private fun ScheduleSectionView(
                         userProfile, userRole, item.departmentId, item.departmentName, item.academicYear, item.sectionName
                     ) && (selectedDay == null || item.dayOfWeek.toInt() == selectedDay)
                 }
-                if (filtered.isEmpty()) {
+                if (filtered.isEmpty() && scopedAssignments.isEmpty()) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Default.CalendarToday,
@@ -424,6 +463,182 @@ private fun ScheduleSectionView(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (scopedAssignments.isNotEmpty()) {
+            item(key = "schedule_assignments_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Assignment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = strings.scheduleAssignmentsSection,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            items(scopedAssignments, key = { "sched_assign_${it.id}" }) { item ->
+                val isDone = item.id in completedIds
+                val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMillis
+                val isDueSoon = !isDone && !isOverdue && item.dueAtMillis > nowMillis &&
+                    (item.dueAtMillis - nowMillis) <= 24L * 60L * 60L * 1000L
+                val dueText = remember(item.dueAtMillis) {
+                    if (item.dueAtMillis > 0L) {
+                        SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()).format(Date(item.dueAtMillis))
+                    } else {
+                        ""
+                    }
+                }
+                val countdown = remember(item.dueAtMillis, nowMillis, isArabic, isDone) {
+                    if (item.dueAtMillis > 0L && !isDone) {
+                        formatAssignmentCountdown(item.dueAtMillis, nowMillis, isArabic)
+                    } else {
+                        ""
+                    }
+                }
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("schedule_assignment_card_${item.id}"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDone) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    border = BorderStroke(
+                        width = if (isDueSoon || isOverdue) 1.5.dp else 1.dp,
+                        color = when {
+                            isOverdue -> MaterialTheme.colorScheme.error
+                            isDueSoon -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
+                                Text(
+                                    text = strings.scheduleTypeAssignment,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (!item.courseTitle.isNullOrBlank()) {
+                                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                                    Text(
+                                        text = item.courseTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            val statusColor = when {
+                                isDone -> MaterialTheme.colorScheme.secondaryContainer
+                                isOverdue -> MaterialTheme.colorScheme.errorContainer
+                                isDueSoon -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val statusLabel = when {
+                                isDone -> strings.completedBadge
+                                isOverdue -> strings.overdueBadge
+                                isDueSoon -> strings.dueSoonBadge
+                                else -> strings.pendingAssignmentsFilter
+                            }
+                            Surface(color = statusColor, shape = MaterialTheme.shapes.small) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
+                        )
+
+                        if (dueText.isNotBlank() || countdown.isNotBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (dueText.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${strings.dueInPrefix}: $dueText",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (countdown.isNotBlank()) {
+                                    Surface(
+                                        color = when {
+                                            isOverdue -> MaterialTheme.colorScheme.errorContainer
+                                            isDueSoon -> MaterialTheme.colorScheme.tertiaryContainer
+                                            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                        },
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(
+                                            text = "⏳ $countdown",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = { onToggleAssignmentCompleted(item.id) },
+                            modifier = Modifier.testTag("schedule_toggle_assignment_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isDone) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(if (isDone) strings.markPendingAction else strings.markDoneAction)
                         }
                     }
                 }

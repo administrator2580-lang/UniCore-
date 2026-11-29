@@ -51,6 +51,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,23 +60,37 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDepartment
 import com.example.data.model.NotificationCategory
+import com.example.data.model.NotificationScopeFilter
 import com.example.data.model.UniNotification
+import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.notifications.UniCoreNotificationManager
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NotificationsSheet(
     notificationsState: UiState<List<UniNotification>>,
     readIds: Set<String>,
+    currentUserId: String,
     userRole: UserRole,
+    userProfile: UserProfile?,
+    departments: List<AcademicDepartment>,
     onDismiss: () -> Unit,
     onMarkRead: (String) -> Unit,
     onMarkAllRead: (List<String>) -> Unit,
-    onSendAnnouncement: (String, String, NotificationCategory) -> Unit,
+    onSendAnnouncement: (
+        title: String,
+        body: String,
+        category: NotificationCategory,
+        targetDeptId: String?,
+        targetDeptName: String?,
+        targetYear: String?,
+        targetSection: String?
+    ) -> Unit,
     onPermissionResult: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -94,6 +110,16 @@ fun NotificationsSheet(
     var showComposer by remember { mutableStateOf(false) }
     var notifTitle by remember { mutableStateOf("") }
     var notifBody by remember { mutableStateOf("") }
+    var targetDeptId by remember { mutableStateOf<String?>(null) }
+    var targetYear by remember { mutableStateOf<String?>(null) }
+    var targetSection by remember { mutableStateOf("") }
+    val selectedDept = departments.firstOrNull { it.id == targetDeptId }
+
+    val scopedNotifications = remember(notificationsState, currentUserId, userProfile, userRole) {
+        (notificationsState as? UiState.Success)?.data.orEmpty().filter { item ->
+            NotificationScopeFilter.matches(item, currentUserId, userProfile, userRole)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -128,7 +154,7 @@ fun NotificationsSheet(
                     )
                 }
 
-                val currentIds = (notificationsState as? UiState.Success)?.data?.map { it.id }.orEmpty()
+                val currentIds = scopedNotifications.map { it.id }
                 if (currentIds.any { it !in readIds }) {
                     TextButton(
                         onClick = { onMarkAllRead(currentIds) },
@@ -189,16 +215,47 @@ fun NotificationsSheet(
                                 minLines = 2,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Text(
+                                text = strings.targetAudienceLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            DepartmentYearPickerBlock(
+                                departments = departments,
+                                selectedDeptId = targetDeptId,
+                                selectedYear = targetYear,
+                                onSelectDept = { targetDeptId = it?.id; targetYear = null },
+                                onSelectYear = { targetYear = it }
+                            )
+                            OutlinedTextField(
+                                value = targetSection,
+                                onValueChange = { targetSection = it },
+                                label = { Text("${strings.sectionLabel} (${strings.allSectionsOption})") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            val targetSummary = listOfNotNull(
+                                selectedDept?.name,
+                                targetYear,
+                                targetSection.trim().ifBlank { null }
+                            ).joinToString(" • ").ifBlank { strings.sendToAllLabel }
                             Button(
                                 onClick = {
                                     if (notifTitle.isNotBlank() && notifBody.isNotBlank()) {
                                         onSendAnnouncement(
                                             notifTitle,
                                             notifBody,
-                                            NotificationCategory.ANNOUNCEMENT
+                                            NotificationCategory.ANNOUNCEMENT,
+                                            selectedDept?.id,
+                                            selectedDept?.name,
+                                            targetYear ?: "ALL",
+                                            targetSection.trim().ifBlank { null }
                                         )
                                         notifTitle = ""
                                         notifBody = ""
+                                        targetDeptId = null
+                                        targetYear = null
+                                        targetSection = ""
                                         showComposer = false
                                     }
                                 },
@@ -208,7 +265,7 @@ fun NotificationsSheet(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(6.dp))
-                                Text("${strings.sendAction} (${strings.sendToAllLabel})")
+                                Text("${strings.sendAction} ($targetSummary)")
                             }
                         }
                     }
@@ -228,7 +285,7 @@ fun NotificationsSheet(
                 }
                 is UiState.Error -> ErrorBannerCard(notificationsState.message)
                 is UiState.Success -> {
-                    if (notificationsState.data.isEmpty()) {
+                    if (scopedNotifications.isEmpty()) {
                         EmptyStateCard(
                             icon = Icons.Default.Notifications,
                             title = strings.noNotificationsTitle,
@@ -240,7 +297,7 @@ fun NotificationsSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.height(340.dp)
                         ) {
-                            items(notificationsState.data, key = { it.id }) { item ->
+                            items(scopedNotifications, key = { it.id }) { item ->
                                 val isUnread = item.id !in readIds
                                 val cat = NotificationCategory.fromRaw(item.category)
                                 Card(
@@ -318,11 +375,34 @@ fun NotificationsSheet(
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
-                                            Text(
-                                                text = item.senderName,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            val scopeTargetLabel = listOfNotNull(
+                                                item.targetDepartmentName?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) },
+                                                item.targetYear?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) },
+                                                item.targetSection?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) }
+                                            ).joinToString(" • ")
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.senderName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (scopeTargetLabel.isNotBlank()) {
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                                        shape = MaterialTheme.shapes.small
+                                                    ) {
+                                                        Text(
+                                                            text = scopeTargetLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

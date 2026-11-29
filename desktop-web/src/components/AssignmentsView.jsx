@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
 } from '../data/firestoreService';
 import { fetchGoogleClassroomAssignments, requestClassroomAccessToken } from '../firebase/config';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { formatAssignmentCountdown } from '../utils/countdown';
 
 export default function AssignmentsView({
   strings,
@@ -43,9 +44,15 @@ export default function AssignmentsView({
   const [syncingClassroom, setSyncingClassroom] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createMode, setCreateMode] = useState('APP'); // 'APP' or 'CLASSROOM'
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const isArabic = strings.language !== 'ENGLISH';
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
 
   const scopedAssignments = useMemo(() => {
-    const now = Date.now();
     return assignments
       .filter((a) => {
         if (userRole === 'STUDENT') {
@@ -61,11 +68,11 @@ export default function AssignmentsView({
       .map((a) => {
         const isDone = completedIds.includes(a.id);
         const dueMs = Number(a.dueAtMillis) || 0;
-        const isOverdue = !isDone && dueMs > 0 && now > dueMs;
-        const isDueSoon = !isDone && dueMs >= now && dueMs - now <= 24 * 60 * 60 * 1000;
+        const isOverdue = !isDone && dueMs > 0 && nowMs > dueMs;
+        const isDueSoon = !isDone && dueMs >= nowMs && dueMs - nowMs <= 24 * 60 * 60 * 1000;
         return { ...a, isDone, isOverdue, isDueSoon };
       });
-  }, [assignments, userRole, userProfile, selectedDeptId, selectedYear, completedIds]);
+  }, [assignments, userRole, userProfile, selectedDeptId, selectedYear, completedIds, nowMs]);
 
   const filteredList = useMemo(() => {
     return scopedAssignments.filter((a) => {
@@ -256,6 +263,12 @@ export default function AssignmentsView({
                             : strings.upcomingBadge}
                     </span>
                   </span>
+
+                  {!item.isDone && item.dueAtMillis > 0 ? (
+                    <span className={`pill ${item.isOverdue ? 'pill-error' : item.isDueSoon ? 'pill-tertiary' : 'pill-secondary'}`}>
+                      ⏳ {formatAssignmentCountdown(item.dueAtMillis, nowMs, isArabic)}
+                    </span>
+                  ) : null}
 
                   {item.sourceType === 'CLASSROOM' ? (
                     <span className="pill pill-tertiary">Google Classroom</span>
