@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image as ImageIcon, MessageSquare, Pin, PlayCircle, Send, Shield, Trash2, Users, X } from 'lucide-react';
+import { Image as ImageIcon, Lock, MessageSquare, Pin, PlayCircle, Send, Shield, Trash2, Users, X } from 'lucide-react';
 import {
   buildChatRoomId,
   deleteChatMessage,
@@ -25,6 +25,7 @@ export default function ChatView({
   const [chatTab, setChatTab] = useState('ROOMS'); // 'ROOMS' | 'SECTION'
   const [selectedDeptId, setSelectedDeptId] = useState(null);
   const [selectedYearIdx, setSelectedYearIdx] = useState(null);
+  const [selectedSectionName, setSelectedSectionName] = useState('');
   const [messages, setMessages] = useState([]);
   const [sectionMessages, setSectionMessages] = useState([]);
   const [text, setText] = useState('');
@@ -38,22 +39,56 @@ export default function ChatView({
   const [zoomImageUrl, setZoomImageUrl] = useState(null);
   const bottomRef = useRef(null);
 
+  const isStudentLocked = userRole === 'STUDENT' && Boolean(userProfile?.placementCompleted);
+
   const activeDept = useMemo(
     () => departments.find((d) => d.id === selectedDeptId) || null,
     [departments, selectedDeptId]
   );
 
   const roomId = useMemo(() => {
+    if (isStudentLocked) {
+      const matchedDept =
+        departments.find((d) => userProfile?.departmentId && d.id === userProfile.departmentId) ||
+        departments.find(
+          (d) =>
+            userProfile?.departmentName &&
+            d.name?.trim().toLowerCase() === userProfile.departmentName.trim().toLowerCase()
+        ) ||
+        null;
+      const yearIdx = matchedDept
+        ? matchedDept.years?.findIndex(
+            (y) =>
+              userProfile?.academicYear &&
+              y.trim().toLowerCase() === userProfile.academicYear.trim().toLowerCase()
+          ) ?? -1
+        : -1;
+      if (matchedDept && yearIdx >= 0) {
+        return buildChatRoomId(matchedDept.id, yearIdx, userProfile?.sectionName || null);
+      }
+      if (userProfile?.departmentId && userProfile?.academicYear) {
+        return buildChatRoomId(userProfile.departmentId, 0, userProfile?.sectionName || null);
+      }
+      return 'uni';
+    }
     if (!activeDept) return 'general';
     const yrIdx = selectedYearIdx ?? 0;
-    return buildChatRoomId(activeDept.id, yrIdx);
-  }, [activeDept, selectedYearIdx]);
+    return buildChatRoomId(activeDept.id, yrIdx, selectedSectionName || null);
+  }, [isStudentLocked, departments, userProfile, activeDept, selectedYearIdx, selectedSectionName]);
 
   const activeYearName = useMemo(() => {
+    if (isStudentLocked) return userProfile?.academicYear || '';
     if (!activeDept) return '';
     const yrIdx = selectedYearIdx ?? 0;
     return activeDept.years?.[yrIdx] || '';
-  }, [activeDept, selectedYearIdx]);
+  }, [isStudentLocked, userProfile, activeDept, selectedYearIdx]);
+
+  const lockedScopeLabel = useMemo(() => {
+    if (!isStudentLocked) return '';
+    return [userProfile?.departmentName, userProfile?.academicYear, userProfile?.sectionName]
+      .filter(Boolean)
+      .join(' • ');
+  }, [isStudentLocked, userProfile]);
 
   useEffect(() => {
     if (chatTab !== 'ROOMS') return undefined;
@@ -108,8 +143,9 @@ export default function ChatView({
     try {
       await sendChatMessage(db, auth, {
         roomId,
-        departmentName: activeDept?.name || '',
+        departmentName: isStudentLocked ? userProfile?.departmentName || '' : activeDept?.name || '',
         academicYear: activeYearName,
+        sectionName: isStudentLocked ? userProfile?.sectionName || null : selectedSectionName.trim() || null,
         userRole,
         text,
         imageFile
@@ -191,46 +227,84 @@ export default function ChatView({
               </div>
             </div>
 
-            <div className="chip-scroll">
-              <button
-                type="button"
-                className={`m3-chip ${!selectedDeptId ? 'selected' : ''}`}
-                onClick={() => {
-                  setSelectedDeptId(null);
-                  setSelectedYearIdx(null);
-                }}
-              >
-                {strings.chatGeneralRoom}
-              </button>
-              {departments.map((dept) => (
-                <button
-                  key={dept.id}
-                  type="button"
-                  className={`m3-chip ${selectedDeptId === dept.id ? 'selected' : ''}`}
-                  onClick={() => {
-                    setSelectedDeptId(dept.id);
-                    setSelectedYearIdx(0);
-                  }}
-                >
-                  {dept.name}
-                </button>
-              ))}
-            </div>
-
-            {activeDept?.years?.length ? (
-              <div className="chip-scroll">
-                {activeDept.years.map((yr, idx) => (
-                  <button
-                    key={yr}
-                    type="button"
-                    className={`m3-chip ${(selectedYearIdx ?? 0) === idx ? 'selected' : ''}`}
-                    onClick={() => setSelectedYearIdx(idx)}
-                  >
-                    {yr}
-                  </button>
-                ))}
+            {isStudentLocked ? (
+              <div className="pill pill-secondary" style={{ width: 'fit-content' }}>
+                <Lock size={14} />
+                <span>{lockedScopeLabel || strings.chatSubtitle}</span>
               </div>
-            ) : null}
+            ) : (
+              <>
+                <div className="chip-scroll">
+                  <button
+                    type="button"
+                    className={`m3-chip ${!selectedDeptId ? 'selected' : ''}`}
+                    onClick={() => {
+                      setSelectedDeptId(null);
+                      setSelectedYearIdx(null);
+                      setSelectedSectionName('');
+                    }}
+                  >
+                    {strings.chatGeneralRoom}
+                  </button>
+                  {departments.map((dept) => (
+                    <button
+                      key={dept.id}
+                      type="button"
+                      className={`m3-chip ${selectedDeptId === dept.id ? 'selected' : ''}`}
+                      onClick={() => {
+                        setSelectedDeptId(dept.id);
+                        setSelectedYearIdx(0);
+                      }}
+                    >
+                      {dept.name}
+                    </button>
+                  ))}
+                </div>
+
+                {activeDept?.years?.length ? (
+                  <>
+                    <div className="chip-scroll">
+                      {activeDept.years.map((yr, idx) => (
+                        <button
+                          key={yr}
+                          type="button"
+                          className={`m3-chip ${(selectedYearIdx ?? 0) === idx ? 'selected' : ''}`}
+                          onClick={() => setSelectedYearIdx(idx)}
+                        >
+                          {yr}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="chip-scroll">
+                      <button
+                        type="button"
+                        className={`m3-chip ${!selectedSectionName ? 'selected' : ''}`}
+                        onClick={() => setSelectedSectionName('')}
+                      >
+                        {strings.allSectionsOption}
+                      </button>
+                      {['سكشن 1', 'سكشن 2', 'سكشن 3', 'سكشن 4', 'سكشن 5', 'سكشن 6'].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          className={`m3-chip ${selectedSectionName === sec ? 'selected' : ''}`}
+                          onClick={() => setSelectedSectionName(sec)}
+                        >
+                          {sec}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="m3-input"
+                      placeholder={`${strings.sectionLabel} (${strings.allSectionsOption})`}
+                      value={selectedSectionName}
+                      onChange={(e) => setSelectedSectionName(e.target.value)}
+                    />
+                  </>
+                ) : null}
+              </>
+            )}
           </div>
 
           <div
@@ -454,7 +528,7 @@ export default function ChatView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => deleteSectionMessage(db, msg.id).catch((e) => onShowToast(e.message))}
+                        onClick={() => deleteSectionMessage(db, msg.id, auth).catch((e) => onShowToast(e.message))}
                       >
                         <Trash2 size={15} />
                       </button>

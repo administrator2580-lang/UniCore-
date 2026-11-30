@@ -121,6 +121,17 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.academicYear;
     }
 
+    function userHasSectionName() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'sectionName' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionName is string &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionName.size() >= 1;
+    }
+
+    function userSectionName() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionName;
+    }
+
     function matchesStudentYear(data) {
       return ('academicYear' in data) && (
         data.academicYear == 'ALL' ||
@@ -257,6 +268,7 @@ service cloud.firestore {
         (!('departmentId' in data) || isValidId(data.departmentId)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 2 && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
         data.addedBy is string && isValidId(data.addedBy) &&
         data.addedByName is string && data.addedByName.size() >= 2 && data.addedByName.size() <= 60 &&
         isValidTimestamp(data.createdAt) &&
@@ -435,13 +447,16 @@ service cloud.firestore {
           'QUOTA_LOCKED',
           'ACCOUNT_INVITED',
           'NOTIFICATION_SENT',
+          'NOTIFICATION_DELETED',
           'DRIVE_FOLDER_LINKED',
           'ACCOUNT_STATUS_CHANGED',
           'ACCOUNT_BANNED',
           'SUPPORT_MESSAGE_SENT',
+          'SUPPORT_MESSAGE_DELETED',
           'DEPARTMENT_UPDATED',
           'PROFANITY_BLOCKED',
           'CHAT_MESSAGE_DELETED',
+          'SECTION_MESSAGE_DELETED',
           'ASSIGNMENT_CREATED',
           'SCHEDULE_UPDATED',
           'ZOOM_CREATED',
@@ -517,6 +532,7 @@ service cloud.firestore {
         (data.text.size() >= 1 || ('attachmentBase64' in data && data.attachmentBase64 is string && data.attachmentBase64.size() >= 1)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 40)) &&
         (!('attachmentBase64' in data) || (
           data.attachmentBase64 is string && data.attachmentBase64.size() >= 1 && data.attachmentBase64.size() <= 700000 &&
           data.attachmentMimeType in ['image/png', 'image/jpeg'] &&
@@ -630,6 +646,12 @@ service cloud.firestore {
               'updatedAt'
             ]) &&
             isActiveAccount() && (
+              existing().get('placementCompleted', false) != true ||
+              !incoming().diff(existing()).affectedKeys().hasAny([
+                'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted'
+              ]) ||
+              isAdmin()
+            ) && (
               incoming().role == existing().role ||
               (existing().role == 'STUDENT' && incoming().role == 'ADMIN' && hasPendingAdminInvite()) ||
               (existing().role in ['STUDENT', 'ADMIN'] && incoming().role in ['SUPER_ADMIN', 'super_admin'] && hasPendingSuperAdminInvite())
@@ -775,7 +797,7 @@ service cloud.firestore {
           'folderId', 'title', 'folderUrl', 'academicYear', 'addedBy', 'addedByName', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'folderId', 'title', 'folderUrl', 'departmentId', 'departmentName', 'academicYear',
+          'folderId', 'title', 'folderUrl', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'addedBy', 'addedByName', 'createdAt', 'updatedAt'
         ]) &&
         isValidDriveFolderLink(incoming());
@@ -787,7 +809,7 @@ service cloud.firestore {
         incoming().addedByName == existing().addedByName &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'folderUrl', 'departmentId', 'departmentName', 'academicYear', 'updatedAt'
+          'title', 'folderUrl', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'updatedAt'
         ]);
       allow delete: if isSuperAdmin() && isActiveAccount() && isValidDriveFolderId(folderDocId);
     }
@@ -1205,7 +1227,7 @@ service cloud.firestore {
         ]) &&
         isValidNotification(incoming());
       allow update: if false;
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(notificationId);
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(notificationId);
     }
 
     match /support_messages/{messageId} {
@@ -1261,32 +1283,53 @@ service cloud.firestore {
     }
 
     match /chat_rooms/{roomId}/messages/{messageId} {
-      allow get, list: if isSignedIn() && isActiveAccount() && isValidId(roomId);
-      allow create: if isSignedIn() && isActiveAccount() &&
+      allow get, list: if isSignedIn() && isValidId(roomId) && isActiveAccount() && (
+        (
+          roomId != 'general' &&
+          ('academicYear' in resource.data) &&
+          userHasAcademicYear() &&
+          resource.data.academicYear == userAcademicYear() &&
+          (
+            !('sectionName' in resource.data) ||
+            resource.data.sectionName == 'ALL' ||
+            (userHasSectionName() && resource.data.sectionName == userSectionName())
+          )
+        ) || isAdmin()
+      );
+      allow create: if isSignedIn() &&
         isValidId(roomId) &&
         isValidId(messageId) &&
         incoming().roomId == roomId &&
         incoming().senderUid == request.auth.uid &&
-        (
-          incoming().senderRole == 'STUDENT' ||
-          (incoming().senderRole == 'ADMIN' && isAdmin()) ||
-          (incoming().senderRole == 'SUPER_ADMIN' && isSuperAdmin())
-        ) &&
         incoming().keys().hasAll([
           'roomId', 'senderUid', 'senderName', 'senderRole', 'text', 'createdAt'
         ]) &&
         incoming().keys().hasOnly([
-          'roomId', 'departmentName', 'academicYear',
+          'roomId', 'departmentName', 'academicYear', 'sectionName',
           'senderUid', 'senderName', 'senderRole', 'text',
           'attachmentBase64', 'attachmentMimeType', 'attachmentName',
           'createdAt'
         ]) &&
-        isValidChatMessage(incoming());
-      allow update: if false;
-      allow delete: if isSignedIn() && isActiveAccount() &&
-        isValidId(roomId) && isValidId(messageId) && (
-          existing().senderUid == request.auth.uid || isAdmin()
+        isValidChatMessage(incoming()) &&
+        isActiveAccount() && (
+          (
+            incoming().senderRole == 'STUDENT' &&
+            incoming().roomId != 'general' &&
+            ('academicYear' in incoming()) &&
+            userHasAcademicYear() &&
+            incoming().academicYear == userAcademicYear() &&
+            (!('sectionName' in incoming()) || !userHasSectionName() || incoming().sectionName == userSectionName())
+          ) || (
+            isAdmin() && (
+              incoming().senderRole in ['STUDENT', 'ADMIN'] ||
+              (incoming().senderRole == 'SUPER_ADMIN' && isSuperAdmin())
+            )
+          )
         );
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) && isActiveAccount() && (
+        existing().senderUid == request.auth.uid || isAdmin()
+      );
     }
   }
 }

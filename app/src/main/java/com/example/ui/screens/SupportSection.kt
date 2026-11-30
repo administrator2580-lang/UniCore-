@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
@@ -65,7 +66,8 @@ fun SupportMessagingCard(
     currentUserId: String,
     messagesState: UiState<List<SupportMessage>>,
     onSendMessage: (String, String, Uri?) -> Unit,
-    onReplyMessage: (SupportMessage, String, Uri?) -> Unit
+    onReplyMessage: (SupportMessage, String, Uri?) -> Unit,
+    onDeleteMessage: (SupportMessage) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     var showComposeDialog by remember { mutableStateOf(false) }
@@ -187,7 +189,9 @@ fun SupportMessagingCard(
                                 SupportMessageItem(
                                     message = msg,
                                     canReply = true,
-                                    onReplyClick = { replyingTo = msg }
+                                    canDelete = true,
+                                    onReplyClick = { replyingTo = msg },
+                                    onDeleteClick = { onDeleteMessage(msg) }
                                 )
                             }
                         }
@@ -198,7 +202,9 @@ fun SupportMessagingCard(
                                 SupportMessageItem(
                                     message = msg,
                                     canReply = true,
-                                    onReplyClick = { replyingTo = msg }
+                                    canDelete = true,
+                                    onReplyClick = { replyingTo = msg },
+                                    onDeleteClick = { onDeleteMessage(msg) }
                                 )
                             }
                         }
@@ -241,7 +247,9 @@ fun SupportMessagingCard(
 private fun SupportMessageItem(
     message: SupportMessage,
     canReply: Boolean,
-    onReplyClick: () -> Unit
+    canDelete: Boolean = false,
+    onReplyClick: () -> Unit,
+    onDeleteClick: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isReplied = message.status == "REPLIED" && !message.replyText.isNullOrBlank()
@@ -355,11 +363,31 @@ private fun SupportMessageItem(
                 }
             }
 
-            if (canReply) {
-                OutlinedButton(onClick = onReplyClick) {
-                    Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(strings.replyAction)
+            if (canReply || canDelete) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canReply) {
+                        OutlinedButton(onClick = onReplyClick) {
+                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.replyAction)
+                        }
+                    }
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDeleteClick,
+                            modifier = Modifier.testTag("delete_support_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = strings.deleteLabel,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

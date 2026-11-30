@@ -642,18 +642,30 @@ function AuthenticatedShell({
           <span className="topbar-title">
             {strings.appName} • {roleLabel}
           </span>
-          {userProfile?.academicYear || userProfile?.sectionName ? (
-            <button
-              type="button"
-              className="m3-chip"
-              style={{ minHeight: '32px', padding: '4px 10px', fontSize: '0.78rem' }}
-              onClick={() => setShowPlacementModal(true)}
-            >
-              <GraduationCap size={14} />
-              <span>
-                {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
+          {(userProfile?.academicYear || userProfile?.sectionName) ? (
+            userRole === 'STUDENT' && userProfile?.placementCompleted ? (
+              <span
+                className="pill pill-secondary"
+                style={{ minHeight: '30px', padding: '4px 10px', fontSize: '0.78rem' }}
+              >
+                <GraduationCap size={14} />
+                <span>
+                  {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
+                </span>
               </span>
-            </button>
+            ) : (
+              <button
+                type="button"
+                className="m3-chip"
+                style={{ minHeight: '32px', padding: '4px 10px', fontSize: '0.78rem' }}
+                onClick={() => setShowPlacementModal(true)}
+              >
+                <GraduationCap size={14} />
+                <span>
+                  {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
+                </span>
+              </button>
+            )
           ) : null}
         </div>
 
@@ -872,7 +884,8 @@ function AuthenticatedShell({
         })}
       </nav>
 
-      {(needsMandatoryPlacement || showPlacementModal) ? (
+      {((needsMandatoryPlacement || showPlacementModal) &&
+        (userRole !== 'STUDENT' || !userProfile?.placementCompleted)) ? (
         <PlacementModal
           strings={strings}
           db={db}

@@ -33,6 +33,7 @@ import {
 } from '../data/firestoreService';
 import { openExternalHttpsUrl } from '../utils/externalLink';
 import { formatAssignmentCountdown } from '../utils/countdown';
+import StudentGuidePlayer from './StudentGuidePlayer';
 
 const DAYS_LIST = [
   { id: 0, ar: 'السبت', en: 'Saturday' },
@@ -478,36 +479,12 @@ export default function CampusHubView({
 
       {/* 4. HOW TO USE THE APP TUTORIAL */}
       {subTab === 'GUIDE' ? (
-        <div className="m3-card">
-          <div className="row-gap">
-            <BookOpen size={22} style={{ color: 'var(--primary)' }} />
-            <div>
-              <h3 style={{ margin: 0 }}>{systemSettings?.tutorialVideoTitle || strings.tutorialTitle}</h3>
-              <div className="muted" style={{ fontSize: '0.84rem' }}>{strings.tutorialSubtitle}</div>
-            </div>
-          </div>
-
-          {systemSettings?.tutorialVideoUrl ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => openExternal(systemSettings.tutorialVideoUrl)}
-            >
-              <PlayCircle size={18} />
-              <span>{strings.watchTutorialAction}</span>
-            </button>
-          ) : (
-            <div className="m3-subsurface muted">{strings.tutorialNotConfigured}</div>
-          )}
-
-          <div className="m3-subsurface" style={{ gap: '8px' }}>
-            <div style={{ fontWeight: 700 }}>UniCore Quick Guide</div>
-            <div>1. اختر القسم والفرقة والسكشن من نافذة البيانات الأكاديمية لتظهر موادك وجدولك فقط.</div>
-            <div>2. افتح تبويب «اللي عليا» لمتابعة الأسينمنتات أو مزامنة مهام Google Classroom.</div>
-            <div>3. احفظ المواد المهمة بالمفضلة (القلب) أو نزّل ملفات الدراسة للعرض بدون إنترنت.</div>
-            <div>4. راجع «الخدمات الجامعية» لمتابعة الجدول، روابط Zoom المباشرة، وتعليمات الدفعة.</div>
-          </div>
-        </div>
+        <StudentGuidePlayer
+          strings={strings}
+          language={language}
+          systemSettings={systemSettings}
+          onShowToast={onShowToast}
+        />
       ) : null}
 
       {/* 5. FOR FUN: POMODORO TIMER + ACADEMIC/TECH TRIVIA */}

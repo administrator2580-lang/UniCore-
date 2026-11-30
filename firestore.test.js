@@ -1708,4 +1708,149 @@ test("22. Strict Year Isolation across courses, quizzes, attempts, drive folders
   );
 });
 
+test("23. Placement lock after first selection, Super Admin delete on notifications & messages, and section chat room isolation", async () => {
+  await seedRolesAndBaseData();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+
+  // First-time placement succeeds for Alice
+  await assertSucceeds(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      placementCompleted: true,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Alice CANNOT alter her department, academicYear, or sectionName once locked
+  await assertFails(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      academicYear: "الفرقة الثانية",
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      sectionName: "سيكشن 2",
+      updatedAt: pastDate(50),
+    })
+  );
+  // Alice CAN still update her favorite courses and completed assignments
+  await assertSucceeds(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      favoriteCourseIds: ["course_cs101"],
+      updatedAt: pastDate(40),
+    })
+  );
+  // Super Admin CAN adjust Alice's placement if needed
+  await assertSucceeds(
+    superDb.collection("users").doc(STUDENT_A).update({
+      sectionName: "سيكشن 3",
+      updatedAt: pastDate(30),
+    })
+  );
+
+  // Seed a notification and support message
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_del_test").set({
+      title: "Delete Check",
+      body: "Notification for deletion check",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetYear: "ALL",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("support_messages").doc("msg_del_test").set({
+      channel: "STUDENT_TO_ADMIN",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      senderRole: "STUDENT",
+      subject: "Help Needed",
+      body: "Testing delete permissions",
+      status: "OPEN",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student & Admin CANNOT delete notifications or support messages
+  await assertFails(aliceDb.collection("notifications").doc("notif_del_test").delete());
+  await assertFails(adminDb.collection("notifications").doc("notif_del_test").delete());
+  await assertFails(aliceDb.collection("support_messages").doc("msg_del_test").delete());
+  await assertFails(adminDb.collection("support_messages").doc("msg_del_test").delete());
+
+  // Super Admin CAN delete both notifications & support messages
+  await assertSucceeds(superDb.collection("notifications").doc("notif_del_test").delete());
+  await assertSucceeds(superDb.collection("support_messages").doc("msg_del_test").delete());
+
+  // Set Bob to Year 1 / Section 2
+  await assertSucceeds(
+    bobDb.collection("users").doc(STUDENT_B).update({
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      placementCompleted: true,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Alice (Year 1 / Section 3) CANNOT write to general chat or Bob's section chat
+  await assertFails(
+    aliceDb.collection("chat_rooms").doc("general").collection("messages").doc("chat_gen_1").set({
+      roomId: "general",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 3",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      senderRole: "STUDENT",
+      text: "Hello general",
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_1").set({
+      roomId: "dept_re_y_0_s_sec2",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      senderRole: "STUDENT",
+      text: "Sneaking into section 2",
+      createdAt: pastDate(),
+    })
+  );
+  // Bob CAN write to his own Section 2 chat room and Alice CANNOT read it
+  await assertSucceeds(
+    bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_ok").set({
+      roomId: "dept_re_y_0_s_sec2",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      senderUid: STUDENT_B,
+      senderName: "Bob Student",
+      senderRole: "STUDENT",
+      text: "Hi Section 2!",
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(aliceDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
+
+  // Super Admin CAN delete any chat message
+  await assertSucceeds(
+    superDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_ok").delete()
+  );
+});
+
+
 

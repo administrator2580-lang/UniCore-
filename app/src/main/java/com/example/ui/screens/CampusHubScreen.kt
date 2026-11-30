@@ -905,79 +905,10 @@ private fun TutorialSectionView(
     settings: SystemSettings,
     onWatchVideo: (String) -> Unit
 ) {
-    val strings = LocalAppStrings.current
-    val isAr = strings.language == AppLanguage.ARABIC
-    val steps = if (isAr) {
-        listOf(
-            "1. حدّد التخصص والفرقة والسكشن لتظهر لك موادك وجدولك فقط.",
-            "2. افتح تبويب «اللي عليا» لمتابعة الأسينمنتات ومزامنة Google Classroom مع تنبيه قبل الموعد بـ 24 ساعة.",
-            "3. من «المقررات» يمكنك تفعيل المفضلة، تنزيل الملفات بدون نت، ومشاهدة فيديوهات المحاضرات.",
-            "4. استخدم «الجامعة» لمتابعة الجدول، بث Zoom المباشر، تعليمات للكل، واستراحة الطلاب."
-        )
-    } else {
-        listOf(
-            "1. Set your Department, Academic Year & Section so your workspace filters cleanly.",
-            "2. Check 'Due' ('اللي عليا') for coursework deadlines & Google Classroom sync with 24h auto-reminders.",
-            "3. Star favorite courses, save Drive study materials offline, and watch attached lecture videos.",
-            "4. Visit 'Campus' for your Section Schedule, Live Zoom rooms, Notices, and Student Break Zone."
-        )
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(strings.tutorialTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(strings.tutorialSubtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val videoUrl = settings.tutorialVideoUrl
-                    if (!videoUrl.isNullOrBlank()) {
-                        Button(
-                            onClick = { onWatchVideo(videoUrl) },
-                            modifier = Modifier.fillMaxWidth().testTag("watch_tutorial_video_button")
-                        ) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.size(8.dp))
-                            Text(settings.tutorialVideoTitle?.takeIf { it.isNotBlank() } ?: strings.watchTutorialButton)
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Text(
-                                text = strings.tutorialNotSetYet,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        items(steps) { stepText ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Text(
-                    text = stepText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-        }
-    }
+    StudentGuidePlayer(
+        settings = settings,
+        onWatchVideo = onWatchVideo
+    )
 }
 
 private data class TriviaCardItem(

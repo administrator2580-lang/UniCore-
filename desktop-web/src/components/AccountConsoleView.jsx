@@ -10,6 +10,7 @@ import {
   GraduationCap,
   Headset,
   Image as ImageIcon,
+  Lock,
   LogOut,
   Moon,
   Palette,
@@ -33,6 +34,7 @@ import {
   saveFirebaseOverrideConfig
 } from '../firebase/config';
 import {
+  deleteSupportMessage,
   demoteAdminToStudent,
   demoteSuperAdminToAdmin,
   inviteAccountByEmail,
@@ -164,15 +166,23 @@ export default function AccountConsoleView({
               </div>
             </div>
           </div>
-          <button type="button" className="btn btn-tonal" onClick={onOpenPlacementModal}>
-            {strings.editPlacementAction}
-          </button>
+          {!(userRole === 'STUDENT' && userProfile?.placementCompleted) ? (
+            <button type="button" className="btn btn-tonal" onClick={onOpenPlacementModal}>
+              {strings.editPlacementAction}
+            </button>
+          ) : (
+            <span className="pill pill-secondary" title={strings.academicPlacementTitle}>
+              <Lock size={14} />
+            </span>
+          )}
         </div>
 
-        <button type="button" className="btn btn-outlined" onClick={onSignOut}>
-          <LogOut size={17} />
-          <span>{strings.signOutAction}</span>
-        </button>
+        {userRole !== 'STUDENT' ? (
+          <button type="button" className="btn btn-outlined" onClick={onSignOut}>
+            <LogOut size={17} />
+            <span>{strings.signOutAction}</span>
+          </button>
+        ) : null}
       </div>
 
       {/* Appearance & Desktop Notifications */}
@@ -289,6 +299,7 @@ export default function AccountConsoleView({
             currentUserId={currentUserId}
             messages={supportMessages}
             onReply={(msg) => setReplyingTo(msg)}
+            onDelete={(msg) => deleteSupportMessage(db, auth, msg.id).catch((e) => onShowToast(e.message))}
             onZoomImage={(url) => setZoomImageUrl(url)}
           />
         )}
@@ -740,13 +751,14 @@ export default function AccountConsoleView({
   );
 }
 
-function SupportInboxContent({ strings, userRole, currentUserId, messages, onReply, onZoomImage }) {
+function SupportInboxContent({ strings, userRole, currentUserId, messages, onReply, onDelete, onZoomImage }) {
+  const canDelete = userRole === 'SUPER_ADMIN';
   if (userRole === 'STUDENT') {
     return (
       <>
         <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.mySentMessagesTitle}</div>
         {messages.map((m) => (
-          <SupportTicketItem key={m.id} strings={strings} msg={m} canReply={false} onReply={() => {}} onZoomImage={onZoomImage} />
+          <SupportTicketItem key={m.id} strings={strings} msg={m} canReply={false} canDelete={false} onReply={() => {}} onDelete={() => {}} onZoomImage={onZoomImage} />
         ))}
       </>
     );
@@ -761,7 +773,7 @@ function SupportInboxContent({ strings, userRole, currentUserId, messages, onRep
           <>
             <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.adminToSuperInboxTitle}</div>
             {adminToSuper.map((m) => (
-              <SupportTicketItem key={m.id} strings={strings} msg={m} canReply={false} onReply={() => {}} onZoomImage={onZoomImage} />
+              <SupportTicketItem key={m.id} strings={strings} msg={m} canReply={false} canDelete={false} onReply={() => {}} onDelete={() => {}} onZoomImage={onZoomImage} />
             ))}
           </>
         ) : null}
@@ -769,7 +781,7 @@ function SupportInboxContent({ strings, userRole, currentUserId, messages, onRep
           <>
             <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.studentInquiriesTitle}</div>
             {studentInquiries.map((m) => (
-              <SupportTicketItem key={m.id} strings={strings} msg={m} canReply onReply={() => onReply(m)} onZoomImage={onZoomImage} />
+              <SupportTicketItem key={m.id} strings={strings} msg={m} canReply canDelete={false} onReply={() => onReply(m)} onDelete={() => {}} onZoomImage={onZoomImage} />
             ))}
           </>
         ) : null}
@@ -785,7 +797,7 @@ function SupportInboxContent({ strings, userRole, currentUserId, messages, onRep
         <>
           <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.adminToSuperInboxTitle}</div>
           {escalations.map((m) => (
-            <SupportTicketItem key={m.id} strings={strings} msg={m} canReply onReply={() => onReply(m)} onZoomImage={onZoomImage} />
+            <SupportTicketItem key={m.id} strings={strings} msg={m} canReply canDelete={canDelete} onReply={() => onReply(m)} onDelete={() => onDelete(m)} onZoomImage={onZoomImage} />
           ))}
         </>
       ) : null}
@@ -793,7 +805,7 @@ function SupportInboxContent({ strings, userRole, currentUserId, messages, onRep
         <>
           <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.studentInquiriesTitle}</div>
           {studentMsgs.map((m) => (
-            <SupportTicketItem key={m.id} strings={strings} msg={m} canReply onReply={() => onReply(m)} onZoomImage={onZoomImage} />
+            <SupportTicketItem key={m.id} strings={strings} msg={m} canReply canDelete={canDelete} onReply={() => onReply(m)} onDelete={() => onDelete(m)} onZoomImage={onZoomImage} />
           ))}
         </>
       ) : null}
@@ -801,7 +813,7 @@ function SupportInboxContent({ strings, userRole, currentUserId, messages, onRep
   );
 }
 
-function SupportTicketItem({ strings, msg, canReply, onReply, onZoomImage }) {
+function SupportTicketItem({ strings, msg, canReply, canDelete, onReply, onDelete, onZoomImage }) {
   const isReplied = msg.status === 'REPLIED' && Boolean(msg.replyText);
   const msgImgUrl = msg.attachmentBase64
     ? `data:${msg.attachmentMimeType || 'image/jpeg'};base64,${msg.attachmentBase64}`
@@ -867,12 +879,25 @@ function SupportTicketItem({ strings, msg, canReply, onReply, onZoomImage }) {
           ) : null}
         </div>
       ) : null}
-      {canReply ? (
-        <div>
-          <button type="button" className="btn btn-outlined" onClick={onReply}>
-            <Reply size={15} />
-            <span>{strings.replyAction}</span>
-          </button>
+      {(canReply || canDelete) ? (
+        <div className="row-gap">
+          {canReply ? (
+            <button type="button" className="btn btn-outlined" onClick={onReply}>
+              <Reply size={15} />
+              <span>{strings.replyAction}</span>
+            </button>
+          ) : null}
+          {canDelete ? (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ color: 'var(--error)' }}
+              onClick={onDelete}
+              title={strings.deleteLabel}
+            >
+              <Trash2 size={16} />
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

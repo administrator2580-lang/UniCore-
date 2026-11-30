@@ -608,8 +608,13 @@ private fun UniCoreAuthenticatedShell(
             topBar = {
                 TopAppBar(
                     title = {
+                        val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
                         Column(
-                            modifier = Modifier.clickable { showPlacementEditor = true }
+                            modifier = if (canEditPlacement) {
+                                Modifier.clickable { showPlacementEditor = true }
+                            } else {
+                                Modifier
+                            }
                         ) {
                             Text(
                                 text = "${strings.appName} • $localizedRole",
@@ -921,12 +926,13 @@ private fun UniCoreAuthenticatedShell(
                                 messagesState = chatMessagesState,
                                 sectionMessagesState = sectionMessagesState,
                                 onSelectRoom = viewModel::selectChatRoom,
-                                onSendMessage = { roomId, deptName, yearLabel, text, imageUri ->
+                                onSendMessage = { roomId, deptName, yearLabel, sectionName, text, imageUri ->
                                     viewModel.sendChatMessage(
                                         context = context,
                                         roomId = roomId,
                                         departmentName = deptName,
                                         academicYear = yearLabel,
+                                        sectionName = sectionName,
                                         rawText = text,
                                         imageUri = imageUri
                                     )
@@ -1021,6 +1027,9 @@ private fun UniCoreAuthenticatedShell(
                                 onReplySupportMessage = { msg, reply, imageUri ->
                                     viewModel.replyToSupportMessage(context, msg, reply, imageUri)
                                 },
+                                onDeleteSupportMessage = { msg ->
+                                    viewModel.deleteSupportMessage(msg.id)
+                                },
                                 onUpdateSettings = viewModel::updateSystemSettings,
                                 onSignOut = { signOut(credentialManager, scope) }
                             )
@@ -1031,7 +1040,8 @@ private fun UniCoreAuthenticatedShell(
         }
     }
 
-    if (needsFirstTimePlacement || showPlacementEditor) {
+    val canOpenPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
+    if ((needsFirstTimePlacement || showPlacementEditor) && canOpenPlacement) {
         val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
         OnboardingPlacementDialog(
             userProfile = userProfile,
@@ -1081,6 +1091,7 @@ private fun UniCoreAuthenticatedShell(
                     targetSection = section
                 )
             },
+            onDeleteNotification = viewModel::deleteNotification,
             onPermissionResult = { granted ->
                 scope.launch { prefsRepository.setSystemNotificationsEnabled(granted) }
             }

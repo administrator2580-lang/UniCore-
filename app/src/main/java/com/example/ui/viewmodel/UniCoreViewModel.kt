@@ -256,6 +256,35 @@ class UniCoreViewModel(
                 }
             }
         }
+
+        viewModelScope.launch {
+            combine(userProfile, departmentsState, _userRole) { profile, deptsUi, role ->
+                Triple(profile, (deptsUi as? UiState.Success)?.data.orEmpty(), role)
+            }.collect { (profile, depts, role) ->
+                if (role == UserRole.STUDENT && profile?.placementCompleted == true) {
+                    _selectedChatRoomId.value = resolveStudentLockedChatRoomId(profile, depts)
+                }
+            }
+        }
+    }
+
+    private fun resolveStudentLockedChatRoomId(
+        profile: UserProfile,
+        depts: List<AcademicDepartment>
+    ): String {
+        val matchedDept = depts.firstOrNull {
+            (!profile.departmentId.isNullOrBlank() && it.id == profile.departmentId) ||
+                (!profile.departmentName.isNullOrBlank() && it.name.equals(profile.departmentName, ignoreCase = true))
+        }
+        val deptId = matchedDept?.id
+            ?: profile.departmentId?.takeIf {
+                it.isNotBlank() && InputValidator.validateId(it) is InputValidator.ValidationResult.Valid
+            }
+            ?: "uni"
+        val yearIdx = matchedDept?.years?.indexOfFirst {
+            it.equals(profile.academicYear, ignoreCase = true)
+        }?.takeIf { it >= 0 } ?: 0
+        return governance.buildChatRoomId(deptId, yearIdx, profile.sectionName)
     }
 
     val quizzesState: StateFlow<UiState<List<Quiz>>> =
@@ -400,8 +429,18 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
-    fun selectChatRoom(departmentId: String?, yearIndex: Int?) {
-        _selectedChatRoomId.value = governance.buildChatRoomId(departmentId, yearIndex)
+    fun selectChatRoom(
+        departmentId: String?,
+        yearIndex: Int?,
+        sectionName: String? = null
+    ) {
+        val profile = userProfile.value
+        if (_userRole.value == UserRole.STUDENT && profile?.placementCompleted == true) {
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            _selectedChatRoomId.value = resolveStudentLockedChatRoomId(profile, depts)
+            return
+        }
+        _selectedChatRoomId.value = governance.buildChatRoomId(departmentId, yearIndex, sectionName)
     }
 
     fun dismissInAppPreview() {
@@ -636,7 +675,8 @@ class UniCoreViewModel(
         rawUrl: String,
         departmentId: String? = null,
         departmentName: String? = null,
-        academicYear: String? = null
+        academicYear: String? = null,
+        sectionName: String? = null
     ) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -650,7 +690,14 @@ class UniCoreViewModel(
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
-            val res = governance.linkDriveFolder(title, rawUrl, departmentId, departmentName, academicYear)
+            val res = governance.linkDriveFolder(
+                rawTitle = title,
+                rawUrl = rawUrl,
+                departmentId = departmentId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                sectionName = sectionName
+            )
             _statusBanner.value = res.fold(
                 onSuccess = { "Storage source connected & files synced." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not connect storage folder.") }
@@ -664,7 +711,8 @@ class UniCoreViewModel(
         rawUrl: String,
         departmentId: String? = null,
         departmentName: String? = null,
-        academicYear: String? = null
+        academicYear: String? = null,
+        sectionName: String? = null
     ) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -684,7 +732,8 @@ class UniCoreViewModel(
                 rawUrl = rawUrl,
                 departmentId = departmentId,
                 departmentName = departmentName,
-                academicYear = academicYear
+                academicYear = academicYear,
+                sectionName = sectionName
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Storage source updated." },
@@ -1396,11 +1445,32 @@ class UniCoreViewModel(
         }
     }
 
+    fun deleteSupportMessage(messageId: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_SUPER_ADMIN_ATTEMPT",
+                    AuditSeverity.HIGH,
+                    "support_messages/$messageId",
+                    "Non-SuperAdmin attempted to delete a support message."
+                )
+                _statusBanner.value = "Only Super Admin can delete support messages."
+                return@launch
+            }
+            val res = governance.deleteSupportMessage(messageId)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Message deleted." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete support message.") }
+            )
+        }
+    }
+
     fun sendChatMessage(
         context: Context,
         roomId: String,
         departmentName: String?,
         academicYear: String?,
+        sectionName: String? = null,
         rawText: String,
         imageUri: Uri?
     ) {
@@ -1426,10 +1496,23 @@ class UniCoreViewModel(
             } else {
                 null
             }
+            val profile = userProfile.value
+            val isLockedStudent = _userRole.value == UserRole.STUDENT && profile?.placementCompleted == true
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val targetRoomId = if (isLockedStudent && profile != null) {
+                resolveStudentLockedChatRoomId(profile, depts)
+            } else {
+                roomId
+            }
+            val targetDeptName = if (isLockedStudent) profile?.departmentName ?: departmentName else departmentName
+            val targetYear = if (isLockedStudent) profile?.academicYear ?: academicYear else academicYear
+            val targetSection = if (isLockedStudent) profile?.sectionName ?: sectionName else sectionName
+
             val res = governance.sendChatMessage(
-                roomId = roomId,
-                departmentName = departmentName,
-                academicYear = academicYear,
+                roomId = targetRoomId,
+                departmentName = targetDeptName,
+                academicYear = targetYear,
+                sectionName = targetSection,
                 senderRole = _userRole.value,
                 rawText = rawText,
                 attachment = compressed
@@ -1604,6 +1687,10 @@ class UniCoreViewModel(
         sectionName: String
     ) {
         viewModelScope.launch {
+            if (_userRole.value == UserRole.STUDENT && userProfile.value?.placementCompleted == true) {
+                _statusBanner.value = "البيانات الأكاديمية مقفلة بعد الاختيار الأول."
+                return@launch
+            }
             val res = repository.saveUserAcademicPlacement(
                 departmentId = departmentId,
                 departmentName = departmentName,
@@ -1948,10 +2035,30 @@ class UniCoreViewModel(
 
     fun deleteSectionMessage(messageId: String) {
         viewModelScope.launch {
-            val res = repository.deleteSectionMessage(messageId)
+            val res = repository.deleteSectionMessage(messageId, governance)
             res.onFailure { err ->
                 _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not delete section message.")
             }
+        }
+    }
+
+    fun deleteNotification(notificationId: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_SUPER_ADMIN_ATTEMPT",
+                    AuditSeverity.HIGH,
+                    "notifications/$notificationId",
+                    "Non-SuperAdmin attempted to delete notification."
+                )
+                _statusBanner.value = "Only Super Admin can delete notifications."
+                return@launch
+            }
+            val res = governance.deleteNotification(notificationId)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Notification deleted." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete notification.") }
+            )
         }
     }
 

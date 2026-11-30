@@ -9,10 +9,11 @@ import {
   Send,
   Shield,
   ShieldAlert,
+  Trash2,
   Video,
   X
 } from 'lucide-react';
-import { sendNotification } from '../data/firestoreService';
+import { deleteNotification, sendNotification } from '../data/firestoreService';
 
 export default function NotificationsDrawer({
   strings,
@@ -212,17 +213,33 @@ export default function NotificationsDrawer({
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="row-between">
                         <span style={{ fontWeight: unread ? 800 : 600 }}>{n.title}</span>
-                        {unread ? (
-                          <span
-                            style={{
-                              width: '8px',
-                              height: '8px',
-                              borderRadius: '50%',
-                              background: 'var(--primary)',
-                              flexShrink: 0
-                            }}
-                          />
-                        ) : null}
+                        <div className="row-gap" style={{ gap: '6px' }}>
+                          {unread ? (
+                            <span
+                              style={{
+                                width: '8px',
+                                height: '8px',
+                                borderRadius: '50%',
+                                background: 'var(--primary)',
+                                flexShrink: 0
+                              }}
+                            />
+                          ) : null}
+                          {userRole === 'SUPER_ADMIN' ? (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: '28px', height: '28px', color: 'var(--error)' }}
+                              title={strings.deleteLabel}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteNotification(db, auth, n.id).catch((err) => onShowToast(err.message));
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
                       <div className="muted" style={{ marginTop: '4px' }}>{n.body}</div>
                       <div style={{ color: 'var(--primary)', fontSize: '0.78rem', fontWeight: 600, marginTop: '4px' }}>

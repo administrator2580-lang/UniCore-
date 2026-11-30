@@ -134,8 +134,8 @@ fun CoursesScreen(
     onDeleteVaultFile: (VerifiedFileRecord) -> Unit = {},
     onSaveDepartment: (String?, String, List<String>) -> Unit,
     onDeleteDepartment: (String) -> Unit,
-    onLinkDriveFolder: (String, String, String?, String?, String?) -> Unit,
-    onUpdateDriveFolder: (String, String, String, String?, String?, String?) -> Unit,
+    onLinkDriveFolder: (String, String, String?, String?, String?, String?) -> Unit,
+    onUpdateDriveFolder: (String, String, String, String?, String?, String?, String?) -> Unit,
     onUnlinkDriveFolder: (String) -> Unit,
     onRefreshDrive: () -> Unit,
     onOpenDriveFile: (DriveSyncedFile) -> Unit,
@@ -177,7 +177,7 @@ fun CoursesScreen(
                 itemDeptId = folder.departmentId,
                 itemDeptName = folder.departmentName,
                 itemYear = folder.academicYear,
-                itemSection = null
+                itemSection = folder.sectionName
             )
             val matchesDept = selectedDept == null ||
                 folder.departmentId == selectedDept.id ||
@@ -583,15 +583,16 @@ fun CoursesScreen(
             existing = currentEdit,
             initialDepartmentId = currentEdit?.departmentId ?: selectedDept?.id,
             initialYear = currentEdit?.academicYear ?: selectedYear,
+            initialSection = currentEdit?.sectionName,
             onDismiss = {
                 showDriveDialog = false
                 editingDriveFolder = null
             },
-            onConfirm = { title, url, deptId, deptName, year ->
+            onConfirm = { title, url, deptId, deptName, year, section ->
                 if (currentEdit == null) {
-                    onLinkDriveFolder(title, url, deptId, deptName, year)
+                    onLinkDriveFolder(title, url, deptId, deptName, year, section)
                 } else {
-                    onUpdateDriveFolder(currentEdit.folderId, title, url, deptId, deptName, year)
+                    onUpdateDriveFolder(currentEdit.folderId, title, url, deptId, deptName, year, section)
                 }
                 showDriveDialog = false
                 editingDriveFolder = null
@@ -1032,7 +1033,8 @@ private fun StorageVaultManagerDialog(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    val meta = listOfNotNull(folder.departmentName, folder.academicYear)
+                                    val meta = listOfNotNull(folder.departmentName, folder.academicYear, folder.sectionName)
+                                        .filter { it.isNotBlank() }
                                         .joinToString(" • ")
                                     if (meta.isNotBlank()) {
                                         Text(
@@ -1654,14 +1656,16 @@ private fun LinkDriveFolderDialog(
     existing: DriveFolderLink? = null,
     initialDepartmentId: String?,
     initialYear: String?,
+    initialSection: String? = null,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String?, String?, String?) -> Unit
+    onConfirm: (String, String, String?, String?, String?, String?) -> Unit
 ) {
     val strings = LocalAppStrings.current
     var folderTitle by remember(existing?.folderId) { mutableStateOf(existing?.title.orEmpty()) }
     var folderUrl by remember(existing?.folderId) { mutableStateOf(existing?.folderUrl.orEmpty()) }
     var chosenDeptId by remember(existing?.folderId) { mutableStateOf(initialDepartmentId) }
     var chosenYear by remember(existing?.folderId) { mutableStateOf(initialYear) }
+    var chosenSection by remember(existing?.folderId) { mutableStateOf(initialSection.orEmpty()) }
     val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
 
     AlertDialog(
@@ -1702,6 +1706,13 @@ private fun LinkDriveFolderDialog(
                     },
                     onSelectYear = { chosenYear = it }
                 )
+                OutlinedTextField(
+                    value = chosenSection,
+                    onValueChange = { chosenSection = it },
+                    label = { Text("${strings.sectionLabel} (${strings.allSectionsOption})") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("drive_folder_section_input")
+                )
             }
         },
         confirmButton = {
@@ -1712,7 +1723,8 @@ private fun LinkDriveFolderDialog(
                         folderUrl,
                         chosenDept?.id,
                         chosenDept?.name,
-                        chosenYear
+                        chosenYear,
+                        chosenSection.trim().ifBlank { null }
                     )
                 },
                 enabled = folderTitle.isNotBlank() && folderUrl.isNotBlank(),

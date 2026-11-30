@@ -942,7 +942,11 @@ export async function deleteDepartment(db, auth, deptId) {
 
 // --- Drive Folders ---
 
-export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId, departmentName, academicYear }) {
+export async function linkDriveFolder(
+  db,
+  auth,
+  { title, folderUrl, departmentId, departmentName, academicYear, sectionName = null }
+) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated.');
   assertCleanText(title);
@@ -954,6 +958,7 @@ export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId
   let addedByName = sanitizeText(auth.currentUser?.displayName || 'Admin').slice(0, 60);
   if (addedByName.length < 2) addedByName = 'Admin';
 
+  const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
   const payload = {
     folderId: dRes.folderId,
     title: tRes.value,
@@ -968,6 +973,7 @@ export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   }
   payload.academicYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+  if (cleanSection) payload.sectionName = cleanSection;
 
   await setDoc(doc(db, 'drive_folders', dRes.folderId), payload);
   await logAuditEvent(
@@ -985,14 +991,15 @@ export async function linkDriveFolder(db, auth, { title, folderUrl, departmentId
     targetUid: 'ALL',
     targetDepartmentId: payload.departmentId || null,
     targetDepartmentName: payload.departmentName || null,
-    targetYear: payload.academicYear
+    targetYear: payload.academicYear,
+    targetSection: payload.sectionName || null
   });
 }
 
 export async function updateDriveFolder(
   db,
   auth,
-  { existingFolderId, title, folderUrl, departmentId, departmentName, academicYear }
+  { existingFolderId, title, folderUrl, departmentId, departmentName, academicYear, sectionName = null }
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated.');
@@ -1003,6 +1010,7 @@ export async function updateDriveFolder(
   if (!dRes.valid) throw new Error(dRes.reason);
 
   const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+  const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
 
   if (dRes.folderId === existingFolderId) {
     const updates = {
@@ -1014,6 +1022,7 @@ export async function updateDriveFolder(
           ? sanitizeText(departmentName).slice(0, 80)
           : deleteField(),
       academicYear: cleanYear,
+      sectionName: cleanSection ? cleanSection : deleteField(),
       updatedAt: serverTimestamp()
     };
     await updateDoc(doc(db, 'drive_folders', existingFolderId), updates);
@@ -1042,6 +1051,7 @@ export async function updateDriveFolder(
     if (departmentName && sanitizeText(departmentName).length >= 2) {
       payload.departmentName = sanitizeText(departmentName).slice(0, 80);
     }
+    if (cleanSection) payload.sectionName = cleanSection;
     await setDoc(doc(db, 'drive_folders', dRes.folderId), payload);
     if (existingFolderId) {
       await deleteDoc(doc(db, 'drive_folders', existingFolderId)).catch(() => {});
@@ -1715,11 +1725,47 @@ export async function replyToSupportMessage(db, auth, { message, replyText, imag
   });
 }
 
+export async function deleteSupportMessage(db, auth, messageId) {
+  await deleteDoc(doc(db, 'support_messages', messageId));
+  await logAuditEvent(
+    db,
+    auth,
+    'SUPPORT_MESSAGE_DELETED',
+    'INFO',
+    `support_messages/${messageId}`,
+    'Super Admin deleted support message.'
+  );
+}
+
+export async function deleteNotification(db, auth, notificationId) {
+  await deleteDoc(doc(db, 'notifications', notificationId));
+  await logAuditEvent(
+    db,
+    auth,
+    'NOTIFICATION_DELETED',
+    'INFO',
+    `notifications/${notificationId}`,
+    'Super Admin deleted notification.'
+  );
+}
+
 // --- Student & Department Group Chat ---
 
-export function buildChatRoomId(departmentId, yearIndex) {
+export function buildChatRoomId(departmentId, yearIndex, sectionName = null) {
   if (!departmentId || yearIndex === null || yearIndex === undefined) return 'general';
-  return `dept_${departmentId}_y_${yearIndex}`;
+  const cleanDept = String(departmentId)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 36);
+  const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
+  if (!cleanSection || cleanSection.toUpperCase() === 'ALL') {
+    return `dept_${cleanDept}_y_${yearIndex}`;
+  }
+  const hex = Array.from(new TextEncoder().encode(cleanSection.toLowerCase()))
+    .slice(0, 30)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `dept_${cleanDept}_y_${yearIndex}_s_${hex}`.slice(0, 128);
 }
 
 export function subscribeChatMessages(db, roomId, onData, onError) {
@@ -1743,7 +1789,7 @@ export function subscribeChatMessages(db, roomId, onData, onError) {
 export async function sendChatMessage(
   db,
   auth,
-  { roomId, departmentName = '', academicYear = '', userRole, text, imageFile = null }
+  { roomId, departmentName = '', academicYear = '', sectionName = null, userRole, text, imageFile = null }
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated.');
@@ -1767,6 +1813,8 @@ export async function sendChatMessage(
 
   if (departmentName) payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   if (academicYear) payload.academicYear = sanitizeText(academicYear).slice(0, 40);
+  const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
+  if (cleanSection) payload.sectionName = cleanSection;
 
   if (imageFile) {
     const compressed = await compressImageFileToBase64(imageFile, 640_000, 1280);
@@ -2397,6 +2445,16 @@ export async function sendSectionMessage(
   await setDoc(doc(collection(db, 'section_messages')), payload);
 }
 
-export async function deleteSectionMessage(db, id) {
+export async function deleteSectionMessage(db, id, auth = null) {
   await deleteDoc(doc(db, 'section_messages', id));
+  if (auth) {
+    await logAuditEvent(
+      db,
+      auth,
+      'SECTION_MESSAGE_DELETED',
+      'INFO',
+      `section_messages/${id}`,
+      'Deleted section message.'
+    );
+  }
 }

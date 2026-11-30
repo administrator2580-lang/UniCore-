@@ -2020,11 +2020,20 @@ class UniCoreRepository(
         }
     }
 
-    suspend fun deleteSectionMessage(messageId: String): Result<Unit> {
+    suspend fun deleteSectionMessage(
+        messageId: String,
+        governance: UniCoreGovernanceRepository? = null
+    ): Result<Unit> {
         val docPath = "section_messages/$messageId"
         return try {
             requireUserId()
             db.collection("section_messages").document(messageId).delete().await()
+            governance?.logAuditEvent(
+                action = "SECTION_MESSAGE_DELETED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Deleted section message."
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

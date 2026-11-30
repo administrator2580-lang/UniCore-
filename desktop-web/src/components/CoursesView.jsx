@@ -313,7 +313,7 @@ export default function CoursesView({
       </div>
 
       {/* Departments & Academic Years */}
-      {(departments.length > 0 || canManage) ? (
+      {(canManage || (!userProfile?.placementCompleted && departments.length > 0)) ? (
         <div className="m3-card" style={{ gap: '10px', padding: '14px' }}>
           <div className="row-between">
             <span style={{ fontWeight: 700, color: 'var(--primary)', fontSize: '0.92rem' }}>
@@ -839,6 +839,7 @@ export default function CoursesView({
           existing={editingDriveFolder}
           initialDeptId={editingDriveFolder?.departmentId || selectedDept?.id || ''}
           initialYear={editingDriveFolder?.academicYear || selectedYear || ''}
+          initialSection={editingDriveFolder?.sectionName || ''}
           onClose={() => {
             setShowDriveModal(false);
             setEditingDriveFolder(null);
@@ -1280,7 +1281,7 @@ function StorageVaultManagerModal({ strings, folders, onClose, onAddNew, onEdit,
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '320px', overflowY: 'auto' }}>
             {folders.map((folder) => {
-              const scopeLabel = [folder.departmentName, folder.academicYear].filter(Boolean).join(' • ');
+              const scopeLabel = [folder.departmentName, folder.academicYear, folder.sectionName].filter(Boolean).join(' • ');
               return (
                 <div
                   key={folder.folderId}
@@ -1340,11 +1341,12 @@ function StorageVaultManagerModal({ strings, folders, onClose, onAddNew, onEdit,
   );
 }
 
-function LinkDriveModal({ strings, departments, existing, initialDeptId, initialYear, onClose, onSubmit }) {
+function LinkDriveModal({ strings, departments, existing, initialDeptId, initialYear, initialSection = '', onClose, onSubmit }) {
   const [title, setTitle] = useState(existing?.title || '');
   const [folderUrl, setFolderUrl] = useState(existing?.folderUrl || '');
   const [deptId, setDeptId] = useState(initialDeptId);
   const [year, setYear] = useState(initialYear);
+  const [sectionName, setSectionName] = useState(initialSection || '');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
 
   return (
@@ -1359,7 +1361,8 @@ function LinkDriveModal({ strings, departments, existing, initialDeptId, initial
             folderUrl,
             departmentId: chosenDept?.id || null,
             departmentName: chosenDept?.name || null,
-            academicYear: year || null
+            academicYear: year || null,
+            sectionName: sectionName.trim() || null
           });
         }}
       >
@@ -1389,6 +1392,15 @@ function LinkDriveModal({ strings, departments, existing, initialDeptId, initial
           onChangeDept={(d) => setDeptId(d?.id || '')}
           onChangeYear={setYear}
         />
+        <div className="field-group">
+          <label className="field-label">{strings.sectionLabel} ({strings.allSectionsOption})</label>
+          <input
+            className="m3-input"
+            placeholder={strings.allSectionsOption}
+            value={sectionName}
+            onChange={(e) => setSectionName(e.target.value)}
+          />
+        </div>
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>
             {strings.cancelAction}

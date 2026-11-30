@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
@@ -90,8 +91,8 @@ fun StudyChatScreen(
     selectedRoomId: String,
     messagesState: UiState<List<StudyChatMessage>>,
     sectionMessagesState: UiState<List<SectionMessage>> = UiState.Success(emptyList()),
-    onSelectRoom: (String?, Int?) -> Unit,
-    onSendMessage: (String, String?, String?, String, Uri?) -> Unit,
+    onSelectRoom: (String?, Int?, String?) -> Unit,
+    onSendMessage: (String, String?, String?, String?, String, Uri?) -> Unit,
     onDeleteMessage: (String, String) -> Unit,
     onSendSectionMessage: (String?, String, String, String, SectionMessageType, Boolean, String, String?) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onDeleteSectionMessage: (String) -> Unit = {}
@@ -99,10 +100,12 @@ fun StudyChatScreen(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val isStudentLocked = userRole == UserRole.STUDENT && userProfile?.placementCompleted == true
 
     var showSectionFeed by remember { mutableStateOf(false) }
     var selectedDeptId by remember { mutableStateOf<String?>(null) }
     var selectedYearIdx by remember { mutableStateOf<Int?>(null) }
+    var selectedSectionName by remember { mutableStateOf<String?>(null) }
     var messageInput by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     var zoomedImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -121,6 +124,13 @@ fun StudyChatScreen(
     val selectedYearLabel = remember(selectedDept, selectedYearIdx) {
         val idx = selectedYearIdx ?: return@remember null
         selectedDept?.years?.getOrNull(idx)
+    }
+    val lockedScopeLabel = remember(userProfile, isStudentLocked) {
+        if (!isStudentLocked) "" else listOfNotNull(
+            userProfile?.departmentName?.takeIf { it.isNotBlank() },
+            userProfile?.academicYear?.takeIf { it.isNotBlank() },
+            userProfile?.sectionName?.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -240,53 +250,126 @@ fun StudyChatScreen(
                     }
                 }
 
-                // Department room selector
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedDeptId == null,
-                        onClick = {
-                            selectedDeptId = null
-                            selectedYearIdx = null
-                            onSelectRoom(null, null)
-                        },
-                        label = { Text(strings.chatGeneralRoom) },
-                        modifier = Modifier.testTag("chat_room_general")
-                    )
-                    departments.forEach { dept ->
-                        FilterChip(
-                            selected = selectedDeptId == dept.id,
-                            onClick = {
-                                selectedDeptId = dept.id
-                                val nextYear = if (dept.years.isNotEmpty()) 0 else null
-                                selectedYearIdx = nextYear
-                                onSelectRoom(if (nextYear != null) dept.id else null, nextYear)
-                            },
-                            label = { Text(dept.name) },
-                            modifier = Modifier.testTag("chat_dept_${dept.id}")
-                        )
+                if (isStudentLocked) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_locked_room_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = lockedScopeLabel.ifBlank { strings.chatSubtitle },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                }
-
-                // Academic year selector inside selected department
-                val years = selectedDept?.years.orEmpty()
-                if (selectedDept != null && years.isNotEmpty()) {
+                } else {
+                    // Department room selector (Admin / Super Admin / unplaced only)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        years.forEachIndexed { idx, yearLabel ->
+                        FilterChip(
+                            selected = selectedDeptId == null,
+                            onClick = {
+                                selectedDeptId = null
+                                selectedYearIdx = null
+                                selectedSectionName = null
+                                onSelectRoom(null, null, null)
+                            },
+                            label = { Text(strings.chatGeneralRoom) },
+                            modifier = Modifier.testTag("chat_room_general")
+                        )
+                        departments.forEach { dept ->
                             FilterChip(
-                                selected = selectedYearIdx == idx,
+                                selected = selectedDeptId == dept.id,
                                 onClick = {
-                                    selectedYearIdx = idx
-                                    onSelectRoom(selectedDept.id, idx)
+                                    selectedDeptId = dept.id
+                                    val nextYear = if (dept.years.isNotEmpty()) 0 else null
+                                    selectedYearIdx = nextYear
+                                    onSelectRoom(if (nextYear != null) dept.id else null, nextYear, selectedSectionName)
                                 },
-                                label = { Text(yearLabel) }
+                                label = { Text(dept.name) },
+                                modifier = Modifier.testTag("chat_dept_${dept.id}")
                             )
                         }
+                    }
+
+                    // Academic year selector inside selected department
+                    val years = selectedDept?.years.orEmpty()
+                    if (selectedDept != null && years.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            years.forEachIndexed { idx, yearLabel ->
+                                FilterChip(
+                                    selected = selectedYearIdx == idx,
+                                    onClick = {
+                                        selectedYearIdx = idx
+                                        onSelectRoom(selectedDept.id, idx, selectedSectionName)
+                                    },
+                                    label = { Text(yearLabel) }
+                                )
+                            }
+                        }
+
+                        // Section selector inside selected department & year
+                        val sectionPresets = listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4", "سكشن 5", "سكشن 6")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedSectionName.isNullOrBlank(),
+                                onClick = {
+                                    selectedSectionName = null
+                                    onSelectRoom(selectedDept.id, selectedYearIdx, null)
+                                },
+                                label = { Text(strings.allSectionsOption) },
+                                modifier = Modifier.testTag("chat_section_all")
+                            )
+                            sectionPresets.forEach { sec ->
+                                FilterChip(
+                                    selected = selectedSectionName == sec,
+                                    onClick = {
+                                        selectedSectionName = sec
+                                        onSelectRoom(selectedDept.id, selectedYearIdx, sec)
+                                    },
+                                    label = { Text(sec) },
+                                    modifier = Modifier.testTag("chat_section_${sec.replace(" ", "_")}")
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = selectedSectionName.orEmpty(),
+                            onValueChange = { raw ->
+                                val nextSec = raw.takeIf { it.isNotBlank() }
+                                selectedSectionName = nextSec
+                                onSelectRoom(selectedDept.id, selectedYearIdx, nextSec?.trim())
+                            },
+                            label = { Text("${strings.sectionLabel} (${strings.allSectionsOption})") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_section_custom_input")
+                        )
                     }
                 }
             }
@@ -310,8 +393,10 @@ fun StudyChatScreen(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             EmptyStateCard(
                                 icon = Icons.Default.Forum,
-                                title = if (selectedDept != null && selectedYearLabel != null) {
-                                    "${selectedDept.name} • $selectedYearLabel"
+                                title = if (isStudentLocked) {
+                                    lockedScopeLabel.ifBlank { strings.chatTitle }
+                                } else if (selectedDept != null && selectedYearLabel != null) {
+                                    listOfNotNull(selectedDept.name, selectedYearLabel, selectedSectionName?.takeIf { it.isNotBlank() }).joinToString(" • ")
                                 } else {
                                     strings.chatGeneralRoom
                                 },
@@ -521,8 +606,9 @@ fun StudyChatScreen(
                             if (textToSend.isNotBlank() || imageToSend != null) {
                                 onSendMessage(
                                     selectedRoomId,
-                                    selectedDept?.name,
-                                    selectedYearLabel,
+                                    if (isStudentLocked) userProfile?.departmentName else selectedDept?.name,
+                                    if (isStudentLocked) userProfile?.academicYear else selectedYearLabel,
+                                    if (isStudentLocked) userProfile?.sectionName else selectedSectionName?.trim()?.ifBlank { null },
                                     textToSend,
                                     imageToSend
                                 )

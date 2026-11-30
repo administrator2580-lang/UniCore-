@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.School
@@ -102,6 +103,7 @@ fun SecurityConsoleScreen(
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
+    onDeleteSupportMessage: (SupportMessage) -> Unit = {},
     onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -224,13 +226,29 @@ fun SecurityConsoleScreen(
                                     )
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onOpenPlacementEditor,
-                                modifier = Modifier.testTag("edit_placement_button")
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text(strings.editPlacementAction)
+                            val isStudentLocked = userRole == UserRole.STUDENT && userProfile?.placementCompleted == true
+                            if (!isStudentLocked) {
+                                OutlinedButton(
+                                    onClick = onOpenPlacementEditor,
+                                    modifier = Modifier.testTag("edit_placement_button")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(strings.editPlacementAction)
+                                }
+                            } else {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.testTag("locked_placement_badge")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = strings.myAcademicInfoLabel,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(8.dp).size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -245,19 +263,21 @@ fun SecurityConsoleScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sign_out_button")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = strings.signOutAction,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Text(strings.signOutAction)
+                    if (userRole != UserRole.STUDENT) {
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sign_out_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = strings.signOutAction,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(strings.signOutAction)
+                        }
                     }
                 }
             }
@@ -454,7 +474,8 @@ fun SecurityConsoleScreen(
                 currentUserId = currentUserId,
                 messagesState = supportMessagesState,
                 onSendMessage = onSendSupportMessage,
-                onReplyMessage = onReplySupportMessage
+                onReplyMessage = onReplySupportMessage,
+                onDeleteMessage = onDeleteSupportMessage
             )
         }
 

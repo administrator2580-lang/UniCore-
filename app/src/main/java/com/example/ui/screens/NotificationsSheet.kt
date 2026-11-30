@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Quiz
@@ -38,6 +39,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -91,6 +93,7 @@ fun NotificationsSheet(
         targetYear: String?,
         targetSection: String?
     ) -> Unit,
+    onDeleteNotification: (String) -> Unit = {},
     onPermissionResult: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -361,13 +364,33 @@ fun NotificationsSheet(
                                                     fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium,
                                                     modifier = Modifier.weight(1f)
                                                 )
-                                                if (isUnread) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(8.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.primary)
-                                                    )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (isUnread) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.primary)
+                                                        )
+                                                    }
+                                                    if (userRole == UserRole.SUPER_ADMIN) {
+                                                        IconButton(
+                                                            onClick = { onDeleteNotification(item.id) },
+                                                            modifier = Modifier
+                                                                .size(36.dp)
+                                                                .testTag("delete_notification_${item.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Delete,
+                                                                contentDescription = strings.deleteLabel,
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                             Text(

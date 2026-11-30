@@ -699,7 +699,8 @@ class UniCoreGovernanceRepository(
         rawUrl: String,
         departmentId: String? = null,
         departmentName: String? = null,
-        academicYear: String? = null
+        academicYear: String? = null,
+        sectionName: String? = null
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(rawTitle, "Folder title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -720,6 +721,8 @@ class UniCoreGovernanceRepository(
 
             val safeYear = academicYear?.let { InputValidator.sanitizeText(it).take(40) }
                 ?.takeIf { it.isNotBlank() } ?: "ALL"
+            val cleanSection = sectionName?.let { InputValidator.sanitizeText(it).take(40) }
+                ?.takeIf { it.isNotBlank() }
             val payload = mutableMapOf<String, Any>(
                 "folderId" to folderId,
                 "title" to cleanTitle,
@@ -733,6 +736,9 @@ class UniCoreGovernanceRepository(
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank() && departmentName.length >= 2) {
                 payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
+            }
+            if (cleanSection != null) {
+                payload["sectionName"] = cleanSection
             }
 
             db.collection("drive_folders").document(folderId).set(payload).await()
@@ -750,7 +756,8 @@ class UniCoreGovernanceRepository(
                 targetUid = "ALL",
                 targetDepartmentId = departmentId,
                 targetDepartmentName = departmentName,
-                targetYear = safeYear
+                targetYear = safeYear,
+                targetSection = cleanSection
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -767,7 +774,8 @@ class UniCoreGovernanceRepository(
         rawUrl: String,
         departmentId: String? = null,
         departmentName: String? = null,
-        academicYear: String? = null
+        academicYear: String? = null,
+        sectionName: String? = null
     ): Result<Unit> {
         val cleanOldId = when (val r = InputValidator.validateId(existingFolderId)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -783,7 +791,7 @@ class UniCoreGovernanceRepository(
         }
 
         if (newFolderId != cleanOldId) {
-            val createRes = linkDriveFolder(cleanTitle, canonicalUrl, departmentId, departmentName, academicYear)
+            val createRes = linkDriveFolder(cleanTitle, canonicalUrl, departmentId, departmentName, academicYear, sectionName)
             return if (createRes.isSuccess) {
                 unlinkDriveFolder(cleanOldId)
             } else {
@@ -808,6 +816,10 @@ class UniCoreGovernanceRepository(
                 ?.let { InputValidator.sanitizeText(it).take(40) }
                 ?.takeIf { it.isNotBlank() }
                 ?: "ALL"
+            updates["sectionName"] = sectionName
+                ?.let { InputValidator.sanitizeText(it).take(40) }
+                ?.takeIf { it.isNotBlank() }
+                ?: FieldValue.delete()
 
             db.collection("drive_folders").document(cleanOldId).update(updates).await()
 
@@ -956,11 +968,48 @@ class UniCoreGovernanceRepository(
         }
     }
 
-    // --- Department & Academic Year Group Chat ---
+    suspend fun deleteSupportMessage(messageId: String): Result<Unit> {
+        val cleanId = when (val r = InputValidator.validateId(messageId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+        }
+        val docPath = "support_messages/$cleanId"
+        return try {
+            requireUserId()
+            db.collection("support_messages").document(cleanId).delete().await()
+            logAuditEvent(
+                action = "SUPPORT_MESSAGE_DELETED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Super Admin deleted support message."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
 
-    fun buildChatRoomId(departmentId: String?, yearIndex: Int?): String {
+    // --- Department, Academic Year & Section Group Chat ---
+
+    fun buildChatRoomId(
+        departmentId: String?,
+        yearIndex: Int?,
+        sectionName: String? = null
+    ): String {
         if (departmentId.isNullOrBlank() || yearIndex == null) return "general"
-        return "dept_${departmentId}_y_$yearIndex"
+        val cleanDept = departmentId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        if (cleanDept.isBlank()) return "general"
+        val base = "dept_${cleanDept}_y_$yearIndex"
+        val cleanSection = sectionName?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("ALL", ignoreCase = true)
+        } ?: return base
+        val hex = cleanSection.lowercase().toByteArray(Charsets.UTF_8)
+            .take(30)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        return "${base}_s_$hex".take(128)
     }
 
     fun observeChatMessages(roomId: String): Flow<List<StudyChatMessage>> = flow {
@@ -987,6 +1036,7 @@ class UniCoreGovernanceRepository(
         roomId: String,
         departmentName: String?,
         academicYear: String?,
+        sectionName: String? = null,
         senderRole: UserRole,
         rawText: String,
         attachment: ImageAttachmentHelper.CompressedImage?
@@ -1024,6 +1074,9 @@ class UniCoreGovernanceRepository(
             if (!academicYear.isNullOrBlank()) {
                 payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             }
+            if (!sectionName.isNullOrBlank() && !sectionName.equals("ALL", ignoreCase = true)) {
+                payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
+            }
             if (attachment != null) {
                 payload["attachmentBase64"] = attachment.base64
                 payload["attachmentMimeType"] = attachment.mimeType
@@ -1053,6 +1106,30 @@ class UniCoreGovernanceRepository(
                 severity = AuditSeverity.INFO,
                 targetPath = docPath,
                 details = "Deleted chat message."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNotification(notificationId: String): Result<Unit> {
+        val cleanId = when (val r = InputValidator.validateId(notificationId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+        }
+        val docPath = "notifications/$cleanId"
+        return try {
+            requireUserId()
+            db.collection("notifications").document(cleanId).delete().await()
+            logAuditEvent(
+                action = "NOTIFICATION_DELETED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Super Admin deleted notification."
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
