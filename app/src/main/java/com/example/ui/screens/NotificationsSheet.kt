@@ -110,13 +110,37 @@ fun NotificationsSheet(
         onPermissionResult(granted)
     }
 
+    val composerDepartments = remember(departments, userRole, userProfile) {
+        if (userRole != UserRole.DOCTOR) departments
+        else {
+            val assignedDepts = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val assignedYears = userProfile?.assignedYears.orEmpty()
+            departments
+                .filter { assignedDepts.isEmpty() || it.id in assignedDepts }
+                .map { dept ->
+                    if (assignedYears.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> assignedYears.any { it.equals(yr, ignoreCase = true) } })
+                }
+        }
+    }
+
     var showComposer by remember { mutableStateOf(false) }
     var notifTitle by remember { mutableStateOf("") }
     var notifBody by remember { mutableStateOf("") }
-    var targetDeptId by remember { mutableStateOf<String?>(null) }
-    var targetYear by remember { mutableStateOf<String?>(null) }
+    var targetDeptId by remember(userRole, composerDepartments) {
+        mutableStateOf(
+            if (userRole == UserRole.DOCTOR) {
+                userProfile?.assignedDepartmentIds?.firstOrNull() ?: composerDepartments.firstOrNull()?.id
+            } else null
+        )
+    }
+    var targetYear by remember(userRole, userProfile) {
+        mutableStateOf(
+            if (userRole == UserRole.DOCTOR) userProfile?.assignedYears?.firstOrNull() else null
+        )
+    }
     var targetSection by remember { mutableStateOf("") }
-    val selectedDept = departments.firstOrNull { it.id == targetDeptId }
+    val selectedDept = composerDepartments.firstOrNull { it.id == targetDeptId }
 
     val scopedNotifications = remember(notificationsState, currentUserId, userProfile, userRole) {
         (notificationsState as? UiState.Success)?.data.orEmpty().filter { item ->
@@ -224,7 +248,7 @@ fun NotificationsSheet(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             DepartmentYearPickerBlock(
-                                departments = departments,
+                                departments = composerDepartments,
                                 selectedDeptId = targetDeptId,
                                 selectedYear = targetYear,
                                 onSelectDept = { targetDeptId = it?.id; targetYear = null },

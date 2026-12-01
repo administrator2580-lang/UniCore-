@@ -20,6 +20,7 @@ export default function NotificationsDrawer({
   db,
   auth,
   userRole,
+  userProfile,
   departments = [],
   notifications,
   readIds,
@@ -28,14 +29,34 @@ export default function NotificationsDrawer({
   onClose,
   onShowToast
 }) {
+  const isDoctor = userRole === 'DOCTOR';
+  const scopedDepartments = React.useMemo(() => {
+    if (!isDoctor) return departments;
+    const docDepts = Array.isArray(userProfile?.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+    const docYears = Array.isArray(userProfile?.assignedYears) ? userProfile.assignedYears : [];
+    return departments
+      .filter((d) => docDepts.length === 0 || docDepts.includes(d.id))
+      .map((d) => {
+        if (docYears.length === 0) return d;
+        const yrs = (d.years || []).filter((y) =>
+          docYears.some((ay) => ay.trim().toLowerCase() === String(y).trim().toLowerCase())
+        );
+        return { ...d, years: yrs.length > 0 ? yrs : docYears };
+      });
+  }, [departments, isDoctor, userProfile]);
+
   const [showComposer, setShowComposer] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [targetDeptId, setTargetDeptId] = useState('');
-  const [targetYear, setTargetYear] = useState('');
+  const [targetDeptId, setTargetDeptId] = useState(
+    isDoctor ? userProfile?.assignedDepartmentIds?.[0] || '' : ''
+  );
+  const [targetYear, setTargetYear] = useState(
+    isDoctor ? userProfile?.assignedYears?.[0] || '' : ''
+  );
   const [targetSection, setTargetSection] = useState('');
 
-  const chosenDept = departments.find((d) => d.id === targetDeptId) || null;
+  const chosenDept = scopedDepartments.find((d) => d.id === targetDeptId) || null;
   const hasUnread = notifications.some((n) => !readIds.includes(n.id));
 
   const categoryIcon = (cat) => {
@@ -137,7 +158,7 @@ export default function NotificationsDrawer({
                   required
                 />
                 <span className="field-label">{strings.targetAudienceLabel}</span>
-                {departments.length > 0 ? (
+                {scopedDepartments.length > 0 ? (
                   <select
                     className="m3-input"
                     value={targetDeptId}
@@ -146,8 +167,8 @@ export default function NotificationsDrawer({
                       setTargetYear('');
                     }}
                   >
-                    <option value="">{strings.allDepartments}</option>
-                    {departments.map((d) => (
+                    {!isDoctor ? <option value="">{strings.allDepartments}</option> : null}
+                    {scopedDepartments.map((d) => (
                       <option key={d.id} value={d.id}>{d.name}</option>
                     ))}
                   </select>

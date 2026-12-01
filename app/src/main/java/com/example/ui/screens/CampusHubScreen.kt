@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
 import com.example.data.model.ScheduleItem
@@ -83,6 +84,7 @@ import com.example.data.model.UserRole
 import com.example.data.model.ZoomSession
 import com.example.data.model.formatAssignmentCountdown
 import com.example.data.preferences.AppLanguage
+import com.example.data.preferences.UserPreferences
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
@@ -141,11 +143,27 @@ fun CampusHubScreen(
         academicYear: String?,
         sectionName: String?
     ) -> Unit,
-    onDeleteInstruction: (String) -> Unit
+    onDeleteInstruction: (String) -> Unit,
+    funPrefs: UserPreferences = UserPreferences(),
+    onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val scopedDepartments = remember(departments, userRole, userProfile) {
+        if (userRole != UserRole.DOCTOR) departments
+        else {
+            val assignedDepts = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val assignedYears = userProfile?.assignedYears.orEmpty()
+            departments
+                .filter { assignedDepts.isEmpty() || it.id in assignedDepts }
+                .map { dept ->
+                    if (assignedYears.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> assignedYears.any { it.equals(yr, ignoreCase = true) } })
+                }
+        }
+    }
     val canManage = userRole != UserRole.STUDENT
 
     var selectedSubTab by remember { mutableStateOf(CampusSubTab.SCHEDULE) }
@@ -243,13 +261,17 @@ fun CampusHubScreen(
                 settings = systemSettings,
                 onWatchVideo = openHttps
             )
-            CampusSubTab.FUN -> ForFunSectionView()
+            CampusSubTab.FUN -> ForFunSectionView(
+                funPrefs = funPrefs,
+                onStartOrSyncFunRound = onStartOrSyncFunRound,
+                onRecordFunAnswer = onRecordFunAnswer
+            )
         }
     }
 
     if (showCreateSchedule) {
         CreateScheduleDialog(
-            departments = departments,
+            departments = scopedDepartments,
             onDismiss = { showCreateSchedule = false },
             onConfirm = { title, type, day, start, end, loc, inst, dept, year, sec, video ->
                 onCreateScheduleItem(
@@ -263,7 +285,7 @@ fun CampusHubScreen(
 
     if (showCreateZoom) {
         CreateZoomDialog(
-            departments = departments,
+            departments = scopedDepartments,
             onDismiss = { showCreateZoom = false },
             onConfirm = { title, topic, url, scheduledMs, durMins, dept, year, sec ->
                 onCreateZoomSession(
@@ -277,7 +299,7 @@ fun CampusHubScreen(
 
     if (showCreateInstruction) {
         CreateInstructionDialog(
-            departments = departments,
+            departments = scopedDepartments,
             onDismiss = { showCreateInstruction = false },
             onConfirm = { title, body, priority, dept, year, sec ->
                 onCreateInstruction(
@@ -442,7 +464,14 @@ private fun ScheduleSectionView(
                                             }
                                         }
                                     }
-                                    if (canManage) {
+                                    val canDeleteSlot = AcademicScopeFilter.canManageAcademicItem(
+                                        userProfile = userProfile,
+                                        userRole = userRole,
+                                        itemCourseId = slot.courseId,
+                                        itemDeptId = slot.departmentId,
+                                        itemYear = slot.academicYear
+                                    )
+                                    if (canDeleteSlot) {
                                         IconButton(onClick = { onDeleteSlot(slot.id) }) {
                                             Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                         }
@@ -745,7 +774,14 @@ private fun ZoomSectionView(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
-                                    if (canManage) {
+                                    val canDeleteSession = AcademicScopeFilter.canManageAcademicItem(
+                                        userProfile = userProfile,
+                                        userRole = userRole,
+                                        itemCourseId = session.courseId,
+                                        itemDeptId = session.departmentId,
+                                        itemYear = session.academicYear
+                                    )
+                                    if (canDeleteSession) {
                                         IconButton(onClick = { onDeleteZoom(session.id) }) {
                                             Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                         }
@@ -880,7 +916,13 @@ private fun InstructionsSectionView(
                                             Text(scopeMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
-                                    if (canManage) {
+                                    val canDeleteNotice = AcademicScopeFilter.canManageAcademicItem(
+                                        userProfile = userProfile,
+                                        userRole = userRole,
+                                        itemDeptId = notice.departmentId,
+                                        itemYear = notice.academicYear
+                                    )
+                                    if (canDeleteNotice) {
                                         IconButton(onClick = { onDeleteNotice(notice.id) }) {
                                             Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                         }
@@ -911,71 +953,79 @@ private fun TutorialSectionView(
     )
 }
 
-private data class TriviaCardItem(
-    val qAr: String,
-    val qEn: String,
-    val optionsAr: List<String>,
-    val optionsEn: List<String>,
-    val correctIdx: Int
-)
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ForFunSectionView() {
+private fun ForFunSectionView(
+    funPrefs: UserPreferences,
+    onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit,
+    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit
+) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
 
     var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
     var isRunning by remember { mutableStateOf(false) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(isRunning) {
-        while (isRunning && remainingSeconds > 0) {
+    LaunchedEffect(Unit) {
+        while (true) {
             delay(1000L)
-            remainingSeconds--
+            nowMillis = System.currentTimeMillis()
+            if (isRunning && remainingSeconds > 0) {
+                remainingSeconds--
+                if (remainingSeconds == 0) isRunning = false
+            }
         }
-        if (remainingSeconds == 0) isRunning = false
     }
 
     val mins = remainingSeconds / 60
     val secs = remainingSeconds % 60
     val formattedClock = String.format(Locale.US, "%02d:%02d", mins, secs)
 
-    val triviaBank = remember {
-        listOf(
-            TriviaCardItem(
-                qAr = "أي قانون يربط بين الجهد (V) والتيار (I) والمقاومة (R)؟",
-                qEn = "Which law relates Voltage (V), Current (I), and Resistance (R)?",
-                optionsAr = listOf("قانون أوم (V = I×R)", "قانون كيرشوف فقط", "قانون بويل"),
-                optionsEn = listOf("Ohm's Law (V = I×R)", "Boyle's Law", "Kepler's Law"),
-                correctIdx = 0
-            ),
-            TriviaCardItem(
-                qAr = "ما مصدر الطاقة الأكثر وفرة على كوكب الأرض؟",
-                qEn = "What is the most abundant renewable energy source on Earth?",
-                optionsAr = listOf("الفحم", "الطاقة الشمسية", "المد والجزر"),
-                optionsEn = listOf("Coal", "Solar Energy", "Tidal"),
-                correctIdx = 1
-            ),
-            TriviaCardItem(
-                qAr = "كم عدد الدقائق الموصى بها في جلسة بومودورو الواحدة للتركيز العميق؟",
-                qEn = "How long is a classic Pomodoro deep-focus sprint?",
-                optionsAr = listOf("25 دقيقة", "90 دقيقة", "5 دقائق"),
-                optionsEn = listOf("25 minutes", "90 minutes", "5 minutes"),
-                correctIdx = 0
-            ),
-            TriviaCardItem(
-                qAr = "أي وحدة تقاس بها القدرة الكهربائية الفعالة؟",
-                qEn = "Which unit measures active electrical power?",
-                optionsAr = listOf("الأوم (Ω)", "الفولت (V)", "الواط (Watt)"),
-                optionsEn = listOf("Ohm (Ω)", "Volt (V)", "Watt (W)"),
-                correctIdx = 2
-            )
-        )
+    val roundId = FunTriviaEngine.currentRoundId(nowMillis)
+    val nextRefreshMillis = FunTriviaEngine.nextRefreshMillis(roundId)
+    val countdownText = FunTriviaEngine.formatCountdown(nextRefreshMillis - nowMillis)
+    val hasNewRoundBadge = roundId > funPrefs.funLastCompletedRoundId
+    val targetCount = FunTriviaEngine.targetQuestionCount(funPrefs.funRoundsCompleted)
+
+    val roundQuestions = remember(roundId, funPrefs.funActiveRoundId, funPrefs.funActiveQuestionIds, targetCount) {
+        if (funPrefs.funActiveRoundId == roundId && funPrefs.funActiveQuestionIds.isNotBlank()) {
+            val resolved = funPrefs.funActiveQuestionIds
+                .split(",")
+                .mapNotNull { FunTriviaEngine.findById(it.trim()) }
+            if (resolved.isNotEmpty()) resolved
+            else FunTriviaEngine.selectRoundQuestions(roundId, targetCount, funPrefs.funSeenQuestionIds).first
+        } else {
+            FunTriviaEngine.selectRoundQuestions(roundId, targetCount, funPrefs.funSeenQuestionIds).first
+        }
     }
 
-    var questionIdx by remember { mutableIntStateOf(0) }
-    var selectedAnswer by remember { mutableStateOf<Int?>(null) }
-    var score by remember { mutableIntStateOf(0) }
-    val currentQ = triviaBank[questionIdx % triviaBank.size]
+    var viewingIdx by remember(roundId) {
+        mutableIntStateOf(
+            if (funPrefs.funActiveRoundId == roundId) {
+                funPrefs.funActiveAnsweredCount.coerceIn(0, roundQuestions.size)
+            } else {
+                0
+            }
+        )
+    }
+    var selectedAnswer by remember(roundId) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(roundId, funPrefs.funActiveRoundId) {
+        if (funPrefs.funActiveRoundId != roundId) {
+            val (picked, resetSeen) = FunTriviaEngine.selectRoundQuestions(
+                roundId = roundId,
+                count = targetCount,
+                seenQuestionIds = funPrefs.funSeenQuestionIds
+            )
+            onStartOrSyncFunRound(roundId, picked.map { it.id }, resetSeen)
+            viewingIdx = 0
+            selectedAnswer = null
+        }
+    }
+
+    val isRoundCompleted = viewingIdx >= roundQuestions.size &&
+        (funPrefs.funActiveRoundId == roundId && funPrefs.funActiveAnsweredCount >= roundQuestions.size)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1025,7 +1075,9 @@ private fun ForFunSectionView() {
 
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("fun_trivia_card"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1035,60 +1087,170 @@ private fun ForFunSectionView() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(strings.triviaTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.triviaTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (isAr) "تتجدد الجولة تلقائياً كل 12 ساعة (${roundQuestions.size} أسئلة)"
+                                else "Rotates every 12h UTC (${roundQuestions.size} questions)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasNewRoundBadge) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.testTag("fun_new_round_badge")
+                            ) {
+                                Text(
+                                    text = if (isAr) "جولة جديدة متاحة!" else "New Round Ready!",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.small) {
                             Text(
-                                text = "${strings.triviaScoreLabel}: $score",
+                                text = "${funPrefs.funXp} XP",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
-                    }
-
-                    Text(
-                        text = if (isAr) currentQ.qAr else currentQ.qEn,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    val opts = if (isAr) currentQ.optionsAr else currentQ.optionsEn
-                    opts.forEachIndexed { idx, optLabel ->
-                        val picked = selectedAnswer == idx
-                        val isCorrectOption = idx == currentQ.correctIdx
-                        OutlinedButton(
-                            onClick = {
-                                if (selectedAnswer == null) {
-                                    selectedAnswer = idx
-                                    if (idx == currentQ.correctIdx) score++
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("trivia_option_$idx")
-                        ) {
+                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
                             Text(
-                                text = when {
-                                    selectedAnswer != null && isCorrectOption -> "✓ $optLabel"
-                                    picked && !isCorrectOption -> "✗ $optLabel"
-                                    else -> optLabel
-                                },
-                                color = when {
-                                    selectedAnswer != null && isCorrectOption -> MaterialTheme.colorScheme.secondary
-                                    picked && !isCorrectOption -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                }
+                                text = if (isAr) "سلسلة: ${funPrefs.funStreak}" else "Streak: ${funPrefs.funStreak}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                            Text(
+                                text = if (isAr) "جولات: ${funPrefs.funRoundsCompleted}" else "Rounds: ${funPrefs.funRoundsCompleted}",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f), shape = MaterialTheme.shapes.small) {
+                            Text(
+                                text = if (isAr) "التحديث خلال $countdownText" else "Next: $countdownText",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
 
-                    if (selectedAnswer != null) {
-                        FilledTonalButton(
-                            onClick = {
-                                questionIdx++
-                                selectedAnswer = null
-                            },
+                    if (isRoundCompleted) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(strings.triviaNextQuestion)
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (isAr) "أحسنت! اكتملت جولة الـ 12 ساعة الحالية" else "Round Complete!",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isAr) {
+                                        "نتيجتك: ${funPrefs.funActiveCorrectCount} / ${roundQuestions.size} • التحديث القادم خلال $countdownText"
+                                    } else {
+                                        "Score: ${funPrefs.funActiveCorrectCount} / ${roundQuestions.size} • Next round in $countdownText"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (roundQuestions.isNotEmpty()) {
+                        val safeIdx = viewingIdx.coerceIn(0, roundQuestions.lastIndex)
+                        val currentQ = roundQuestions[safeIdx]
+                        val correctInRound = if (funPrefs.funActiveRoundId == roundId) funPrefs.funActiveCorrectCount else 0
+
+                        Text(
+                            text = if (isAr) {
+                                "سؤال ${safeIdx + 1} من ${roundQuestions.size} • ${currentQ.categoryAr}"
+                            } else {
+                                "Question ${safeIdx + 1} of ${roundQuestions.size} • ${currentQ.categoryEn}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Text(
+                            text = if (isAr) currentQ.qAr else currentQ.qEn,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        val opts = if (isAr) currentQ.optionsAr else currentQ.optionsEn
+                        opts.forEachIndexed { idx, optLabel ->
+                            val picked = selectedAnswer == idx
+                            val isCorrectOption = idx == currentQ.correctIdx
+                            OutlinedButton(
+                                onClick = {
+                                    if (selectedAnswer == null) {
+                                        selectedAnswer = idx
+                                        val right = idx == currentQ.correctIdx
+                                        onRecordFunAnswer(
+                                            roundId,
+                                            currentQ.id,
+                                            right,
+                                            roundQuestions.size,
+                                            safeIdx + 1,
+                                            correctInRound + if (right) 1 else 0
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("trivia_option_$idx")
+                            ) {
+                                Text(
+                                    text = when {
+                                        selectedAnswer != null && isCorrectOption -> "✓ $optLabel"
+                                        picked && !isCorrectOption -> "✗ $optLabel"
+                                        else -> optLabel
+                                    },
+                                    color = when {
+                                        selectedAnswer != null && isCorrectOption -> MaterialTheme.colorScheme.secondary
+                                        picked && !isCorrectOption -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+
+                        if (selectedAnswer != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    viewingIdx = safeIdx + 1
+                                    selectedAnswer = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (safeIdx + 1 >= roundQuestions.size) {
+                                        if (isAr) "إنهاء الجولة" else "Finish Round"
+                                    } else {
+                                        strings.triviaNextQuestion
+                                    }
+                                )
+                            }
                         }
                     }
                 }

@@ -21,20 +21,24 @@ import {
   X
 } from 'lucide-react';
 import {
+  canManageAcademicItem,
   createCourseWithOptionalFile,
   deleteCourse,
   deleteDepartment,
   downloadCourseAttachmentBytes,
   linkDriveFolder,
+  markLectureWatched,
   matchesStudentScope,
   saveDepartment,
   toggleFavoriteCourse,
+  toggleWatchedLecture,
   unlinkDriveFolder,
   updateCourseDetails,
   updateDriveFolder
 } from '../data/firestoreService';
 import { triggerBrowserFileOpen } from '../data/vaultStorage';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import StudentProgressCard from './StudentProgressCard';
 
 const MATERIAL_TYPES = ['FILE', 'NOTES', 'PDF_LINK', 'ONEDRIVE_LINK'];
 
@@ -46,6 +50,9 @@ export default function CoursesView({
   userProfile,
   courses,
   departments,
+  assignments = [],
+  quizzes = [],
+  attempts = [],
   driveFolders,
   driveFiles,
   isDriveRefreshing,
@@ -60,8 +67,10 @@ export default function CoursesView({
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
+  const isGovernanceAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
   const isSuperAdmin = userRole === 'SUPER_ADMIN';
   const favoriteIds = Array.isArray(userProfile?.favoriteCourseIds) ? userProfile.favoriteCourseIds : [];
+  const watchedIds = Array.isArray(userProfile?.watchedLectureIds) ? userProfile.watchedLectureIds : [];
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState(null);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -177,7 +186,27 @@ export default function CoursesView({
     });
   }, [courses, userProfile, userRole, favoritesOnly, favoriteIds, selectedFilter, selectedDept, selectedYear, searchQuery]);
 
-  const openSafeExternalUrl = (url) => openExternalHttpsUrl(url, onShowToast);
+  const scopedDepartmentsForDoctor = useMemo(() => {
+    if (userRole !== 'DOCTOR') return departments;
+    const docDepts = Array.isArray(userProfile?.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+    const docYears = Array.isArray(userProfile?.assignedYears) ? userProfile.assignedYears : [];
+    return departments
+      .filter((d) => docDepts.length === 0 || docDepts.includes(d.id))
+      .map((d) => {
+        if (docYears.length === 0) return d;
+        const filteredYears = (d.years || []).filter((y) =>
+          docYears.some((ay) => ay.trim().toLowerCase() === String(y).trim().toLowerCase())
+        );
+        return { ...d, years: filteredYears.length > 0 ? filteredYears : docYears };
+      });
+  }, [departments, userRole, userProfile]);
+
+  const openSafeExternalUrl = (url, courseId = null) => {
+    if (userRole === 'STUDENT' && courseId) {
+      markLectureWatched(db, auth, courseId, watchedIds);
+    }
+    openExternalHttpsUrl(url, onShowToast);
+  };
 
   const showBase64InModal = (title, base64, mimeType) => {
     const clean = atob(base64);
@@ -189,6 +218,9 @@ export default function CoursesView({
 
   const handleOpenCourseFile = async (course) => {
     setOpeningCourseId(course.id);
+    if (userRole === 'STUDENT') {
+      markLectureWatched(db, auth, course.id, watchedIds);
+    }
     try {
       const res = await downloadCourseAttachmentBytes(db, course);
       if (window.unicoreDesktop?.openLocalCourseFile) {
@@ -279,6 +311,17 @@ export default function CoursesView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {userRole === 'STUDENT' ? (
+        <StudentProgressCard
+          strings={strings}
+          userProfile={userProfile}
+          courses={courses}
+          assignments={assignments}
+          quizzes={quizzes}
+          attempts={attempts}
+        />
+      ) : null}
+
       {/* Top Search & Add Course */}
       <div className="row-between" style={{ flexWrap: 'wrap' }}>
         <div style={{ position: 'relative', flex: '1 1 280px' }}>
@@ -319,7 +362,7 @@ export default function CoursesView({
             <span style={{ fontWeight: 700, color: 'var(--primary)', fontSize: '0.92rem' }}>
               {strings.departmentsTitle}
             </span>
-            {canManage ? (
+            {isGovernanceAdmin ? (
               <div className="row-gap">
                 {selectedDept ? (
                   <button
@@ -350,7 +393,7 @@ export default function CoursesView({
             ) : null}
           </div>
 
-          {departments.length === 0 && canManage ? (
+          {departments.length === 0 && isGovernanceAdmin ? (
             <button type="button" className="btn btn-outlined" onClick={handleQuickRenewable}>
               <Plus size={16} />
               <span>{strings.quickRenewablePreset}</span>
@@ -667,6 +710,12 @@ export default function CoursesView({
         filteredCourses.map((course) => {
           const kb = Math.max(1, Math.floor((course.attachmentSizeBytes || 0) / 1024));
           const isFav = favoriteIds.includes(course.id);
+          const isWatched = watchedIds.includes(course.id);
+          const canManageThisCourse = canManageAcademicItem(userProfile, userRole, {
+            courseId: course.id,
+            departmentId: course.departmentId,
+            academicYear: course.academicYear
+          });
           return (
             <div key={course.id} className="m3-card">
               <div className="row-between" style={{ flexWrap: 'wrap' }}>
@@ -693,7 +742,7 @@ export default function CoursesView({
                   >
                     <Heart size={17} fill={isFav ? 'currentColor' : 'none'} />
                   </button>
-                  {canManage ? (
+                  {canManageThisCourse ? (
                     <>
                       <button
                         type="button"
@@ -745,11 +794,24 @@ export default function CoursesView({
               ) : null}
 
               <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                {userRole === 'STUDENT' ? (
+                  <button
+                    type="button"
+                    className={`btn ${isWatched ? 'btn-secondary' : 'btn-outlined'}`}
+                    onClick={() =>
+                      toggleWatchedLecture(db, auth, course.id, watchedIds).catch((e) => onShowToast(e.message))
+                    }
+                  >
+                    <CheckCircle2 size={15} />
+                    <span>{isWatched ? strings.lectureWatchedBadge : strings.markLectureWatchedAction}</span>
+                  </button>
+                ) : null}
+
                 {course.materialLink ? (
                   <button
                     type="button"
                     className="btn btn-outlined"
-                    onClick={() => openSafeExternalUrl(course.materialLink)}
+                    onClick={() => openSafeExternalUrl(course.materialLink, course.id)}
                   >
                     <ExternalLink size={16} />
                     <span>{strings.openResource}</span>
@@ -760,7 +822,7 @@ export default function CoursesView({
                   <button
                     type="button"
                     className="btn btn-tonal"
-                    onClick={() => openSafeExternalUrl(course.videoUrl)}
+                    onClick={() => openSafeExternalUrl(course.videoUrl, course.id)}
                   >
                     <PlayCircle size={16} />
                     <span>{course.videoTitle || strings.watchVideoAction}</span>
@@ -776,9 +838,12 @@ export default function CoursesView({
       {showCreateCourse ? (
         <CreateCourseModal
           strings={strings}
-          departments={departments}
-          initialDeptId={selectedDept?.id || ''}
-          initialYear={selectedYear || ''}
+          departments={scopedDepartmentsForDoctor}
+          initialDeptId={selectedDept?.id || scopedDepartmentsForDoctor[0]?.id || ''}
+          initialYear={
+            selectedYear ||
+            (userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : '')
+          }
           onClose={() => setShowCreateCourse(false)}
           onSubmit={async (payload) => {
             try {
@@ -796,7 +861,7 @@ export default function CoursesView({
         <EditCourseModal
           strings={strings}
           course={editingCourse}
-          departments={departments}
+          departments={scopedDepartmentsForDoctor}
           onClose={() => setEditingCourse(null)}
           onSubmit={async (payload) => {
             try {

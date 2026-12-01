@@ -41,11 +41,64 @@ export function normalizeUserRole(raw) {
     .replace(/[-\s]+/g, '_');
   if (upper === 'SUPER_ADMIN' || upper === 'SUPERADMIN') return 'SUPER_ADMIN';
   if (upper === 'ADMIN') return 'ADMIN';
+  if (upper === 'DOCTOR') return 'DOCTOR';
   return 'STUDENT';
 }
 
+export function cleanScopeList(list, maxLen = 40) {
+  return Array.from(
+    new Set(
+      (Array.isArray(list) ? list : [])
+        .map((v) => sanitizeText(String(v || '')).slice(0, 80))
+        .filter(Boolean)
+    )
+  ).slice(0, maxLen);
+}
+
+export function hasDoctorScope(userProfile) {
+  if (!userProfile) return false;
+  return (
+    (Array.isArray(userProfile.assignedDepartmentIds) && userProfile.assignedDepartmentIds.length > 0) ||
+    (Array.isArray(userProfile.assignedYears) && userProfile.assignedYears.length > 0) ||
+    (Array.isArray(userProfile.assignedCourseIds) && userProfile.assignedCourseIds.length > 0)
+  );
+}
+
+export function matchesDoctorScope(userProfile, item) {
+  if (!hasDoctorScope(userProfile) || !item) return false;
+  const docCourses = Array.isArray(userProfile.assignedCourseIds) ? userProfile.assignedCourseIds : [];
+  const docDepts = Array.isArray(userProfile.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+  const docYears = Array.isArray(userProfile.assignedYears) ? userProfile.assignedYears : [];
+
+  const itemCourseId = item.courseId || (item.materialType ? item.id : '');
+  if (itemCourseId && docCourses.includes(itemCourseId)) return true;
+
+  const itemDeptId = item.departmentId || '';
+  const itemYear = item.academicYear || '';
+  if (docDepts.length === 0 && docYears.length === 0) return false;
+
+  const deptOk =
+    docDepts.length === 0 ||
+    (itemDeptId ? docDepts.includes(itemDeptId) : docYears.length > 0 && Boolean(itemYear));
+  const yearOk =
+    docYears.length === 0 ||
+    (Boolean(itemYear) &&
+      docYears.some((y) => y.trim().toLowerCase() === String(itemYear).trim().toLowerCase()));
+
+  return deptOk && yearOk;
+}
+
+export function canManageAcademicItem(userProfile, userRole, item) {
+  const role = normalizeUserRole(userRole);
+  if (role === 'SUPER_ADMIN' || role === 'ADMIN') return true;
+  if (role === 'DOCTOR') return matchesDoctorScope(userProfile, item);
+  return false;
+}
+
 export function matchesStudentScope(userProfile, userRole, item) {
-  if (normalizeUserRole(userRole) !== 'STUDENT') return true;
+  const role = normalizeUserRole(userRole);
+  if (role === 'DOCTOR') return matchesDoctorScope(userProfile, item);
+  if (role !== 'STUDENT') return true;
   if (!userProfile || !userProfile.placementCompleted) return true;
 
   const itemDeptId = item?.departmentId || '';
@@ -144,7 +197,7 @@ export function getCachedUserRole(uid) {
     const raw = localStorage.getItem(`${SESSION_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (['STUDENT', 'ADMIN', 'SUPER_ADMIN'].includes(parsed?.role)) {
+    if (['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'].includes(parsed?.role)) {
       return parsed.role;
     }
   } catch {
@@ -182,7 +235,7 @@ export async function ensureUserSessionProfile(db, auth) {
   const sessionMeta = readSessionMeta(uid);
 
   try {
-    const [pendingInvite, hasSuperAdminDoc, hasAdminDoc, userSnap] = await Promise.all([
+    const [pendingInvite, hasSuperAdminDoc, hasAdminDoc, doctorDoc, userSnap] = await Promise.all([
       normalizedEmail && user.emailVerified === true
         ? getDoc(doc(db, 'role_invites', normalizedEmail))
             .then((invSnap) =>
@@ -200,18 +253,24 @@ export async function ensureUserSessionProfile(db, auth) {
       getDoc(doc(db, 'admins', uid))
         .then((s) => s.exists())
         .catch(() => false),
+      getDoc(doc(db, 'doctors', uid))
+        .then((s) => (s.exists() ? s.data() : null))
+        .catch(() => null),
       getDoc(doc(db, 'users', uid)).catch(() => null)
     ]);
 
     const pendingRole = normalizeUserRole(pendingInvite?.assignedRole);
     const hasPendingSuperInvite = Boolean(pendingInvite && pendingRole === 'SUPER_ADMIN');
     const hasPendingAdminInvite = Boolean(pendingInvite && pendingRole === 'ADMIN');
+    const hasPendingDoctorInvite = Boolean(pendingInvite && pendingRole === 'DOCTOR');
     const resolvedRole =
       isBootstrappedSuperAdmin || hasSuperAdminDoc || hasPendingSuperInvite
         ? 'SUPER_ADMIN'
         : hasAdminDoc || hasPendingAdminInvite
           ? 'ADMIN'
-          : 'STUDENT';
+          : doctorDoc || hasPendingDoctorInvite
+            ? 'DOCTOR'
+            : 'STUDENT';
 
     if (isBootstrappedSuperAdmin && !sessionMeta.superBootstrapped) {
       try {
@@ -246,7 +305,7 @@ export async function ensureUserSessionProfile(db, auth) {
       }
     }
 
-    // Step 1: Pending Super Admin or Admin Invite -> marker collection before claiming invite
+    // Step 1: Pending privilege invites -> marker collection before claiming invite
     if (hasPendingSuperInvite && !hasSuperAdminDoc && pendingInvite && normalizedEmail) {
       await setDoc(doc(db, 'super_admins', uid), {
         userId: uid,
@@ -262,6 +321,18 @@ export async function ensureUserSessionProfile(db, auth) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
+    } else if (hasPendingDoctorInvite && !doctorDoc && pendingInvite && normalizedEmail) {
+      const doctorPayload = {
+        userId: uid,
+        email: normalizedEmail,
+        grantedBy: pendingInvite.invitedBy,
+        assignedDepartmentIds: Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [],
+        assignedYears: Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [],
+        assignedCourseIds: Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+      await setDoc(doc(db, 'doctors', uid), doctorPayload);
     }
 
     // Step 2: Create or update /users/{uid}
@@ -270,20 +341,34 @@ export async function ensureUserSessionProfile(db, auth) {
     if (cleanName.length < 2) cleanName = 'Learner';
 
     if (userSnap && !userSnap.exists()) {
-      await setDoc(userRef, {
+      const newProfile = {
         userId: uid,
         displayName: cleanName,
         role: resolvedRole,
         aiCallsToday: 0,
         writesToday: 0,
         quotaDayKey: today,
+        lastActiveAtMillis: Date.now(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
-      });
+      };
+      if (hasPendingDoctorInvite && pendingInvite) {
+        newProfile.assignedDepartmentIds = Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [];
+        newProfile.assignedYears = Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [];
+        newProfile.assignedCourseIds = Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [];
+      } else if (doctorDoc) {
+        newProfile.assignedDepartmentIds = Array.isArray(doctorDoc.assignedDepartmentIds) ? doctorDoc.assignedDepartmentIds : [];
+        newProfile.assignedYears = Array.isArray(doctorDoc.assignedYears) ? doctorDoc.assignedYears : [];
+        newProfile.assignedCourseIds = Array.isArray(doctorDoc.assignedCourseIds) ? doctorDoc.assignedCourseIds : [];
+      }
+      await setDoc(userRef, newProfile);
     } else if (userSnap && userSnap.exists()) {
       const data = userSnap.data() || {};
       const existingNormalized = normalizeUserRole(data.role);
-      const updates = { updatedAt: serverTimestamp() };
+      const updates = {
+        lastActiveAtMillis: Date.now(),
+        updatedAt: serverTimestamp()
+      };
       if (data.quotaDayKey !== today) {
         updates.aiCallsToday = 0;
         updates.writesToday = 0;
@@ -293,12 +378,15 @@ export async function ensureUserSessionProfile(db, auth) {
         updates.role = 'SUPER_ADMIN';
       } else if (hasPendingAdminInvite && existingNormalized === 'STUDENT') {
         updates.role = 'ADMIN';
+      } else if (hasPendingDoctorInvite && existingNormalized === 'STUDENT' && pendingInvite) {
+        updates.role = 'DOCTOR';
+        updates.assignedDepartmentIds = Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [];
+        updates.assignedYears = Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [];
+        updates.assignedCourseIds = Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [];
       } else if (data.role && data.role !== existingNormalized) {
         updates.role = existingNormalized;
       }
-      if (Object.keys(updates).length > 1) {
-        await updateDoc(userRef, updates).catch(() => {});
-      }
+      await updateDoc(userRef, updates).catch(() => {});
     }
 
     // Step 3: Mark invite CLAIMED
@@ -1283,6 +1371,10 @@ export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
     `quiz_attempts/${attemptId}`,
     `Student submitted quiz '${quiz.title}' for verification.`
   );
+  await updateDoc(doc(db, 'users', uid), {
+    lastActiveAtMillis: Date.now(),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
   await incrementDailyCounter(db, uid, false);
 }
 
@@ -1415,7 +1507,18 @@ export async function deleteVerifiedVaultFile(db, auth, fileId) {
 
 // --- Accounts, Invites, Support, Chat, Settings ---
 
-export async function inviteAccountByEmail(db, auth, { rawEmail, rawNameHint, assignedRole }) {
+export async function inviteAccountByEmail(
+  db,
+  auth,
+  {
+    rawEmail,
+    rawNameHint,
+    assignedRole,
+    assignedDepartmentIds = [],
+    assignedYears = [],
+    assignedCourseIds = []
+  }
+) {
   const email = String(rawEmail || '').trim().toLowerCase();
   if (email.length < 3 || email.length > 120 || !EMAIL_REGEX.test(email)) {
     throw new Error('Enter a valid Google email address.');
@@ -1425,11 +1528,18 @@ export async function inviteAccountByEmail(db, auth, { rawEmail, rawNameHint, as
   const nRes = validateBoundedText(rawNameHint, 'Name', 2, 60);
   if (!nRes.valid) throw new Error(nRes.reason);
 
+  const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
+  const cleanYears = cleanScopeList(assignedYears, 20);
+  const cleanCourses = cleanScopeList(assignedCourseIds, 60);
+  if (normalizedRole === 'DOCTOR' && cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
+    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+  }
+
   const uid = auth.currentUser?.uid;
   let inviterLabel = sanitizeText(auth.currentUser?.displayName || auth.currentUser?.email || uid).slice(0, 80);
   if (inviterLabel.length < 2) inviterLabel = 'Admin';
 
-  await setDoc(doc(db, 'role_invites', email), {
+  const invitePayload = {
     email,
     displayNameHint: nRes.value,
     assignedRole: normalizedRole,
@@ -1438,7 +1548,14 @@ export async function inviteAccountByEmail(db, auth, { rawEmail, rawNameHint, as
     status: 'PENDING',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
-  });
+  };
+  if (normalizedRole === 'DOCTOR') {
+    invitePayload.assignedDepartmentIds = cleanDepts;
+    invitePayload.assignedYears = cleanYears;
+    invitePayload.assignedCourseIds = cleanCourses;
+  }
+
+  await setDoc(doc(db, 'role_invites', email), invitePayload);
 
   await logAuditEvent(
     db,
@@ -1593,6 +1710,137 @@ export async function demoteAdminToStudent(db, auth, targetUid) {
   });
 }
 
+async function upsertDoctorMarkerDoc(db, cleanUid, uid, piiEmail, cleanDepts, cleanYears, cleanCourses) {
+  const doctorRef = doc(db, 'doctors', cleanUid);
+  const existingSnap = await getDoc(doctorRef).catch(() => null);
+  if (existingSnap && existingSnap.exists()) {
+    await updateDoc(doctorRef, {
+      grantedBy: uid,
+      assignedDepartmentIds: cleanDepts,
+      assignedYears: cleanYears,
+      assignedCourseIds: cleanCourses,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    await setDoc(doctorRef, {
+      userId: cleanUid,
+      email: piiEmail,
+      grantedBy: uid,
+      assignedDepartmentIds: cleanDepts,
+      assignedYears: cleanYears,
+      assignedCourseIds: cleanCourses,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+}
+
+export async function promoteUserToDoctor(
+  db,
+  auth,
+  targetUser,
+  { assignedDepartmentIds = [], assignedYears = [], assignedCourseIds = [] } = {}
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not authenticated.');
+  const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
+  const cleanYears = cleanScopeList(assignedYears, 20);
+  const cleanCourses = cleanScopeList(assignedCourseIds, 60);
+  if (cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
+    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+  }
+
+  const cleanUid = targetUser.userId;
+  const piiEmail = await resolveUserEmailForPrivilege(db, cleanUid);
+  await upsertDoctorMarkerDoc(db, cleanUid, uid, piiEmail, cleanDepts, cleanYears, cleanCourses);
+
+  await updateDoc(doc(db, 'users', cleanUid), {
+    role: 'DOCTOR',
+    assignedDepartmentIds: cleanDepts,
+    assignedYears: cleanYears,
+    assignedCourseIds: cleanCourses,
+    updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'ROLE_CHANGED',
+    'HIGH',
+    `doctors/${cleanUid}`,
+    `Promoted ${targetUser.displayName} to DOCTOR.`
+  );
+  await sendNotification(db, auth, {
+    title: 'Doctor Access Granted',
+    body: 'Your UniCore account has been assigned Doctor teaching privileges.',
+    category: 'ROLE',
+    targetUid: cleanUid
+  });
+}
+
+export async function updateDoctorScope(
+  db,
+  auth,
+  targetUser,
+  { assignedDepartmentIds = [], assignedYears = [], assignedCourseIds = [] } = {}
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not authenticated.');
+  const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
+  const cleanYears = cleanScopeList(assignedYears, 20);
+  const cleanCourses = cleanScopeList(assignedCourseIds, 60);
+  if (cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
+    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+  }
+
+  const cleanUid = targetUser.userId;
+  const piiEmail = await resolveUserEmailForPrivilege(db, cleanUid);
+  await upsertDoctorMarkerDoc(db, cleanUid, uid, piiEmail, cleanDepts, cleanYears, cleanCourses);
+
+  await updateDoc(doc(db, 'users', cleanUid), {
+    role: 'DOCTOR',
+    assignedDepartmentIds: cleanDepts,
+    assignedYears: cleanYears,
+    assignedCourseIds: cleanCourses,
+    updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'ROLE_CHANGED',
+    'INFO',
+    `doctors/${cleanUid}`,
+    `Updated teaching scope for Doctor ${targetUser.displayName}.`
+  );
+}
+
+export async function demoteDoctorToStudent(db, auth, targetUid) {
+  await deleteDoc(doc(db, 'doctors', targetUid)).catch(() => {});
+  await updateDoc(doc(db, 'users', targetUid), {
+    role: 'STUDENT',
+    assignedDepartmentIds: [],
+    assignedYears: [],
+    assignedCourseIds: [],
+    updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'ROLE_CHANGED',
+    'HIGH',
+    `doctors/${targetUid}`,
+    `Changed Doctor role of ${targetUid} back to STUDENT.`
+  );
+  await sendNotification(db, auth, {
+    title: 'Role Updated',
+    body: 'Your UniCore role has been updated to Student.',
+    category: 'ROLE',
+    targetUid
+  });
+}
+
 export async function setUserAccountDisabled(db, auth, targetUser, disabled) {
   const actorUid = auth.currentUser?.uid;
   if (targetUser.userId === actorUid) {
@@ -1650,7 +1898,7 @@ export async function sendSupportMessage(db, auth, { userRole, subject, body, im
   if (!bRes.valid) throw new Error(bRes.reason);
 
   const channel = userRole === 'ADMIN' ? 'ADMIN_TO_SUPER' : 'STUDENT_TO_ADMIN';
-  const senderRole = userRole === 'ADMIN' ? 'ADMIN' : 'STUDENT';
+  const senderRole = userRole === 'ADMIN' ? 'ADMIN' : userRole === 'DOCTOR' ? 'DOCTOR' : 'STUDENT';
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore User').slice(0, 60);
   if (senderName.length < 2) senderName = 'User';
 
@@ -1806,7 +2054,7 @@ export async function sendChatMessage(
     roomId: isValidId(roomId) ? roomId : 'general',
     senderUid: uid,
     senderName,
-    senderRole: ['STUDENT', 'ADMIN', 'SUPER_ADMIN'].includes(userRole) ? userRole : 'STUDENT',
+    senderRole: ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'].includes(userRole) ? userRole : 'STUDENT',
     text: cleanText,
     createdAt: serverTimestamp()
   };
@@ -1920,8 +2168,36 @@ export async function toggleAssignmentCompleted(db, auth, assignmentId, currentC
   const next = Array.from(set).filter((id) => isValidId(id)).slice(0, 200);
   await updateDoc(doc(db, 'users', uid), {
     completedAssignmentIds: next,
+    lastActiveAtMillis: Date.now(),
     updatedAt: serverTimestamp()
   });
+}
+
+export async function toggleWatchedLecture(db, auth, courseId, currentWatchedIds = []) {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !courseId) return;
+  const set = new Set(Array.isArray(currentWatchedIds) ? currentWatchedIds : []);
+  if (set.has(courseId)) set.delete(courseId);
+  else set.add(courseId);
+  const next = Array.from(set).filter((id) => isValidId(id)).slice(0, 300);
+  await updateDoc(doc(db, 'users', uid), {
+    watchedLectureIds: next,
+    lastActiveAtMillis: Date.now(),
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function markLectureWatched(db, auth, courseId, currentWatchedIds = []) {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !courseId) return;
+  const current = Array.isArray(currentWatchedIds) ? currentWatchedIds : [];
+  if (current.includes(courseId)) return;
+  const next = Array.from(new Set([...current, courseId])).filter((id) => isValidId(id)).slice(0, 300);
+  await updateDoc(doc(db, 'users', uid), {
+    watchedLectureIds: next,
+    lastActiveAtMillis: Date.now(),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
 }
 
 // --- Assignments & Google Classroom ("اللي عليا") ---

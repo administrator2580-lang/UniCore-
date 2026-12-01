@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -112,6 +113,7 @@ import com.example.ui.screens.NotificationsSheet
 import com.example.ui.screens.OnboardingPlacementDialog
 import com.example.ui.screens.QuizzesScreen
 import com.example.ui.screens.SecurityConsoleScreen
+import com.example.ui.screens.StudentsDirectoryScreen
 import com.example.ui.screens.StudyChatScreen
 import com.example.ui.theme.UniCoreTheme
 import com.example.ui.viewmodel.UiState
@@ -212,6 +214,7 @@ private enum class UniCoreTab(
     CHAT(Icons.Default.Forum, "tab_chat"),
     QUIZZES(Icons.Default.Quiz, "tab_quizzes"),
     AI_TUTOR(Icons.Default.AutoAwesome, "tab_ai_tutor"),
+    STUDENTS(Icons.Default.Groups, "tab_students"),
     ACCOUNT(Icons.Default.Person, "tab_security");
 
     fun label(strings: UniCoreStrings): String = when (this) {
@@ -221,6 +224,7 @@ private enum class UniCoreTab(
         CHAT -> strings.navChat
         QUIZZES -> strings.navQuizzes
         AI_TUTOR -> strings.navTutor
+        STUDENTS -> if (strings.language == AppLanguage.ARABIC) "الطلاب" else "Students"
         ACCOUNT -> strings.navAccount
     }
 }
@@ -406,17 +410,20 @@ private fun UniCoreAuthenticatedShell(
     var showPlacementEditor by remember { mutableStateOf(false) }
     var isTakingQuiz by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab) {
+    val userRole by viewModel.userRole.collectAsStateWithLifecycle()
+
+    LaunchedEffect(selectedTab, userRole) {
         if (selectedTab != UniCoreTab.QUIZZES) {
             isTakingQuiz = false
+        }
+        if (selectedTab == UniCoreTab.STUDENTS && userRole == UserRole.STUDENT) {
+            selectedTab = UniCoreTab.COURSES
         }
     }
 
     if (selectedTab != UniCoreTab.COURSES) {
         BackHandler { selectedTab = UniCoreTab.COURSES }
     }
-
-    val userRole by viewModel.userRole.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val systemSettings by viewModel.systemSettings.collectAsStateWithLifecycle()
     val quotaSnapshot by viewModel.quotaSnapshot.collectAsStateWithLifecycle()
@@ -583,6 +590,7 @@ private fun UniCoreAuthenticatedShell(
     val localizedRole = when (userRole) {
         UserRole.SUPER_ADMIN -> strings.roleSuperAdmin
         UserRole.ADMIN -> strings.roleAdmin
+        UserRole.DOCTOR -> if (prefs.language == AppLanguage.ARABIC) "دكتور" else "Doctor"
         UserRole.STUDENT -> strings.roleStudent
     }
 
@@ -684,6 +692,29 @@ private fun UniCoreAuthenticatedShell(
                         }
 
                         if (!useNavigationRail) {
+                            if (userRole != UserRole.STUDENT) {
+                                IconButton(
+                                    onClick = { selectedTab = UniCoreTab.STUDENTS },
+                                    colors = IconButtonDefaults.iconButtonColors(
+                                        containerColor = if (selectedTab == UniCoreTab.STUDENTS) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        }
+                                    ),
+                                    modifier = Modifier.testTag(UniCoreTab.STUDENTS.testTag)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Groups,
+                                        contentDescription = UniCoreTab.STUDENTS.label(strings),
+                                        tint = if (selectedTab == UniCoreTab.STUDENTS) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { selectedTab = UniCoreTab.ACCOUNT },
                                 colors = IconButtonDefaults.iconButtonColors(
@@ -755,21 +786,23 @@ private fun UniCoreAuthenticatedShell(
             ) {
                 if (useNavigationRail) {
                     NavigationRail {
-                        UniCoreTab.entries.forEach { tab ->
-                            val label = tab.label(strings)
-                            NavigationRailItem(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = label
-                                    )
-                                },
-                                label = { Text(label, maxLines = 1) },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
-                        }
+                        UniCoreTab.entries
+                            .filter { it != UniCoreTab.STUDENTS || userRole != UserRole.STUDENT }
+                            .forEach { tab ->
+                                val label = tab.label(strings)
+                                NavigationRailItem(
+                                    selected = selectedTab == tab,
+                                    onClick = { selectedTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = label
+                                        )
+                                    },
+                                    label = { Text(label, maxLines = 1) },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
                     }
                 }
 
@@ -836,7 +869,12 @@ private fun UniCoreAuthenticatedShell(
                                 },
                                 onDownloadAllOffline = { items ->
                                     viewModel.downloadAllDriveFilesOffline(context, items)
-                                }
+                                },
+                                assignmentsState = assignmentsState,
+                                quizzesState = quizzesState,
+                                attemptsState = attemptsState,
+                                onToggleWatchedLecture = viewModel::toggleWatchedLecture,
+                                onMarkLectureWatched = viewModel::markLectureWatched
                             )
                             UniCoreTab.DUE -> MyDueAssignmentsScreen(
                                 currentUserId = currentUserId,
@@ -915,7 +953,25 @@ private fun UniCoreAuthenticatedShell(
                                 },
                                 onDeleteZoomSession = viewModel::deleteZoomSession,
                                 onCreateInstruction = viewModel::createInstruction,
-                                onDeleteInstruction = viewModel::deleteInstruction
+                                onDeleteInstruction = viewModel::deleteInstruction,
+                                funPrefs = prefs,
+                                onStartOrSyncFunRound = { roundId, questionIds, resetSeen ->
+                                    scope.launch {
+                                        prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
+                                    }
+                                },
+                                onRecordFunAnswer = { roundId, qId, isCorrect, totalInRound, newAnswered, newCorrect ->
+                                    scope.launch {
+                                        prefsRepository.recordFunAnswer(
+                                            roundId = roundId,
+                                            questionId = qId,
+                                            isCorrect = isCorrect,
+                                            totalQuestionsInRound = totalInRound,
+                                            newAnsweredCount = newAnswered,
+                                            newCorrectCount = newCorrect
+                                        )
+                                    }
+                                }
                             )
                             UniCoreTab.CHAT -> StudyChatScreen(
                                 currentUserId = currentUserId,
@@ -985,6 +1041,16 @@ private fun UniCoreAuthenticatedShell(
                                 onCancelTutor = viewModel::cancelAiTutor,
                                 onClearTutor = viewModel::clearAiState
                             )
+                            UniCoreTab.STUDENTS -> StudentsDirectoryScreen(
+                                userRole = userRole,
+                                currentUserProfile = userProfile,
+                                usersState = usersDirectoryState,
+                                departmentsState = departmentsState,
+                                coursesState = coursesState,
+                                assignmentsState = assignmentsState,
+                                quizzesState = quizzesState,
+                                attemptsState = attemptsState
+                            )
                             UniCoreTab.ACCOUNT -> SecurityConsoleScreen(
                                 currentUserId = currentUserId,
                                 userRole = userRole,
@@ -999,6 +1065,8 @@ private fun UniCoreAuthenticatedShell(
                                 usersDirectoryState = usersDirectoryState,
                                 roleInvitesState = roleInvitesState,
                                 supportMessagesState = supportMessagesState,
+                                departmentsState = departmentsState,
+                                coursesState = coursesState,
                                 onSetLanguage = onSetLanguage,
                                 onSetThemeMode = { mode ->
                                     scope.launch { prefsRepository.setThemeMode(mode) }
@@ -1013,12 +1081,24 @@ private fun UniCoreAuthenticatedShell(
                                     UniCoreNotificationManager.playChimePreview(context)
                                 },
                                 onOpenPlacementEditor = { showPlacementEditor = true },
-                                onInviteAccount = viewModel::inviteAccountByEmail,
+                                onInviteAccount = { email, nameHint, role, deptIds, years, courseIds ->
+                                    viewModel.inviteAccountByEmail(
+                                        email = email,
+                                        nameHint = nameHint,
+                                        assignedRole = role,
+                                        assignedDepartmentIds = deptIds,
+                                        assignedYears = years,
+                                        assignedCourseIds = courseIds
+                                    )
+                                },
                                 onRevokeInvite = viewModel::revokeInvite,
                                 onPromoteUser = viewModel::promoteUserToAdmin,
                                 onPromoteSuperAdmin = viewModel::promoteUserToSuperAdmin,
                                 onDemoteAdmin = viewModel::demoteAdminToStudent,
                                 onDemoteSuperAdmin = viewModel::demoteSuperAdminToAdmin,
+                                onPromoteDoctor = viewModel::promoteUserToDoctor,
+                                onUpdateDoctorScope = viewModel::updateDoctorScope,
+                                onDemoteDoctor = viewModel::demoteDoctorToStudent,
                                 onToggleAccountDisabled = viewModel::setUserAccountDisabled,
                                 onTimedBanUser = viewModel::setUserTimedBan,
                                 onSendSupportMessage = { subject, body, imageUri ->

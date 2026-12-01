@@ -54,6 +54,40 @@ service cloud.firestore {
       );
     }
 
+    function isDoctor() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/doctors/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['DOCTOR', 'doctor']
+        )
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || isDoctor();
+    }
+
+    function doctorData() {
+      return exists(/databases/$(database)/documents/doctors/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data
+        : get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isDoctorScopedData(data) {
+      return (
+        ('courseId' in data && data.courseId in doctorData().get('assignedCourseIds', [])) ||
+        ('academicYear' in data && data.academicYear in doctorData().get('assignedYears', [])) ||
+        ('departmentId' in data && data.departmentId in doctorData().get('assignedDepartmentIds', []))
+      );
+    }
+
+    function isDoctorScopedCourse(courseId, data) {
+      return courseId in doctorData().get('assignedCourseIds', []) ||
+        ('academicYear' in data && data.academicYear in doctorData().get('assignedYears', [])) ||
+        ('departmentId' in data && data.departmentId in doctorData().get('assignedDepartmentIds', []));
+    }
+
     function isNotBannedOrDisabled() {
       return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) || (
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountDisabled', false) != true &&
@@ -89,6 +123,16 @@ service cloud.firestore {
         get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.assignedRole in allowedRoles &&
         get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.status == 'PENDING' &&
         get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.email == request.auth.token.email.lower();
+    }
+
+    function hasPendingDoctorInvite() {
+      return hasPendingInviteRoles(['DOCTOR', 'doctor']);
+    }
+
+    function matchesDoctorInviteScope(inviteData) {
+      return incoming().get('assignedDepartmentIds', []) == inviteData.get('assignedDepartmentIds', []) &&
+        incoming().get('assignedYears', []) == inviteData.get('assignedYears', []) &&
+        incoming().get('assignedCourseIds', []) == inviteData.get('assignedCourseIds', []);
     }
 
     function hasPendingAdminInvite() {
@@ -148,6 +192,12 @@ service cloud.firestore {
 
     // --- Entity Validation Helpers ---
 
+    function isValidStringList(val, maxLen) {
+      return val is list &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val[0] is string);
+    }
+
     function isValidRoleGrant(data) {
       return data.userId is string && isValidId(data.userId) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
@@ -158,6 +208,13 @@ service cloud.firestore {
     function isValidAdminGrant(data) {
       return isValidRoleGrant(data) &&
         data.grantedBy is string && isValidId(data.grantedBy);
+    }
+
+    function isValidDoctorGrant(data) {
+      return isValidAdminGrant(data) &&
+        (!('assignedDepartmentIds' in data) || isValidStringList(data.assignedDepartmentIds, 30)) &&
+        (!('assignedYears' in data) || isValidStringList(data.assignedYears, 20)) &&
+        (!('assignedCourseIds' in data) || isValidStringList(data.assignedCourseIds, 60));
     }
 
     function isValidSystemSettings(data) {
@@ -176,7 +233,7 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
-        data.role in ['STUDENT', 'ADMIN', 'SUPER_ADMIN', 'super_admin'] &&
+        data.role in ['STUDENT', 'DOCTOR', 'doctor', 'ADMIN', 'SUPER_ADMIN', 'super_admin'] &&
         data.aiCallsToday is int && data.aiCallsToday >= 0 && data.aiCallsToday <= 1000 &&
         data.writesToday is int && data.writesToday >= 0 && data.writesToday <= 5000 &&
         data.quotaDayKey is string && data.quotaDayKey.size() >= 8 && data.quotaDayKey.size() <= 16 &&
@@ -188,14 +245,13 @@ service cloud.firestore {
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40)) &&
         (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 40)) &&
         (!('placementCompleted' in data) || data.placementCompleted is bool) &&
-        (!('favoriteCourseIds' in data) || (
-          data.favoriteCourseIds is list && data.favoriteCourseIds.size() <= 100 &&
-          (data.favoriteCourseIds.size() == 0 || data.favoriteCourseIds[0] is string)
-        )) &&
-        (!('completedAssignmentIds' in data) || (
-          data.completedAssignmentIds is list && data.completedAssignmentIds.size() <= 200 &&
-          (data.completedAssignmentIds.size() == 0 || data.completedAssignmentIds[0] is string)
-        )) &&
+        (!('favoriteCourseIds' in data) || isValidStringList(data.favoriteCourseIds, 100)) &&
+        (!('completedAssignmentIds' in data) || isValidStringList(data.completedAssignmentIds, 200)) &&
+        (!('watchedLectureIds' in data) || isValidStringList(data.watchedLectureIds, 300)) &&
+        (!('lastActiveAtMillis' in data) || (data.lastActiveAtMillis is int && data.lastActiveAtMillis >= 0)) &&
+        (!('assignedDepartmentIds' in data) || isValidStringList(data.assignedDepartmentIds, 30)) &&
+        (!('assignedYears' in data) || isValidStringList(data.assignedYears, 20)) &&
+        (!('assignedCourseIds' in data) || isValidStringList(data.assignedCourseIds, 60)) &&
         (!('classroomConnected' in data) || data.classroomConnected is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -366,7 +422,7 @@ service cloud.firestore {
         data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
         data.messageType in ['NOTICE', 'MESSAGE'] &&
         (!('isPinned' in data) || data.isPinned is bool) &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
@@ -475,7 +531,10 @@ service cloud.firestore {
     function isValidRoleInvite(data) {
       return data.email is string && isValidEmailDocId(data.email) &&
         data.displayNameHint is string && data.displayNameHint.size() >= 2 && data.displayNameHint.size() <= 60 &&
-        data.assignedRole in ['STUDENT', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.assignedRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        (!('assignedDepartmentIds' in data) || isValidStringList(data.assignedDepartmentIds, 30)) &&
+        (!('assignedYears' in data) || isValidStringList(data.assignedYears, 20)) &&
+        (!('assignedCourseIds' in data) || isValidStringList(data.assignedCourseIds, 60)) &&
         data.invitedBy is string && isValidId(data.invitedBy) &&
         data.invitedByLabel is string && data.invitedByLabel.size() >= 2 && data.invitedByLabel.size() <= 80 &&
         data.status in ['PENDING', 'CLAIMED'] &&
@@ -502,7 +561,7 @@ service cloud.firestore {
       return data.channel in ['STUDENT_TO_ADMIN', 'ADMIN_TO_SUPER'] &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'ADMIN'] &&
+        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN'] &&
         data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 100 &&
         data.body is string && data.body.size() >= 2 && data.body.size() <= 800 &&
         data.status in ['OPEN', 'REPLIED'] &&
@@ -527,7 +586,7 @@ service cloud.firestore {
       return data.roomId is string && isValidId(data.roomId) &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
         data.text is string && data.text.size() <= 800 &&
         (data.text.size() >= 1 || ('attachmentBase64' in data && data.attachmentBase64 is string && data.attachmentBase64.size() >= 1)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 80)) &&
@@ -576,6 +635,35 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
+    match /doctors/{userId} {
+      allow get: if isValidId(userId) && isStaff() && isActiveAccount();
+      allow list: if isStaff() && isActiveAccount();
+      allow create: if isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().keys().hasAll(['userId', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'email', 'grantedBy',
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidDoctorGrant(incoming()) && (
+          (isAdmin() && isActiveAccount() && incoming().grantedBy == request.auth.uid) ||
+          (isOwner(userId) && hasPendingDoctorInvite() &&
+           incoming().email.lower() == request.auth.token.email.lower() &&
+           incoming().grantedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.invitedBy)
+        );
+      allow update: if isValidId(userId) &&
+        isAdmin() && isActiveAccount() &&
+        isValidDoctorGrant(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds', 'grantedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin() && isActiveAccount();
+    }
+
     match /system_settings/{settingId} {
       allow get: if isSignedIn() && isValidId(settingId);
       allow list: if isSuperAdmin();
@@ -605,17 +693,61 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isOwnerActive() {
+      return (existing().get('accountDisabled', false) != true &&
+        existing().get('banUntilMillis', 0) <= request.time.toMillis()) ||
+        isBootstrappedSuperAdmin() ||
+        exists(/databases/$(database)/documents/super_admins/$(request.auth.uid));
+    }
+
+    function canClaimInviteDoc(inv) {
+      return inv.status == 'PENDING' &&
+        inv.email == request.auth.token.email.lower() && (
+          (existing().role == 'STUDENT' && incoming().role == 'DOCTOR' &&
+            inv.assignedRole in ['DOCTOR', 'doctor'] && matchesDoctorInviteScope(inv)) ||
+          (existing().role == 'STUDENT' && incoming().role == 'ADMIN' && inv.assignedRole == 'ADMIN') ||
+          (existing().role in ['STUDENT', 'DOCTOR', 'ADMIN'] &&
+            incoming().role in ['SUPER_ADMIN', 'super_admin'] &&
+            inv.assignedRole in ['SUPER_ADMIN', 'super_admin'])
+        );
+    }
+
+    function canOwnerClaimRole() {
+      return isVerifiedEmailUser() &&
+        exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())) &&
+        canClaimInviteDoc(get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data);
+    }
+
+    function isValidUserUpdateBase() {
+      return incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
+          'accountDisabled', 'banUntilMillis', 'banReason',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
+          'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'classroomConnected', 'updatedAt'
+        ]);
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || (isAdmin() && isActiveAccount()));
-      allow list: if isAdmin() && isActiveAccount();
+      allow get: if isValidId(userId) && (isOwner(userId) || (isStaff() && isActiveAccount()));
+      allow list: if isStaff() && isActiveAccount();
       allow create: if isSignedIn() &&
         isValidId(userId) &&
         isOwner(userId) &&
         incoming().userId == request.auth.uid &&
         (
           incoming().role == 'STUDENT' ||
+          (incoming().role == 'DOCTOR' && (isAdmin() || hasPendingDoctorInvite())) ||
           (incoming().role in ['SUPER_ADMIN', 'super_admin'] && (isBootstrappedSuperAdmin() || isSuperAdmin() || hasPendingSuperAdminInvite())) ||
           (incoming().role == 'ADMIN' && (isAdmin() || hasPendingAdminInvite()))
+        ) &&
+        (
+          !incoming().keys().hasAny(['assignedDepartmentIds', 'assignedYears', 'assignedCourseIds']) ||
+          isAdmin() ||
+          (incoming().role == 'DOCTOR' && hasPendingDoctorInvite())
         ) &&
         incoming().aiCallsToday == 0 &&
         incoming().writesToday == 0 &&
@@ -628,59 +760,64 @@ service cloud.firestore {
           'userId', 'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
           'accountDisabled', 'banUntilMillis', 'banReason',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
-          'favoriteCourseIds', 'completedAssignmentIds', 'classroomConnected',
+          'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'classroomConnected',
           'createdAt', 'updatedAt'
         ]) &&
         isValidUserProfile(incoming());
+
+      // Owner self-update (with one-time student placement lock & invite claim)
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isOwnerActive() &&
+        !incoming().diff(existing()).affectedKeys().hasAny(['accountDisabled', 'banUntilMillis', 'banReason']) && (
+          existing().role != 'STUDENT' ||
+          existing().get('placementCompleted', false) != true ||
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted'
+          ])
+        ) && (
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds'
+          ]) || (
+            incoming().role != existing().role &&
+            canOwnerClaimRole()
+          )
+        ) &&
+        isValidUserUpdateBase() &&
+        isValidUserProfile(incoming());
+
+      // Super Admin profile/role/ban management
       allow update: if isSignedIn() &&
         isValidId(userId) &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        isValidUserProfile(incoming()) && (
+        isSuperAdmin() && (
+          userId != request.auth.uid ||
+          !incoming().diff(existing()).affectedKeys().hasAny(['accountDisabled', 'banUntilMillis', 'banReason'])
+        ) &&
+        isValidUserUpdateBase() &&
+        isValidUserProfile(incoming());
+
+      // Admin timed ban or Doctor role/scope assignment on Students & Doctors
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        userId != request.auth.uid &&
+        existing().role in ['STUDENT', 'DOCTOR'] &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        isActiveAccount() && (
           (
-            isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
-              'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
-              'favoriteCourseIds', 'completedAssignmentIds', 'classroomConnected',
-              'updatedAt'
-            ]) &&
-            isActiveAccount() && (
-              existing().get('placementCompleted', false) != true ||
-              !incoming().diff(existing()).affectedKeys().hasAny([
-                'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted'
-              ]) ||
-              isAdmin()
-            ) && (
-              incoming().role == existing().role ||
-              (existing().role == 'STUDENT' && incoming().role == 'ADMIN' && hasPendingAdminInvite()) ||
-              (existing().role in ['STUDENT', 'ADMIN'] && incoming().role in ['SUPER_ADMIN', 'super_admin'] && hasPendingSuperAdminInvite())
-            )
-          ) || (
-            userId != request.auth.uid &&
-            existing().role == 'STUDENT' &&
             incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'banUntilMillis', 'banReason', 'updatedAt'
-            ]) &&
-            isAdmin() &&
-            isActiveAccount()
+            incoming().diff(existing()).affectedKeys().hasOnly(['banUntilMillis', 'banReason', 'updatedAt'])
           ) || (
+            incoming().role in ['STUDENT', 'DOCTOR'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
-              'accountDisabled', 'banUntilMillis', 'banReason',
-              'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
-              'favoriteCourseIds', 'completedAssignmentIds', 'classroomConnected',
-              'updatedAt'
-            ]) &&
-            (
-              userId != request.auth.uid ||
-              (!('accountDisabled' in incoming().diff(existing()).affectedKeys()) &&
-               !('banUntilMillis' in incoming().diff(existing()).affectedKeys()))
-            ) &&
-            isSuperAdmin()
+              'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds', 'updatedAt'
+            ])
           )
-        );
+        ) &&
+        isValidUserUpdateBase() &&
+        isValidUserProfile(incoming());
+
       allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
 
       match /private/{docId} {
@@ -729,14 +866,14 @@ service cloud.firestore {
 
     match /courses/{courseId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (
-        isAdmin() ||
-        (existing().published == true && matchesStudentYear(existing()))
+        (existing().published == true && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         (resource.data.published == true && matchesStudentYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(courseId) &&
         incoming().instructorId == request.auth.uid &&
         incoming().keys().hasAll([
@@ -749,8 +886,11 @@ service cloud.firestore {
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'videoUrl', 'videoTitle',
           'published', 'createdAt', 'updatedAt'
         ]) &&
-        isValidCourse(incoming());
-      allow update: if isAdmin() && isActiveAccount() &&
+        isValidCourse(incoming()) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedCourse(courseId, incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(courseId) &&
         isValidCourse(incoming()) &&
         incoming().instructorId == existing().instructorId &&
@@ -760,34 +900,46 @@ service cloud.firestore {
           'hasAttachment', 'attachmentName', 'attachmentMimeType', 'attachmentSizeBytes', 'chunkCount', 'attachmentSha256',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'videoUrl', 'videoTitle',
           'published', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(courseId);
+        ]) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedCourse(courseId, existing()) && isDoctorScopedCourse(courseId, incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedCourse(courseId, existing()))
+      );
 
       match /chunks/{chunkId} {
         allow get, list: if isSignedIn() && isActiveAccount() && isValidId(courseId) && (
-          isAdmin() || (
+          isStaff() || (
             get(/databases/$(database)/documents/courses/$(courseId)).data.published == true &&
             matchesStudentYear(get(/databases/$(database)/documents/courses/$(courseId)).data)
           )
         );
-        allow create: if isAdmin() && isActiveAccount() &&
+        allow create: if isSignedIn() && isActiveAccount() &&
           isValidId(courseId) &&
           isValidId(chunkId) &&
           incoming().keys().hasAll(['chunkIndex', 'data', 'createdAt']) &&
           incoming().keys().hasOnly(['chunkIndex', 'data', 'createdAt']) &&
           isValidCourseChunk(incoming()) &&
-          exists(/databases/$(database)/documents/courses/$(courseId));
+          exists(/databases/$(database)/documents/courses/$(courseId)) && (
+            isAdmin() ||
+            (isDoctor() && isDoctorScopedCourse(courseId, get(/databases/$(database)/documents/courses/$(courseId)).data))
+          );
         allow update: if false;
-        allow delete: if isAdmin() && isActiveAccount() && isValidId(courseId) && isValidId(chunkId);
+        allow delete: if isSignedIn() && isActiveAccount() && isValidId(courseId) && isValidId(chunkId) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedCourse(courseId, get(/databases/$(database)/documents/courses/$(courseId)).data))
+        );
       }
     }
 
     match /drive_folders/{folderDocId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidDriveFolderId(folderDocId) && (
-        isAdmin() || matchesStudentYear(existing())
+        matchesStudentYear(existing()) || isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() || matchesStudentYear(resource.data)
+        isStaff() || matchesStudentYear(resource.data)
       );
       allow create: if isSuperAdmin() && isActiveAccount() &&
         isValidDriveFolderId(folderDocId) &&
@@ -833,12 +985,12 @@ service cloud.firestore {
 
     match /assignments/{assignmentId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(assignmentId) && (
-        isAdmin() ||
         existing().ownerUid == request.auth.uid ||
-        (existing().published == true && existing().ownerUid == 'ALL' && matchesStudentYear(existing()))
+        (existing().published == true && existing().ownerUid == 'ALL' && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         resource.data.ownerUid == request.auth.uid ||
         (resource.data.published == true && resource.data.ownerUid == 'ALL' && matchesStudentYear(resource.data))
       );
@@ -856,7 +1008,7 @@ service cloud.firestore {
           'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ]) &&
         isValidAssignment(incoming()) && (
-          (isAdmin() && incoming().ownerUid == 'ALL') ||
+          ((isAdmin() || (isDoctor() && isDoctorScopedData(incoming()))) && incoming().ownerUid == 'ALL') ||
           (incoming().ownerUid == request.auth.uid && incoming().sourceType == 'CLASSROOM')
         );
       allow update: if isSignedIn() && isActiveAccount() &&
@@ -866,6 +1018,7 @@ service cloud.firestore {
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt && (
           isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming())) ||
           existing().ownerUid == request.auth.uid
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -875,20 +1028,21 @@ service cloud.firestore {
         ]);
       allow delete: if isSignedIn() && isActiveAccount() && isValidId(assignmentId) && (
         isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing())) ||
         existing().ownerUid == request.auth.uid
       );
     }
 
     match /schedule_items/{itemId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(itemId) && (
-        isAdmin() ||
-        (existing().published == true && matchesStudentYear(existing()))
+        (existing().published == true && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         (resource.data.published == true && matchesStudentYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(itemId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
@@ -900,8 +1054,11 @@ service cloud.firestore {
           'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'courseId', 'videoUrl', 'dueAtMillis', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
-        isValidScheduleItem(incoming());
-      allow update: if isAdmin() && isActiveAccount() &&
+        isValidScheduleItem(incoming()) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(itemId) &&
         isValidScheduleItem(incoming()) &&
         incoming().createdBy == existing().createdBy &&
@@ -910,20 +1067,26 @@ service cloud.firestore {
           'title', 'itemType', 'dayOfWeek', 'startTimeText', 'endTimeText', 'locationOrMode',
           'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'courseId', 'videoUrl', 'dueAtMillis', 'published', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(itemId);
+        ]) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(itemId) && (
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
+      );
     }
 
     match /zoom_sessions/{sessionId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
-        isAdmin() ||
-        (existing().published == true && matchesStudentYear(existing()))
+        (existing().published == true && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         (resource.data.published == true && matchesStudentYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(sessionId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
@@ -935,8 +1098,11 @@ service cloud.firestore {
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'courseId',
           'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
-        isValidZoomSession(incoming());
-      allow update: if isAdmin() && isActiveAccount() &&
+        isValidZoomSession(incoming()) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(sessionId) &&
         isValidZoomSession(incoming()) &&
         incoming().createdBy == existing().createdBy &&
@@ -945,20 +1111,26 @@ service cloud.firestore {
           'title', 'topic', 'zoomUrl', 'scheduledAtMillis', 'durationMinutes', 'hostName',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'courseId',
           'published', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(sessionId);
+        ]) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
+      );
     }
 
     match /instructions/{instructionId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(instructionId) && (
-        isAdmin() ||
-        (existing().published == true && matchesStudentYear(existing()))
+        (existing().published == true && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         (resource.data.published == true && matchesStudentYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(instructionId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
@@ -968,8 +1140,11 @@ service cloud.firestore {
           'title', 'body', 'priority', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ]) &&
-        isValidInstructionNotice(incoming());
-      allow update: if isAdmin() && isActiveAccount() &&
+        isValidInstructionNotice(incoming()) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(instructionId) &&
         isValidInstructionNotice(incoming()) &&
         incoming().createdBy == existing().createdBy &&
@@ -977,31 +1152,42 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'body', 'priority', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
           'published', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(instructionId);
+        ]) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(instructionId) && (
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
+      );
     }
 
     match /section_messages/{messageId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(messageId) && (
-        isAdmin() || (userHasAcademicYear() && existing().academicYear == userAcademicYear())
+        (userHasAcademicYear() && existing().academicYear == userAcademicYear()) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() || (userHasAcademicYear() && resource.data.academicYear == userAcademicYear())
+        isStaff() ||
+        (userHasAcademicYear() && resource.data.academicYear == userAcademicYear())
       );
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(messageId) &&
         incoming().senderUid == request.auth.uid &&
         (
+          (userHasAcademicYear() && incoming().academicYear == userAcademicYear()) ||
           isAdmin() ||
-          (userHasAcademicYear() && incoming().academicYear == userAcademicYear())
+          (isDoctor() && isDoctorScopedData(incoming()))
         ) &&
         (
           incoming().senderRole == 'STUDENT' ||
+          (incoming().senderRole == 'DOCTOR' && isDoctor()) ||
           (incoming().senderRole == 'ADMIN' && isAdmin()) ||
           (incoming().senderRole == 'SUPER_ADMIN' && isSuperAdmin())
         ) &&
         (
           isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming())) ||
           ((!('isPinned' in incoming()) || incoming().isPinned == false) && incoming().messageType == 'MESSAGE')
         ) &&
         incoming().keys().hasAll([
@@ -1013,27 +1199,32 @@ service cloud.firestore {
           'senderUid', 'senderName', 'senderRole', 'messageType', 'isPinned', 'text', 'videoUrl', 'createdAt'
         ]) &&
         isValidSectionMessage(incoming());
-      allow update: if isAdmin() && isActiveAccount() &&
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(messageId) &&
         isValidSectionMessage(incoming()) &&
         incoming().senderUid == existing().senderUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'text', 'videoUrl']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'text', 'videoUrl']) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()))
+        );
       allow delete: if isSignedIn() && isActiveAccount() && isValidId(messageId) && (
-        existing().senderUid == request.auth.uid || isAdmin()
+        existing().senderUid == request.auth.uid ||
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
       );
     }
 
     match /quizzes/{quizId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
-        isAdmin() ||
-        (existing().published == true && matchesStudentYear(existing()))
+        (existing().published == true && matchesStudentYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         (resource.data.published == true && matchesStudentYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(quizId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().keys().hasAll([
@@ -1046,8 +1237,11 @@ service cloud.firestore {
           'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidQuiz(incoming()) &&
-        exists(/databases/$(database)/documents/courses/$(incoming().courseId));
-      allow update: if isAdmin() && isActiveAccount() &&
+        exists(/databases/$(database)/documents/courses/$(incoming().courseId)) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(quizId) &&
         isValidQuiz(incoming()) &&
         incoming().courseId == existing().courseId &&
@@ -1058,30 +1252,45 @@ service cloud.firestore {
           'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
           'hasImage', 'imageName', 'imageMimeType', 'chunkCount',
           'questionPrompts', 'optionBlocks', 'published', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isActiveAccount() && isValidId(quizId);
+        ]) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
+      );
 
       match /assets/{chunkId} {
         allow get, list: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
-          isAdmin() || (
+          isStaff() || (
             get(/databases/$(database)/documents/quizzes/$(quizId)).data.published == true &&
             matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(quizId)).data)
           )
         );
-        allow create: if isAdmin() && isActiveAccount() &&
+        allow create: if isSignedIn() && isActiveAccount() &&
           isValidId(quizId) &&
           isValidId(chunkId) &&
           incoming().keys().hasAll(['chunkIndex', 'data', 'createdAt']) &&
           incoming().keys().hasOnly(['chunkIndex', 'data', 'createdAt']) &&
           isValidCourseChunk(incoming()) &&
-          exists(/databases/$(database)/documents/quizzes/$(quizId));
+          exists(/databases/$(database)/documents/quizzes/$(quizId)) && (
+            isAdmin() ||
+            (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+          );
         allow update: if false;
-        allow delete: if isAdmin() && isActiveAccount() && isValidId(quizId) && isValidId(chunkId);
+        allow delete: if isSignedIn() && isActiveAccount() && isValidId(quizId) && isValidId(chunkId) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+        );
       }
 
       match /private/{docId} {
-        allow get, list: if isValidId(quizId) && isAdmin() && isActiveAccount();
-        allow create: if isAdmin() && isActiveAccount() &&
+        allow get, list: if isValidId(quizId) && isActiveAccount() && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+        );
+        allow create: if isSignedIn() && isActiveAccount() &&
           isValidId(quizId) &&
           docId == 'answer_key' &&
           incoming().quizId == quizId &&
@@ -1089,22 +1298,31 @@ service cloud.firestore {
           incoming().keys().hasAll(['quizId', 'correctIndices', 'passingScore', 'updatedBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['quizId', 'correctIndices', 'passingScore', 'updatedBy', 'createdAt', 'updatedAt']) &&
           isValidAnswerKey(incoming()) &&
-          exists(/databases/$(database)/documents/quizzes/$(quizId));
-        allow update: if isAdmin() && isActiveAccount() &&
+          exists(/databases/$(database)/documents/quizzes/$(quizId)) && (
+            isAdmin() ||
+            (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+          );
+        allow update: if isSignedIn() && isActiveAccount() &&
           isValidId(quizId) &&
           docId == 'answer_key' &&
           isValidAnswerKey(incoming()) &&
           incoming().quizId == existing().quizId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedBy == request.auth.uid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['correctIndices', 'passingScore', 'updatedBy', 'updatedAt']);
-        allow delete: if isAdmin() && isActiveAccount() && isValidId(quizId);
+          incoming().diff(existing()).affectedKeys().hasOnly(['correctIndices', 'passingScore', 'updatedBy', 'updatedAt']) && (
+            isAdmin() ||
+            (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+          );
+        allow delete: if isSignedIn() && isActiveAccount() && isValidId(quizId) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(quizId)).data))
+        );
       }
     }
 
     match /quiz_attempts/{attemptId} {
-      allow get: if isSignedIn() && isActiveAccount() && isValidId(attemptId) && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && isActiveAccount() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(attemptId) && (existing().userId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && isActiveAccount() && (resource.data.userId == request.auth.uid || isStaff());
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(attemptId) &&
         attemptId == (request.auth.uid + '_' + incoming().quizId) &&
@@ -1124,10 +1342,10 @@ service cloud.firestore {
         ]) &&
         isValidQuizAttempt(incoming()) &&
         exists(/databases/$(database)/documents/quizzes/$(incoming().quizId)) && (
-          isAdmin() ||
-          matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data)
+          matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data) ||
+          isStaff()
         );
-      allow update: if isAdmin() && isActiveAccount() &&
+      allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(attemptId) &&
         isValidQuizAttempt(incoming()) &&
         (existing().status == 'SUBMITTED' || isSuperAdmin()) &&
@@ -1138,7 +1356,10 @@ service cloud.firestore {
         incoming().quizId == existing().quizId &&
         incoming().selectedIndices == existing().selectedIndices &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['score', 'graded', 'status', 'gradedBy', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['score', 'graded', 'status', 'gradedBy', 'updatedAt']) && (
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/quizzes/$(existing().quizId)).data))
+        );
       allow delete: if isValidId(attemptId) && isSuperAdmin();
     }
 
@@ -1170,14 +1391,16 @@ service cloud.firestore {
         incoming().status == 'PENDING' &&
         !('claimedByUid' in incoming()) &&
         (
-          incoming().assignedRole == 'STUDENT' ||
+          incoming().assignedRole in ['STUDENT', 'DOCTOR'] ||
           (incoming().assignedRole in ['ADMIN', 'SUPER_ADMIN'] && isSuperAdmin())
         ) &&
         incoming().keys().hasAll([
           'email', 'displayNameHint', 'assignedRole', 'invitedBy', 'invitedByLabel', 'status', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'email', 'displayNameHint', 'assignedRole', 'invitedBy', 'invitedByLabel', 'status', 'createdAt', 'updatedAt'
+          'email', 'displayNameHint', 'assignedRole',
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'invitedBy', 'invitedByLabel', 'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidRoleInvite(incoming());
       allow update: if isValidEmailDocId(inviteId) &&
@@ -1199,22 +1422,22 @@ service cloud.firestore {
         );
       allow delete: if isValidEmailDocId(inviteId) && isActiveAccount() && (
         isSuperAdmin() ||
-        (isAdmin() && existing().assignedRole == 'STUDENT')
+        (isAdmin() && existing().assignedRole in ['STUDENT', 'DOCTOR'])
       );
     }
 
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(notificationId) && (
-        isAdmin() ||
         existing().targetUid == request.auth.uid ||
-        (existing().targetUid == 'ALL' && matchesNotificationYear(existing()))
+        (existing().targetUid == 'ALL' && matchesNotificationYear(existing())) ||
+        isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
-        isAdmin() ||
+        isStaff() ||
         resource.data.targetUid == request.auth.uid ||
         (resource.data.targetUid == 'ALL' && matchesNotificationYear(resource.data))
       );
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow create: if isStaff() && isActiveAccount() &&
         isValidId(notificationId) &&
         incoming().senderUid == request.auth.uid &&
         incoming().keys().hasAll([
@@ -1257,7 +1480,10 @@ service cloud.firestore {
           'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidSupportMessage(incoming()) && (
-          (!isAdmin() && incoming().channel == 'STUDENT_TO_ADMIN' && incoming().senderRole == 'STUDENT') ||
+          (!isAdmin() && incoming().channel == 'STUDENT_TO_ADMIN' && (
+            incoming().senderRole == 'STUDENT' ||
+            (incoming().senderRole == 'DOCTOR' && isDoctor())
+          )) ||
           (isAdmin() && !isSuperAdmin() && incoming().channel == 'ADMIN_TO_SUPER' && incoming().senderRole == 'ADMIN')
         );
       allow update: if isSignedIn() && isActiveAccount() &&
@@ -1294,7 +1520,7 @@ service cloud.firestore {
             resource.data.sectionName == 'ALL' ||
             (userHasSectionName() && resource.data.sectionName == userSectionName())
           )
-        ) || isAdmin()
+        ) || isStaff()
       );
       allow create: if isSignedIn() &&
         isValidId(roomId) &&
@@ -1320,6 +1546,10 @@ service cloud.firestore {
             incoming().academicYear == userAcademicYear() &&
             (!('sectionName' in incoming()) || !userHasSectionName() || incoming().sectionName == userSectionName())
           ) || (
+            isDoctor() &&
+            isDoctorScopedData(incoming()) &&
+            incoming().senderRole == 'DOCTOR'
+          ) || (
             isAdmin() && (
               incoming().senderRole in ['STUDENT', 'ADMIN'] ||
               (incoming().senderRole == 'SUPER_ADMIN' && isSuperAdmin())
@@ -1328,7 +1558,9 @@ service cloud.firestore {
         );
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) && isActiveAccount() && (
-        existing().senderUid == request.auth.uid || isAdmin()
+        existing().senderUid == request.auth.uid ||
+        isAdmin() ||
+        (isDoctor() && isDoctorScopedData(existing()))
       );
     }
   }

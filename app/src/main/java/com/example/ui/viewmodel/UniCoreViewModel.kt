@@ -347,7 +347,9 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val roleInvitesState: StateFlow<UiState<List<RoleInvite>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
+        combine(isActiveSessionFlow, _userRole) { active, role ->
+            active to (role == UserRole.ADMIN || role == UserRole.SUPER_ADMIN)
+        }
             .flatMapLatest { (active, isAdmin) ->
                 if (!active || !isAdmin) flowOf(UiState.Success(emptyList()))
                 else governance.observeRoleInvites().asUiState("role_invites")
@@ -598,12 +600,12 @@ class UniCoreViewModel(
 
     fun saveDepartment(existingDeptId: String?, name: String, years: List<String>) {
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT) {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) {
                 governance.logAuditEvent(
                     "UNAUTHORIZED_ADMIN_ATTEMPT",
                     AuditSeverity.HIGH,
                     "departments",
-                    "Student role attempted to modify departments."
+                    "Non-admin role attempted to modify departments."
                 )
                 _statusBanner.value = "Access denied: Only Admins or Super Admins can edit departments."
                 return@launch
@@ -619,7 +621,7 @@ class UniCoreViewModel(
 
     fun deleteDepartment(deptId: String) {
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT) {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) {
                 _statusBanner.value = "Access denied: Only Admins or Super Admins can delete departments."
                 return@launch
             }
@@ -637,6 +639,9 @@ class UniCoreViewModel(
             try {
                 val res = repository.downloadOrOpenCourseAttachment(context, course)
                 res.onSuccess { localFile ->
+                    if (_userRole.value == UserRole.STUDENT) {
+                        markLectureWatched(course.id)
+                    }
                     val mime = course.attachmentMimeType ?: "application/pdf"
                     withContext(Dispatchers.IO) {
                         driveSyncRepository.exportFileToDownloadsFolder(context, localFile, mime)
@@ -1375,7 +1380,7 @@ class UniCoreViewModel(
         viewModelScope.launch {
             val role = _userRole.value
             val channel = when (role) {
-                UserRole.STUDENT -> SupportChannel.STUDENT_TO_ADMIN
+                UserRole.STUDENT, UserRole.DOCTOR -> SupportChannel.STUDENT_TO_ADMIN
                 UserRole.ADMIN -> SupportChannel.ADMIN_TO_SUPER
                 UserRole.SUPER_ADMIN -> {
                     _statusBanner.value = "Super Admin handles incoming escalations."
@@ -1413,7 +1418,7 @@ class UniCoreViewModel(
         viewModelScope.launch {
             val role = _userRole.value
             val channel = SupportChannel.fromRaw(message.channel)
-            val allowed = (channel == SupportChannel.STUDENT_TO_ADMIN && role != UserRole.STUDENT) ||
+            val allowed = (channel == SupportChannel.STUDENT_TO_ADMIN && (role == UserRole.ADMIN || role == UserRole.SUPER_ADMIN)) ||
                 (channel == SupportChannel.ADMIN_TO_SUPER && role == UserRole.SUPER_ADMIN)
             if (!allowed) {
                 governance.logAuditEvent(
@@ -1532,9 +1537,16 @@ class UniCoreViewModel(
         }
     }
 
-    fun inviteAccountByEmail(email: String, nameHint: String, assignedRole: UserRole) {
+    fun inviteAccountByEmail(
+        email: String,
+        nameHint: String,
+        assignedRole: UserRole,
+        assignedDepartmentIds: List<String> = emptyList(),
+        assignedYears: List<String> = emptyList(),
+        assignedCourseIds: List<String> = emptyList()
+    ) {
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT) {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) {
                 _statusBanner.value = "Access denied."
                 return@launch
             }
@@ -1548,7 +1560,14 @@ class UniCoreViewModel(
                 _statusBanner.value = "Only Super Admin can add Admin or Super Admin accounts."
                 return@launch
             }
-            val res = governance.inviteAccountByEmail(email, nameHint, assignedRole)
+            val res = governance.inviteAccountByEmail(
+                rawEmail = email,
+                rawNameHint = nameHint,
+                assignedRole = assignedRole,
+                assignedDepartmentIds = assignedDepartmentIds,
+                assignedYears = assignedYears,
+                assignedCourseIds = assignedCourseIds
+            )
             _statusBanner.value = res.fold(
                 onSuccess = { "Account added (${assignedRole.name}). Activated on Google Sign-In." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to add account.") }
@@ -1558,7 +1577,7 @@ class UniCoreViewModel(
 
     fun revokeInvite(emailKey: String) {
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT) return@launch
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) return@launch
             val res = governance.revokeInvite(emailKey)
             _statusBanner.value = res.fold(
                 onSuccess = { "Invite removed." },
@@ -1647,6 +1666,65 @@ class UniCoreViewModel(
         }
     }
 
+    fun promoteUserToDoctor(
+        targetUser: UserProfile,
+        assignedDepartmentIds: List<String>,
+        assignedYears: List<String>,
+        assignedCourseIds: List<String> = emptyList()
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "Admin privileges required."
+                return@launch
+            }
+            val res = governance.promoteUserToDoctor(
+                targetUser = targetUser,
+                assignedDepartmentIds = assignedDepartmentIds,
+                assignedYears = assignedYears,
+                assignedCourseIds = assignedCourseIds
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "${targetUser.displayName} assigned as Doctor." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Doctor assignment failed.") }
+            )
+        }
+    }
+
+    fun updateDoctorScope(
+        targetUser: UserProfile,
+        assignedDepartmentIds: List<String>,
+        assignedYears: List<String>,
+        assignedCourseIds: List<String> = emptyList()
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "Admin privileges required."
+                return@launch
+            }
+            val res = governance.updateDoctorScope(
+                targetUser = targetUser,
+                assignedDepartmentIds = assignedDepartmentIds,
+                assignedYears = assignedYears,
+                assignedCourseIds = assignedCourseIds
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "Updated scope for ${targetUser.displayName}." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to update Doctor scope.") }
+            )
+        }
+    }
+
+    fun demoteDoctorToStudent(targetUid: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.ADMIN && _userRole.value != UserRole.SUPER_ADMIN) return@launch
+            val res = governance.demoteDoctorToStudent(targetUid)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Doctor set back to Student." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update role.") }
+            )
+        }
+    }
+
     fun promoteUserToSuperAdmin(targetUser: UserProfile) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -1722,6 +1800,23 @@ class UniCoreViewModel(
             res.onFailure { err ->
                 _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not update assignment status.")
             }
+        }
+    }
+
+    fun toggleWatchedLecture(courseId: String) {
+        viewModelScope.launch {
+            val currentWatched = userProfile.value?.watchedLectureIds.orEmpty()
+            val res = repository.toggleWatchedLecture(courseId, currentWatched)
+            res.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not update lecture tracking.")
+            }
+        }
+    }
+
+    fun markLectureWatched(courseId: String) {
+        viewModelScope.launch {
+            val currentWatched = userProfile.value?.watchedLectureIds.orEmpty()
+            repository.markLectureWatchedIfNeeded(courseId, currentWatched)
         }
     }
 

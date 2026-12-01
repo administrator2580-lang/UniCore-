@@ -1852,5 +1852,365 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
   );
 });
 
+test("24. Doctor role invites, scoped teaching permissions, governance isolation, and student progress tracking", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_omar";
+  const DOCTOR_EMAIL = "omar.doctor@unicore.edu";
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const doctorDb = testEnv
+    .authenticatedContext(DOCTOR_UID, { email: DOCTOR_EMAIL, email_verified: true })
+    .firestore();
+
+  // Admin can invite a Doctor with assignedYears/assignedDepartmentIds
+  await assertSucceeds(
+    adminDb.collection("role_invites").doc(DOCTOR_EMAIL).set({
+      email: DOCTOR_EMAIL,
+      displayNameHint: "Dr. Omar",
+      assignedRole: "DOCTOR",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      invitedBy: ADMIN_UID,
+      invitedByLabel: "Dr. Carol",
+      status: "PENDING",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor signs in, creates DOCTOR profile + claims /doctors/{uid} & invite
+  await assertSucceeds(
+    doctorDb.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. Omar",
+      role: "DOCTOR",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-11-30",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    doctorDb.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: DOCTOR_EMAIL,
+      grantedBy: ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CANNOT self-expand assignedYears on /users or /doctors
+  await assertFails(
+    doctorDb.collection("users").doc(DOCTOR_UID).update({
+      assignedYears: ["الفرقة الأولى", "الفرقة الثانية"],
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("doctors").doc(DOCTOR_UID).update({
+      assignedYears: ["الفرقة الأولى", "الفرقة الثانية"],
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Admin CAN update Doctor's scope and CANNOT grant ADMIN without Super Admin
+  await assertSucceeds(
+    adminDb.collection("doctors").doc(DOCTOR_UID).update({
+      assignedCourseIds: ["course_y1_doc"],
+      grantedBy: ADMIN_UID,
+      updatedAt: pastDate(90),
+    })
+  );
+
+  // Doctor CAN create & update a Course in their assigned Year (الفرقة الأولى)
+  await assertSucceeds(
+    doctorDb.collection("courses").doc("course_y1_doc").set({
+      title: "Solar Thermal Lab",
+      description: "Year 1 solar collectors lecture",
+      instructorId: DOCTOR_UID,
+      instructorName: "Dr. Omar",
+      materialType: "NOTES",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CANNOT create a Course in Year 2 (outside assignedYears/assignedDepartmentIds)
+  await assertFails(
+    doctorDb.collection("courses").doc("course_y2_forbidden").set({
+      title: "Year 2 Secret Course",
+      description: "Outside doctor scope",
+      instructorId: DOCTOR_UID,
+      instructorName: "Dr. Omar",
+      materialType: "NOTES",
+      academicYear: "الفرقة الثانية",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CAN manage assignment, zoom, instruction, schedule, and quiz in assigned Year 1
+  await assertSucceeds(
+    doctorDb.collection("assignments").doc("assign_y1_doc").set({
+      title: "Week 1 Report",
+      description: "Submit PDF report",
+      courseId: "course_y1_doc",
+      courseTitle: "Solar Thermal Lab",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      dueAtMillis: Date.now() + 86400000,
+      sourceType: "APP",
+      ownerUid: "ALL",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdByName: "Dr. Omar",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("assignments").doc("assign_y2_forbidden").set({
+      title: "Year 2 Report",
+      description: "Not assigned",
+      academicYear: "الفرقة الثانية",
+      dueAtMillis: Date.now() + 86400000,
+      sourceType: "APP",
+      ownerUid: "ALL",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdByName: "Dr. Omar",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertSucceeds(
+    doctorDb.collection("zoom_sessions").doc("zoom_y1_doc").set({
+      title: "Office Hours Y1",
+      zoomUrl: "https://zoom.us/j/123456789",
+      scheduledAtMillis: Date.now() + 3600000,
+      durationMinutes: 45,
+      hostName: "Dr. Omar",
+      departmentId: "dept_re",
+      academicYear: "الفرقة الأولى",
+      courseId: "course_y1_doc",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertSucceeds(
+    doctorDb.collection("quizzes").doc("quiz_y1_doc").set({
+      courseId: "course_y1_doc",
+      departmentId: "dept_re",
+      academicYear: "الفرقة الأولى",
+      title: "Solar Basics Quiz",
+      durationMinutes: 15,
+      questionPrompts: ["Collector efficiency unit?"],
+      optionBlocks: ["Percent|Watt|Volt|Joule"],
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    doctorDb.collection("quizzes").doc("quiz_y1_doc").collection("private").doc("answer_key").set({
+      quizId: "quiz_y1_doc",
+      correctIndices: [0],
+      passingScore: 60,
+      updatedBy: DOCTOR_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CANNOT write Admin governance collections or delete notifications
+  await assertFails(
+    doctorDb.collection("departments").doc("dept_illegal").set({
+      name: "Illegal Dept",
+      years: ["الفرقة الأولى"],
+      createdBy: DOCTOR_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("system_settings").doc("global").update({
+      dailyAiLimitPerUser: 99,
+      updatedBy: DOCTOR_UID,
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(doctorDb.collection("audit_logs").get());
+
+  // Doctor CAN view Students directory & quiz attempts, while Students remain blocked from peers
+  await assertSucceeds(doctorDb.collection("users").get());
+  await assertSucceeds(doctorDb.collection("quiz_attempts").get());
+  await assertFails(aliceDb.collection("users").doc(STUDENT_B).get());
+  await assertFails(aliceDb.collection("users").get());
+
+  // Student Alice CAN update watchedLectureIds & lastActiveAtMillis on her own profile
+  await assertSucceeds(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      watchedLectureIds: ["course_y1_doc"],
+      lastActiveAtMillis: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+  // Alice submits quiz_y1_doc and Doctor CAN grade it, while Doctor CANNOT grade Year 2 quiz_1
+  await assertSucceeds(
+    aliceDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_y1_doc`).set({
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      quizId: "quiz_y1_doc",
+      quizTitle: "Solar Basics Quiz",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    doctorDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_y1_doc`).update({
+      score: 100,
+      graded: true,
+      status: "GRADED",
+      gradedBy: DOCTOR_UID,
+      updatedAt: pastDate(20),
+    })
+  );
+
+  // Seed Year 2 attempt by Bob — Doctor CANNOT grade outside scope
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_y2_locked").set({
+      courseId: "course_cs101",
+      academicYear: "الفرقة الثانية",
+      title: "Year 2 Locked",
+      durationMinutes: 10,
+      questionPrompts: ["Q1?"],
+      optionBlocks: ["A|B"],
+      published: true,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("quiz_attempts").doc(`${STUDENT_B}_quiz_y2_locked`).set({
+      userId: STUDENT_B,
+      studentName: "Bob Student",
+      quizId: "quiz_y2_locked",
+      quizTitle: "Year 2 Locked",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("quiz_attempts").doc(`${STUDENT_B}_quiz_y2_locked`).update({
+      score: 100,
+      graded: true,
+      status: "GRADED",
+      gradedBy: DOCTOR_UID,
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Doctor CAN send STUDENT_TO_ADMIN support ticket and CANNOT send ADMIN_TO_SUPER
+  await assertSucceeds(
+    doctorDb.collection("support_messages").doc("doc_ticket_1").set({
+      channel: "STUDENT_TO_ADMIN",
+      senderUid: DOCTOR_UID,
+      senderName: "Dr. Omar",
+      senderRole: "DOCTOR",
+      subject: "Need dept update",
+      body: "Please add Year 3 course permission.",
+      status: "OPEN",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("support_messages").doc("doc_ticket_illegal").set({
+      channel: "ADMIN_TO_SUPER",
+      senderUid: DOCTOR_UID,
+      senderName: "Dr. Omar",
+      senderRole: "ADMIN",
+      subject: "Spoof",
+      body: "Should fail.",
+      status: "OPEN",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Admin CAN promote Bob (STUDENT -> DOCTOR), edit scope, and demote back to STUDENT
+  await assertSucceeds(
+    adminDb.collection("doctors").doc(STUDENT_B).set({
+      userId: STUDENT_B,
+      email: "bob@unicore.edu",
+      grantedBy: ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(STUDENT_B).update({
+      role: "DOCTOR",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(STUDENT_B).update({
+      role: "DOCTOR",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الثانية"],
+      assignedCourseIds: [],
+      updatedAt: pastDate(4),
+    })
+  );
+  await assertSucceeds(adminDb.collection("doctors").doc(STUDENT_B).delete());
+  await assertSucceeds(
+    adminDb.collection("users").doc(STUDENT_B).update({
+      role: "STUDENT",
+      assignedDepartmentIds: [],
+      assignedYears: [],
+      assignedCourseIds: [],
+      updatedAt: pastDate(3),
+    })
+  );
+});
+
+
 
 

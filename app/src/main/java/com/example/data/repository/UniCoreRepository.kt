@@ -102,7 +102,7 @@ class UniCoreRepository(
             val isBootstrappedSuperAdmin =
                 normalizedEmail == BOOTSTRAPPED_SUPER_ADMIN_EMAIL && user.isEmailVerified
 
-            val (pendingInvite, hasSuperAdminDoc, hasAdminDoc, userSnap) = coroutineScope {
+            val snapshot = coroutineScope {
                 val inviteDeferred = async {
                     if (!normalizedEmail.isNullOrBlank() && user.isEmailVerified) {
                         runCatching {
@@ -124,6 +124,11 @@ class UniCoreRepository(
                         db.collection("admins").document(uid).get().await().exists()
                     }.getOrDefault(false)
                 }
+                val doctorDeferred = async {
+                    runCatching {
+                        db.collection("doctors").document(uid).get().await().exists()
+                    }.getOrDefault(false)
+                }
                 val userSnapDeferred = async {
                     runCatching {
                         db.collection("users").document(uid).get().await()
@@ -133,18 +138,27 @@ class UniCoreRepository(
                     pendingInvite = inviteDeferred.await(),
                     hasSuperAdminDoc = superDeferred.await(),
                     hasAdminDoc = adminDeferred.await(),
+                    hasDoctorDoc = doctorDeferred.await(),
                     userSnap = userSnapDeferred.await()
                 )
             }
+            val pendingInvite = snapshot.pendingInvite
+            val hasSuperAdminDoc = snapshot.hasSuperAdminDoc
+            val hasAdminDoc = snapshot.hasAdminDoc
+            val hasDoctorDoc = snapshot.hasDoctorDoc
+            val userSnap = snapshot.userSnap
 
             val hasPendingSuperAdminInvite =
                 pendingInvite?.assignedRole.equals(UserRole.SUPER_ADMIN.name, ignoreCase = true)
             val hasPendingAdminInvite =
                 pendingInvite?.assignedRole.equals(UserRole.ADMIN.name, ignoreCase = true)
+            val hasPendingDoctorInvite =
+                pendingInvite?.assignedRole.equals(UserRole.DOCTOR.name, ignoreCase = true)
 
             val resolvedRole = when {
                 isBootstrappedSuperAdmin || hasSuperAdminDoc || hasPendingSuperAdminInvite -> UserRole.SUPER_ADMIN
                 hasAdminDoc || hasPendingAdminInvite -> UserRole.ADMIN
+                hasDoctorDoc || hasPendingDoctorInvite -> UserRole.DOCTOR
                 else -> UserRole.STUDENT
             }
 
@@ -180,7 +194,7 @@ class UniCoreRepository(
                 }
             }
 
-            // Step 1: If user has a PENDING SUPER_ADMIN or ADMIN invite, create registry doc while invite is still PENDING
+            // Step 1: If user has a PENDING SUPER_ADMIN, ADMIN, or DOCTOR invite, create registry doc while invite is still PENDING
             if (hasPendingSuperAdminInvite && !hasSuperAdminDoc && pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
                 db.collection("super_admins").document(uid).set(
                     mapOf(
@@ -200,6 +214,19 @@ class UniCoreRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            } else if (hasPendingDoctorInvite && !hasDoctorDoc && pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
+                db.collection("doctors").document(uid).set(
+                    mapOf(
+                        "userId" to uid,
+                        "email" to normalizedEmail,
+                        "grantedBy" to pendingInvite.invitedBy,
+                        "assignedDepartmentIds" to pendingInvite.assignedDepartmentIds,
+                        "assignedYears" to pendingInvite.assignedYears,
+                        "assignedCourseIds" to pendingInvite.assignedCourseIds,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             }
 
             // Step 2: Create or update /users/{uid} (role promotion rule also requires PENDING invite)
@@ -212,18 +239,22 @@ class UniCoreRepository(
                 .let { if (it.length < 2) "Learner" else it }
 
             if (userSnap != null && !userSnap.exists()) {
-                userRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "displayName" to cleanName,
-                        "role" to resolvedRole.name,
-                        "aiCallsToday" to 0L,
-                        "writesToday" to 0L,
-                        "quotaDayKey" to today,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val createPayload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "role" to resolvedRole.name,
+                    "aiCallsToday" to 0L,
+                    "writesToday" to 0L,
+                    "quotaDayKey" to today,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (resolvedRole == UserRole.DOCTOR && pendingInvite != null) {
+                    createPayload["assignedDepartmentIds"] = pendingInvite.assignedDepartmentIds
+                    createPayload["assignedYears"] = pendingInvite.assignedYears
+                    createPayload["assignedCourseIds"] = pendingInvite.assignedCourseIds
+                }
+                userRef.set(createPayload).await()
             } else if (userSnap != null && userSnap.exists()) {
                 val existingDay = userSnap.getString("quotaDayKey") ?: ""
                 val existingRole = UserRole.fromRaw(userSnap.getString("role"))
@@ -239,6 +270,11 @@ class UniCoreRepository(
                     updates["role"] = UserRole.SUPER_ADMIN.name
                 } else if (hasPendingAdminInvite && existingRole == UserRole.STUDENT) {
                     updates["role"] = UserRole.ADMIN.name
+                } else if (hasPendingDoctorInvite && existingRole == UserRole.STUDENT && pendingInvite != null) {
+                    updates["role"] = UserRole.DOCTOR.name
+                    updates["assignedDepartmentIds"] = pendingInvite.assignedDepartmentIds
+                    updates["assignedYears"] = pendingInvite.assignedYears
+                    updates["assignedCourseIds"] = pendingInvite.assignedCourseIds
                 }
                 if (updates.size > 1) {
                     runCatching { userRef.update(updates).await() }
@@ -314,6 +350,7 @@ class UniCoreRepository(
         val pendingInvite: RoleInvite?,
         val hasSuperAdminDoc: Boolean,
         val hasAdminDoc: Boolean,
+        val hasDoctorDoc: Boolean,
         val userSnap: DocumentSnapshot?
     )
 
@@ -1000,6 +1037,7 @@ class UniCoreRepository(
                 details = "Student submitted quiz '$quizTitle' for verification."
             )
             incrementDailyCounter(uid, isAi = false)
+            runCatching { touchStudentLastActive(uid) }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1289,6 +1327,7 @@ class UniCoreRepository(
             db.collection("users").document(uid).update(
                 mapOf(
                     "completedAssignmentIds" to updated,
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -1298,6 +1337,72 @@ class UniCoreRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
+        }
+    }
+
+    suspend fun toggleWatchedLecture(courseId: String, currentWatched: List<String>): Result<Unit> {
+        val uid = requireUserId()
+        val docPath = "users/$uid"
+        return try {
+            val updated = if (courseId in currentWatched) {
+                currentWatched.filterNot { it == courseId }
+            } else {
+                (currentWatched + courseId).distinct().take(300)
+            }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "watchedLectureIds" to updated,
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markLectureWatchedIfNeeded(courseId: String, currentWatched: List<String>): Result<Unit> {
+        if (courseId.isBlank()) return Result.success(Unit)
+        if (courseId in currentWatched) {
+            return touchStudentLastActive(requireUserId())
+        }
+        val uid = requireUserId()
+        val docPath = "users/$uid"
+        return try {
+            val updated = (currentWatched + courseId).distinct().take(300)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "watchedLectureIds" to updated,
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun touchStudentLastActive(uid: String): Result<Unit> {
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(Unit)
         }
     }
 

@@ -76,6 +76,7 @@ import com.example.data.model.SectionMessageType
 import com.example.data.model.StudyChatMessage
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
@@ -99,7 +100,20 @@ fun StudyChatScreen(
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
-    val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val rawDepartments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val departments = remember(rawDepartments, userRole, userProfile) {
+        if (userRole != UserRole.DOCTOR) rawDepartments
+        else {
+            val assignedDepts = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val assignedYears = userProfile?.assignedYears.orEmpty()
+            rawDepartments
+                .filter { assignedDepts.isEmpty() || it.id in assignedDepts }
+                .map { dept ->
+                    if (assignedYears.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> assignedYears.any { it.equals(yr, ignoreCase = true) } })
+                }
+        }
+    }
     val isStudentLocked = userRole == UserRole.STUDENT && userProfile?.placementCompleted == true
 
     var showSectionFeed by remember { mutableStateOf(false) }
@@ -417,6 +431,7 @@ fun StudyChatScreen(
                                 val roleLabel = when (roleEnum) {
                                     UserRole.SUPER_ADMIN -> strings.roleSuperAdmin
                                     UserRole.ADMIN -> strings.roleAdmin
+                                    UserRole.DOCTOR -> if (strings.language == AppLanguage.ARABIC) "دكتور" else "Doctor"
                                     UserRole.STUDENT -> strings.roleStudent
                                 }
 
@@ -458,7 +473,7 @@ fun StudyChatScreen(
                                                     Surface(
                                                         color = when (roleEnum) {
                                                             UserRole.SUPER_ADMIN -> MaterialTheme.colorScheme.tertiaryContainer
-                                                            UserRole.ADMIN -> MaterialTheme.colorScheme.secondaryContainer
+                                                            UserRole.ADMIN, UserRole.DOCTOR -> MaterialTheme.colorScheme.secondaryContainer
                                                             UserRole.STUDENT -> MaterialTheme.colorScheme.surface
                                                         },
                                                         shape = MaterialTheme.shapes.extraSmall

@@ -16,7 +16,8 @@ import {
   Sparkles,
   Sun,
   SunMoon,
-  UserCheck
+  UserCheck,
+  Users
 } from 'lucide-react';
 import { getFirebaseClients, signOutUnified } from './firebase/config';
 import {
@@ -56,6 +57,7 @@ import FilesVaultView from './components/FilesVaultView';
 import AccountConsoleView from './components/AccountConsoleView';
 import ChatView from './components/ChatView';
 import NotificationsDrawer from './components/NotificationsDrawer';
+import StudentsDirectoryView from './components/StudentsDirectoryView';
 
 const PREFS_KEY = 'unicore_prefs_v1';
 
@@ -616,7 +618,9 @@ function AuthenticatedShell({
       ? strings.roleSuperAdmin
       : userRole === 'ADMIN'
         ? strings.roleAdmin
-        : strings.roleStudent;
+        : userRole === 'DOCTOR'
+          ? strings.roleDoctor
+          : strings.roleStudent;
 
   const needsMandatoryPlacement =
     Boolean(userProfile) &&
@@ -629,6 +633,7 @@ function AuthenticatedShell({
     { id: 'CAMPUS', label: strings.navCampus, icon: CalendarDays },
     { id: 'QUIZZES', label: strings.navQuizzes, icon: ClipboardCheck },
     { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
+    ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : []),
     { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
     { id: 'VAULT', label: strings.navFiles, icon: FolderKanban },
     { id: 'ACCOUNT', label: strings.navAccount, icon: UserCheck }
@@ -735,6 +740,9 @@ function AuthenticatedShell({
                 userProfile={userProfile}
                 courses={courses}
                 departments={departments}
+                assignments={assignments}
+                quizzes={quizzes}
+                attempts={attempts}
                 driveFolders={driveFolders}
                 driveFiles={driveFiles}
                 isDriveRefreshing={isDriveRefreshing}
@@ -809,6 +817,19 @@ function AuthenticatedShell({
               />
             ) : null}
 
+            {tab === 'STUDENTS' && userRole !== 'STUDENT' ? (
+              <StudentsDirectoryView
+                strings={strings}
+                userRole={userRole}
+                userProfile={userProfile}
+                usersDirectory={usersDirectory}
+                courses={courses}
+                assignments={assignments}
+                quizzes={quizzes}
+                attempts={attempts}
+              />
+            ) : null}
+
             {tab === 'AI_TUTOR' ? (
               <AiTutorView
                 strings={strings}
@@ -854,6 +875,8 @@ function AuthenticatedShell({
                 onSetSoundEnabled={(soundEnabled) => setPrefs((p) => ({ ...p, soundEnabled }))}
                 onTestSound={() => playUniCoreChime()}
                 onOpenPlacementModal={() => setShowPlacementModal(true)}
+                departments={departments}
+                courses={courses}
                 usersDirectory={usersDirectory}
                 roleInvites={roleInvites}
                 supportMessages={supportMessages}
@@ -904,6 +927,7 @@ function AuthenticatedShell({
           db={db}
           auth={auth}
           userRole={userRole}
+          userProfile={userProfile}
           departments={departments}
           notifications={scopedNotifications}
           readIds={prefs.readNotificationIds}

@@ -107,7 +107,7 @@ fun SupportMessagingCard(
                 }
 
                 when (userRole) {
-                    UserRole.STUDENT -> {
+                    UserRole.STUDENT, UserRole.DOCTOR -> {
                         Button(
                             onClick = { showComposeDialog = true },
                             modifier = Modifier.testTag("contact_admin_button")
@@ -139,7 +139,7 @@ fun SupportMessagingCard(
                 )
             } else {
                 when (userRole) {
-                    UserRole.STUDENT -> {
+                    UserRole.STUDENT, UserRole.DOCTOR -> {
                         Text(text = strings.mySentMessagesTitle, style = MaterialTheme.typography.titleMedium)
                         messages.forEach { msg ->
                             SupportMessageItem(

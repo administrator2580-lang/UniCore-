@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudQueue
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -94,13 +96,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
+import com.example.data.model.AssignmentItem
 import com.example.data.model.Course
 import com.example.data.model.DriveFolderLink
 import com.example.data.model.DriveSyncedFile
 import com.example.data.model.MaterialType
+import com.example.data.model.Quiz
+import com.example.data.model.QuizAttempt
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
+import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.InAppFilePreview
@@ -141,7 +147,12 @@ fun CoursesScreen(
     onOpenDriveFile: (DriveSyncedFile) -> Unit,
     onSaveDriveFileOffline: (DriveSyncedFile) -> Unit = {},
     onRemoveDriveFileOffline: (DriveSyncedFile) -> Unit = {},
-    onDownloadAllOffline: (List<DriveSyncedFile>) -> Unit = {}
+    onDownloadAllOffline: (List<DriveSyncedFile>) -> Unit = {},
+    assignmentsState: UiState<List<AssignmentItem>> = UiState.Success(emptyList()),
+    quizzesState: UiState<List<Quiz>> = UiState.Success(emptyList()),
+    attemptsState: UiState<List<QuizAttempt>> = UiState.Success(emptyList()),
+    onToggleWatchedLecture: (String) -> Unit = {},
+    onMarkLectureWatched: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -160,11 +171,28 @@ fun CoursesScreen(
     var selectedYear by remember { mutableStateOf<String?>(null) }
 
     val canManage = userRole != UserRole.STUDENT
+    val isGovernanceAdmin = userRole == UserRole.ADMIN || userRole == UserRole.SUPER_ADMIN
     val isSuperAdmin = userRole == UserRole.SUPER_ADMIN
     val favoriteIds = remember(userProfile?.favoriteCourseIds) {
         userProfile?.favoriteCourseIds?.toSet() ?: emptySet()
     }
+    val watchedIds = remember(userProfile?.watchedLectureIds) {
+        userProfile?.watchedLectureIds?.toSet() ?: emptySet()
+    }
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val doctorScopedDepartments = remember(departments, userRole, userProfile) {
+        if (userRole != UserRole.DOCTOR) departments
+        else {
+            val assignedDepts = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val assignedYears = userProfile?.assignedYears.orEmpty()
+            departments
+                .filter { assignedDepts.isEmpty() || it.id in assignedDepts }
+                .map { dept ->
+                    if (assignedYears.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> assignedYears.any { it.equals(yr, ignoreCase = true) } })
+                }
+        }
+    }
     val selectedDept = remember(departments, selectedDepartmentId) {
         departments.firstOrNull { it.id == selectedDepartmentId }
     }
@@ -266,7 +294,7 @@ fun CoursesScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if (canManage) {
+                    if (isGovernanceAdmin) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (selectedDept != null) {
                                 TextButton(
@@ -296,7 +324,7 @@ fun CoursesScreen(
                     }
                 }
 
-                if (departments.isEmpty() && canManage) {
+                if (departments.isEmpty() && isGovernanceAdmin) {
                     OutlinedButton(
                         onClick = {
                             onSaveDepartment(
@@ -454,6 +482,18 @@ fun CoursesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            if (userRole == UserRole.STUDENT && !favoritesOnly) {
+                item(key = "student_progress_dashboard") {
+                    StudentProgressDashboardCard(
+                        userProfile = userProfile,
+                        courses = (coursesState as? UiState.Success)?.data.orEmpty(),
+                        assignments = (assignmentsState as? UiState.Success)?.data.orEmpty(),
+                        quizzes = (quizzesState as? UiState.Success)?.data.orEmpty(),
+                        attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
+                    )
+                }
+            }
+
             if (showLibraryCard && !favoritesOnly) {
                 item(key = "study_library_card") {
                     StudyLibrarySectionCard(
@@ -507,16 +547,29 @@ fun CoursesScreen(
                         }
                     } else {
                         items(filteredCourses, key = { it.id }) { course ->
+                            val canManageItem = AcademicScopeFilter.canManageAcademicItem(
+                                userProfile = userProfile,
+                                userRole = userRole,
+                                itemCourseId = course.id,
+                                itemDeptId = course.departmentId,
+                                itemYear = course.academicYear
+                            )
                             CourseCard(
                                 course = course,
                                 isFavorite = course.id in favoriteIds,
-                                canManage = canManage,
+                                isWatched = course.id in watchedIds,
+                                showWatchToggle = userRole == UserRole.STUDENT,
+                                canManage = canManageItem,
                                 isDownloading = openingCourseId == course.id,
                                 onToggleFavorite = { onToggleFavoriteCourse(course.id) },
+                                onToggleWatched = { onToggleWatchedLecture(course.id) },
                                 onEdit = { editingCourse = course },
                                 onDelete = { onDeleteCourse(course.id) },
                                 onOpenAttachment = { onOpenCourseAttachment(course) },
                                 onOpenLink = { url ->
+                                    if (userRole == UserRole.STUDENT) {
+                                        onMarkLectureWatched(course.id)
+                                    }
                                     val valid = InputValidator.validateOptionalHttpsUrl(url)
                                     if (valid is InputValidator.ValidationResult.Valid && valid.value != null) {
                                         runCatching {
@@ -536,9 +589,9 @@ fun CoursesScreen(
 
     if (showCreateDialog) {
         CreateCourseDialog(
-            departments = departments,
-            initialDepartmentId = selectedDept?.id,
-            initialYear = selectedYear,
+            departments = doctorScopedDepartments,
+            initialDepartmentId = selectedDept?.id ?: doctorScopedDepartments.firstOrNull()?.id,
+            initialYear = selectedYear ?: doctorScopedDepartments.firstOrNull()?.years?.firstOrNull(),
             onDismiss = { showCreateDialog = false },
             onConfirm = { title, desc, link, type, fileUri, deptId, deptName, year, section, videoUrl, videoTitle ->
                 onCreateCourseWithFile(title, desc, link, type, fileUri, deptId, deptName, year, section, videoUrl, videoTitle)
@@ -551,7 +604,7 @@ fun CoursesScreen(
     if (targetCourseEdit != null) {
         EditCourseDialog(
             course = targetCourseEdit,
-            departments = departments,
+            departments = doctorScopedDepartments,
             onDismiss = { editingCourse = null },
             onConfirm = { title, desc, deptId, deptName, year, section, videoUrl, videoTitle ->
                 onUpdateCourseDetails(targetCourseEdit.id, title, desc, deptId, deptName, year, section, videoUrl, videoTitle)
@@ -1091,15 +1144,19 @@ private fun StorageVaultManagerDialog(
 private fun CourseCard(
     course: Course,
     isFavorite: Boolean,
+    isWatched: Boolean,
+    showWatchToggle: Boolean,
     canManage: Boolean,
     isDownloading: Boolean,
     onToggleFavorite: () -> Unit,
+    onToggleWatched: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onOpenAttachment: () -> Unit,
     onOpenLink: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1269,6 +1326,30 @@ private fun CourseCard(
                     Spacer(Modifier.size(8.dp))
                     Text(strings.openResource, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+
+            if (showWatchToggle) {
+                FilterChip(
+                    selected = isWatched,
+                    onClick = onToggleWatched,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isWatched) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            if (isWatched) {
+                                if (isAr) "تمت متابعة المحاضرة" else "Lecture Followed"
+                            } else {
+                                if (isAr) "تحديد كمحاضرة متابعة" else "Mark Lecture Followed"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("watch_course_${course.id}")
+                )
             }
         }
     }

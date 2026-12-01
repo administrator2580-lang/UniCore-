@@ -10,12 +10,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.ButtonDefaults
@@ -43,10 +48,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDepartment
+import com.example.data.model.Course
 import com.example.data.model.InviteStatus
 import com.example.data.model.RoleInvite
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.preferences.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
@@ -60,19 +68,26 @@ fun AccountsManagementCard(
     currentUserId: String,
     usersState: UiState<List<UserProfile>>,
     invitesState: UiState<List<RoleInvite>>,
-    onInviteAccount: (String, String, UserRole) -> Unit,
+    departments: List<AcademicDepartment> = emptyList(),
+    courses: List<Course> = emptyList(),
+    onInviteAccount: (String, String, UserRole, List<String>, List<String>, List<String>) -> Unit,
     onRevokeInvite: (String) -> Unit,
     onPromoteUser: (UserProfile) -> Unit,
     onPromoteSuperAdmin: (UserProfile) -> Unit,
     onDemoteAdmin: (String) -> Unit,
     onDemoteSuperAdmin: (String) -> Unit,
+    onPromoteDoctor: (UserProfile, List<String>, List<String>, List<String>) -> Unit = { _, _, _, _ -> },
+    onUpdateDoctorScope: (UserProfile, List<String>, List<String>, List<String>) -> Unit = { _, _, _, _ -> },
+    onDemoteDoctor: (String) -> Unit = {},
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
     onTimedBanUser: (UserProfile, Long, String) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     var showInviteDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var banTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var doctorScopeTargetUser by remember { mutableStateOf<UserProfile?>(null) }
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val filteredUsers = remember(users, searchQuery) {
@@ -160,8 +175,25 @@ fun AccountsManagementCard(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                val inviteScopeText = formatScopeSummary(
+                                    deptIds = invite.assignedDepartmentIds,
+                                    years = invite.assignedYears,
+                                    courseIds = invite.assignedCourseIds,
+                                    departments = departments,
+                                    courses = courses,
+                                    isAr = isAr
+                                )
+                                if (invite.assignedRole.equals("DOCTOR", ignoreCase = true) && inviteScopeText.isNotBlank()) {
+                                    Text(
+                                        text = inviteScopeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
-                            if (currentRole == UserRole.SUPER_ADMIN || invite.assignedRole == UserRole.STUDENT.name) {
+                            if (currentRole == UserRole.SUPER_ADMIN ||
+                                invite.assignedRole in listOf(UserRole.STUDENT.name, UserRole.DOCTOR.name, "doctor")
+                            ) {
                                 IconButton(onClick = { onRevokeInvite(invite.email) }) {
                                     Icon(Icons.Default.Delete, contentDescription = strings.revokeInvite)
                                 }
@@ -192,7 +224,10 @@ fun AccountsManagementCard(
                 val roleEnum = UserRole.fromRaw(user.role)
                 val isTimedBanned = user.banUntilMillis > nowMillis
                 val canTimedBan = (currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId && roleEnum != UserRole.SUPER_ADMIN) ||
-                    (currentRole == UserRole.ADMIN && roleEnum == UserRole.STUDENT && user.userId != currentUserId)
+                    (currentRole == UserRole.ADMIN && roleEnum in listOf(UserRole.STUDENT, UserRole.DOCTOR) && user.userId != currentUserId)
+                val canManageDoctorRole = (currentRole == UserRole.ADMIN || currentRole == UserRole.SUPER_ADMIN) &&
+                    user.userId != currentUserId &&
+                    roleEnum in listOf(UserRole.STUDENT, UserRole.DOCTOR)
 
                 Surface(
                     color = if (user.accountDisabled || isTimedBanned) {
@@ -224,6 +259,7 @@ fun AccountsManagementCard(
                                     text = when (roleEnum) {
                                         UserRole.SUPER_ADMIN -> strings.roleSuperAdmin
                                         UserRole.ADMIN -> strings.roleAdmin
+                                        UserRole.DOCTOR -> if (isAr) "دكتور" else "Doctor"
                                         UserRole.STUDENT -> strings.roleStudent
                                     } + " • AI ${user.aiCallsToday} • Sync ${user.writesToday}",
                                     style = MaterialTheme.typography.labelMedium,
@@ -239,6 +275,23 @@ fun AccountsManagementCard(
                                         text = placementSummary,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                if (roleEnum == UserRole.DOCTOR) {
+                                    val doctorScopeText = formatScopeSummary(
+                                        deptIds = user.assignedDepartmentIds,
+                                        years = user.assignedYears,
+                                        courseIds = user.assignedCourseIds,
+                                        departments = departments,
+                                        courses = courses,
+                                        isAr = isAr
+                                    )
+                                    Text(
+                                        text = doctorScopeText.ifBlank {
+                                            if (isAr) "نطاق التدريس: غير محدد" else "Teaching scope: Unassigned"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary
                                     )
                                 }
                                 if (isTimedBanned) {
@@ -280,11 +333,39 @@ fun AccountsManagementCard(
                             }
                         }
 
-                        if ((currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId) || canTimedBan) {
+                        if ((currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId) || canTimedBan || canManageDoctorRole) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (canManageDoctorRole) {
+                                    if (roleEnum == UserRole.STUDENT) {
+                                        OutlinedButton(
+                                            onClick = { doctorScopeTargetUser = user },
+                                            modifier = Modifier.testTag("promote_doctor_${user.userId}")
+                                        ) {
+                                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(if (isAr) "تعيين كدكتور" else "Assign Doctor")
+                                        }
+                                    } else if (roleEnum == UserRole.DOCTOR) {
+                                        OutlinedButton(
+                                            onClick = { doctorScopeTargetUser = user },
+                                            modifier = Modifier.testTag("edit_doctor_scope_${user.userId}")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(if (isAr) "تعديل نطاق الدكتور" else "Edit Doctor Scope")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDemoteDoctor(user.userId) },
+                                            modifier = Modifier.testTag("demote_doctor_${user.userId}")
+                                        ) {
+                                            Text(strings.demoteToStudent)
+                                        }
+                                    }
+                                }
+
                                 if (currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId) {
                                     when (roleEnum) {
                                         UserRole.STUDENT -> {
@@ -299,6 +380,14 @@ fun AccountsManagementCard(
                                                 modifier = Modifier.testTag("promote_super_${user.userId}")
                                             ) {
                                                 Text(strings.promoteToSuperAdmin)
+                                            }
+                                        }
+                                        UserRole.DOCTOR -> {
+                                            OutlinedButton(
+                                                onClick = { onPromoteUser(user) },
+                                                modifier = Modifier.testTag("promote_admin_${user.userId}")
+                                            ) {
+                                                Text(strings.promoteToAdmin)
                                             }
                                         }
                                         UserRole.ADMIN -> {
@@ -387,10 +476,30 @@ fun AccountsManagementCard(
     if (showInviteDialog) {
         AddAccountDialog(
             isSuperAdmin = currentRole == UserRole.SUPER_ADMIN,
+            departments = departments,
+            courses = courses,
             onDismiss = { showInviteDialog = false },
-            onConfirm = { email, nameHint, role ->
-                onInviteAccount(email, nameHint, role)
+            onConfirm = { email, nameHint, role, deptIds, years, courseIds ->
+                onInviteAccount(email, nameHint, role, deptIds, years, courseIds)
                 showInviteDialog = false
+            }
+        )
+    }
+
+    val scopeTarget = doctorScopeTargetUser
+    if (scopeTarget != null) {
+        DoctorScopeDialog(
+            targetUser = scopeTarget,
+            departments = departments,
+            courses = courses,
+            onDismiss = { doctorScopeTargetUser = null },
+            onConfirm = { deptIds, years, courseIds ->
+                if (UserRole.fromRaw(scopeTarget.role) == UserRole.DOCTOR) {
+                    onUpdateDoctorScope(scopeTarget, deptIds, years, courseIds)
+                } else {
+                    onPromoteDoctor(scopeTarget, deptIds, years, courseIds)
+                }
+                doctorScopeTargetUser = null
             }
         )
     }
@@ -489,19 +598,31 @@ private fun TimedBanDialog(
 @Composable
 private fun AddAccountDialog(
     isSuperAdmin: Boolean,
+    departments: List<AcademicDepartment>,
+    courses: List<Course>,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, UserRole) -> Unit
+    onConfirm: (String, String, UserRole, List<String>, List<String>, List<String>) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     var email by remember { mutableStateOf("") }
     var nameHint by remember { mutableStateOf("") }
     var selectedRole by remember { mutableStateOf(UserRole.STUDENT) }
+    var selectedDeptIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedYears by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedCourseIds by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val hasDoctorScope = selectedRole != UserRole.DOCTOR ||
+        selectedDeptIds.isNotEmpty() || selectedYears.isNotEmpty() || selectedCourseIds.isNotEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.addAccountAction) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = nameHint,
                     onValueChange = { nameHint = it },
@@ -531,6 +652,12 @@ private fun AddAccountDialog(
                         onClick = { selectedRole = UserRole.STUDENT },
                         label = { Text(strings.roleStudent) }
                     )
+                    FilterChip(
+                        selected = selectedRole == UserRole.DOCTOR,
+                        onClick = { selectedRole = UserRole.DOCTOR },
+                        label = { Text(if (isAr) "دكتور" else "Doctor") },
+                        modifier = Modifier.testTag("invite_doctor_chip")
+                    )
                     if (isSuperAdmin) {
                         FilterChip(
                             selected = selectedRole == UserRole.ADMIN,
@@ -545,12 +672,40 @@ private fun AddAccountDialog(
                         )
                     }
                 }
+
+                if (selectedRole == UserRole.DOCTOR) {
+                    DoctorScopePickerContent(
+                        departments = departments,
+                        courses = courses,
+                        selectedDeptIds = selectedDeptIds,
+                        selectedYears = selectedYears,
+                        selectedCourseIds = selectedCourseIds,
+                        onToggleDept = { id ->
+                            selectedDeptIds = if (id in selectedDeptIds) selectedDeptIds - id else selectedDeptIds + id
+                        },
+                        onToggleYear = { yr ->
+                            selectedYears = if (yr in selectedYears) selectedYears - yr else selectedYears + yr
+                        },
+                        onToggleCourse = { cid ->
+                            selectedCourseIds = if (cid in selectedCourseIds) selectedCourseIds - cid else selectedCourseIds + cid
+                        }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(email, nameHint, selectedRole) },
-                enabled = email.isNotBlank() && nameHint.isNotBlank(),
+                onClick = {
+                    onConfirm(
+                        email,
+                        nameHint,
+                        selectedRole,
+                        if (selectedRole == UserRole.DOCTOR) selectedDeptIds else emptyList(),
+                        if (selectedRole == UserRole.DOCTOR) selectedYears else emptyList(),
+                        if (selectedRole == UserRole.DOCTOR) selectedCourseIds else emptyList()
+                    )
+                },
+                enabled = email.isNotBlank() && nameHint.isNotBlank() && hasDoctorScope,
                 modifier = Modifier.testTag("confirm_add_account")
             ) {
                 Text(strings.addAccountAction)
@@ -560,4 +715,168 @@ private fun AddAccountDialog(
             TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
         }
     )
+}
+
+@Composable
+private fun DoctorScopeDialog(
+    targetUser: UserProfile,
+    departments: List<AcademicDepartment>,
+    courses: List<Course>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>, List<String>, List<String>) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var selectedDeptIds by remember(targetUser.userId) { mutableStateOf(targetUser.assignedDepartmentIds) }
+    var selectedYears by remember(targetUser.userId) { mutableStateOf(targetUser.assignedYears) }
+    var selectedCourseIds by remember(targetUser.userId) { mutableStateOf(targetUser.assignedCourseIds) }
+    val hasScope = selectedDeptIds.isNotEmpty() || selectedYears.isNotEmpty() || selectedCourseIds.isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (isAr) "نطاق صلاحيات الدكتور: ${targetUser.displayName}"
+                else "Doctor Scope: ${targetUser.displayName}"
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DoctorScopePickerContent(
+                    departments = departments,
+                    courses = courses,
+                    selectedDeptIds = selectedDeptIds,
+                    selectedYears = selectedYears,
+                    selectedCourseIds = selectedCourseIds,
+                    onToggleDept = { id ->
+                        selectedDeptIds = if (id in selectedDeptIds) selectedDeptIds - id else selectedDeptIds + id
+                    },
+                    onToggleYear = { yr ->
+                        selectedYears = if (yr in selectedYears) selectedYears - yr else selectedYears + yr
+                    },
+                    onToggleCourse = { cid ->
+                        selectedCourseIds = if (cid in selectedCourseIds) selectedCourseIds - cid else selectedCourseIds + cid
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedDeptIds, selectedYears, selectedCourseIds) },
+                enabled = hasScope,
+                modifier = Modifier.testTag("confirm_doctor_scope")
+            ) {
+                Text(if (isAr) "حفظ" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DoctorScopePickerContent(
+    departments: List<AcademicDepartment>,
+    courses: List<Course>,
+    selectedDeptIds: List<String>,
+    selectedYears: List<String>,
+    selectedCourseIds: List<String>,
+    onToggleDept: (String) -> Unit,
+    onToggleYear: (String) -> Unit,
+    onToggleCourse: (String) -> Unit
+) {
+    val isAr = LocalAppStrings.current.language == AppLanguage.ARABIC
+    val allYears = remember(departments) {
+        val fromDepts = departments.flatMap { it.years }.distinct()
+        fromDepts.ifEmpty {
+            listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+        }
+    }
+
+    Text(
+        text = if (isAr) "اختر قسماً أو فرقة أو مادة واحدة على الأقل:" else "Select at least one department, year, or course:",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+
+    if (departments.isNotEmpty()) {
+        Text(
+            text = if (isAr) "الأقسام المخصصة" else "Assigned Departments",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            departments.forEach { dept ->
+                FilterChip(
+                    selected = dept.id in selectedDeptIds,
+                    onClick = { onToggleDept(dept.id) },
+                    label = { Text(dept.name) }
+                )
+            }
+        }
+    }
+
+    Text(
+        text = if (isAr) "الفرق المخصصة" else "Assigned Academic Years",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        allYears.forEach { yr ->
+            FilterChip(
+                selected = yr in selectedYears,
+                onClick = { onToggleYear(yr) },
+                label = { Text(yr) }
+            )
+        }
+    }
+
+    if (courses.isNotEmpty()) {
+        Text(
+            text = if (isAr) "المواد المخصصة" else "Assigned Courses",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            courses.take(25).forEach { course ->
+                FilterChip(
+                    selected = course.id in selectedCourseIds,
+                    onClick = { onToggleCourse(course.id) },
+                    label = { Text(course.title) }
+                )
+            }
+        }
+    }
+}
+
+private fun formatScopeSummary(
+    deptIds: List<String>,
+    years: List<String>,
+    courseIds: List<String>,
+    departments: List<AcademicDepartment>,
+    courses: List<Course>,
+    isAr: Boolean
+): String {
+    val deptNames = deptIds.mapNotNull { id -> departments.firstOrNull { it.id == id }?.name ?: id }
+    val courseNames = courseIds.mapNotNull { id -> courses.firstOrNull { it.id == id }?.title ?: id }
+    val parts = buildList {
+        if (deptNames.isNotEmpty()) add((if (isAr) "الأقسام: " else "Depts: ") + deptNames.joinToString(", "))
+        if (years.isNotEmpty()) add((if (isAr) "الفرق: " else "Years: ") + years.joinToString(", "))
+        if (courseNames.isNotEmpty()) add((if (isAr) "المواد: " else "Courses: ") + courseNames.joinToString(", "))
+    }
+    return parts.joinToString(" • ")
 }

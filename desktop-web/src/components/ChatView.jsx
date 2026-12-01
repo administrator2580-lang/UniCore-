@@ -4,6 +4,7 @@ import {
   buildChatRoomId,
   deleteChatMessage,
   deleteSectionMessage,
+  matchesDoctorScope,
   matchesStudentScope,
   sendChatMessage,
   sendSectionMessage,
@@ -32,7 +33,11 @@ export default function ChatView({
   const [sectionText, setSectionText] = useState('');
   const [sectionVideoUrl, setSectionVideoUrl] = useState('');
   const [sectionPinned, setSectionPinned] = useState(false);
-  const [targetYear, setTargetYear] = useState(userProfile?.academicYear || 'الفرقة الأولى');
+  const isDoctor = userRole === 'DOCTOR';
+  const isGovernanceAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+  const [targetYear, setTargetYear] = useState(
+    userProfile?.assignedYears?.[0] || userProfile?.academicYear || 'الفرقة الأولى'
+  );
   const [targetSection, setTargetSection] = useState(userProfile?.sectionName || 'سكشن 1');
   const [imageFile, setImageFile] = useState(null);
   const [sending, setSending] = useState(false);
@@ -41,9 +46,35 @@ export default function ChatView({
 
   const isStudentLocked = userRole === 'STUDENT' && Boolean(userProfile?.placementCompleted);
 
+  const scopedDepartments = useMemo(() => {
+    if (!isDoctor) return departments;
+    const docDepts = Array.isArray(userProfile?.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+    const docYears = Array.isArray(userProfile?.assignedYears) ? userProfile.assignedYears : [];
+    return departments
+      .filter((d) => docDepts.length === 0 || docDepts.includes(d.id))
+      .map((d) => {
+        if (docYears.length === 0) return d;
+        const yrs = (d.years || []).filter((y) =>
+          docYears.some((ay) => ay.trim().toLowerCase() === String(y).trim().toLowerCase())
+        );
+        return { ...d, years: yrs.length > 0 ? yrs : docYears };
+      });
+  }, [departments, isDoctor, userProfile]);
+
+  useEffect(() => {
+    if (!isDoctor) return;
+    if (!selectedDeptId && scopedDepartments.length > 0) {
+      setSelectedDeptId(scopedDepartments[0].id);
+      setSelectedYearIdx(0);
+    }
+    if (userProfile?.assignedYears?.length > 0 && !userProfile.assignedYears.includes(targetYear)) {
+      setTargetYear(userProfile.assignedYears[0]);
+    }
+  }, [isDoctor, scopedDepartments, selectedDeptId, userProfile, targetYear]);
+
   const activeDept = useMemo(
-    () => departments.find((d) => d.id === selectedDeptId) || null,
-    [departments, selectedDeptId]
+    () => scopedDepartments.find((d) => d.id === selectedDeptId) || null,
+    [scopedDepartments, selectedDeptId]
   );
 
   const roomId = useMemo(() => {
@@ -191,7 +222,9 @@ export default function ChatView({
       ? strings.roleSuperAdmin
       : role === 'ADMIN'
         ? strings.roleAdmin
-        : strings.roleStudent;
+        : role === 'DOCTOR'
+          ? strings.roleDoctor
+          : strings.roleStudent;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -235,18 +268,20 @@ export default function ChatView({
             ) : (
               <>
                 <div className="chip-scroll">
-                  <button
-                    type="button"
-                    className={`m3-chip ${!selectedDeptId ? 'selected' : ''}`}
-                    onClick={() => {
-                      setSelectedDeptId(null);
-                      setSelectedYearIdx(null);
-                      setSelectedSectionName('');
-                    }}
-                  >
-                    {strings.chatGeneralRoom}
-                  </button>
-                  {departments.map((dept) => (
+                  {!isDoctor ? (
+                    <button
+                      type="button"
+                      className={`m3-chip ${!selectedDeptId ? 'selected' : ''}`}
+                      onClick={() => {
+                        setSelectedDeptId(null);
+                        setSelectedYearIdx(null);
+                        setSelectedSectionName('');
+                      }}
+                    >
+                      {strings.chatGeneralRoom}
+                    </button>
+                  ) : null}
+                  {scopedDepartments.map((dept) => (
                     <button
                       key={dept.id}
                       type="button"
@@ -320,7 +355,10 @@ export default function ChatView({
             ) : (
               messages.map((msg) => {
                 const isMine = msg.senderUid === currentUserId;
-                const canDelete = isMine || isAdmin;
+                const canDelete =
+                  isMine ||
+                  isGovernanceAdmin ||
+                  (isDoctor && matchesDoctorScope(userProfile, msg));
                 const imgDataUrl = msg.attachmentBase64
                   ? `data:${msg.attachmentMimeType || 'image/jpeg'};base64,${msg.attachmentBase64}`
                   : null;
@@ -504,7 +542,10 @@ export default function ChatView({
             </div>
           ) : (
             scopedSectionMessages.map((msg) => {
-              const canDelete = isAdmin || msg.senderUid === currentUserId;
+              const canDelete =
+                isGovernanceAdmin ||
+                msg.senderUid === currentUserId ||
+                (isDoctor && matchesDoctorScope(userProfile, msg));
               return (
                 <div key={msg.id} className={`m3-card ${msg.isPinned ? 'accent-secondary' : ''}`}>
                   <div className="row-between" style={{ flexWrap: 'wrap' }}>

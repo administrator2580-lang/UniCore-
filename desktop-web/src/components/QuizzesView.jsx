@@ -12,6 +12,7 @@ import {
   X
 } from 'lucide-react';
 import {
+  canManageAcademicItem,
   cancelQuizForViolation,
   createQuizWithAnswerKey,
   deleteQuiz,
@@ -56,9 +57,27 @@ export default function QuizzesView({
   const [violationBanner, setViolationBanner] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const scopedQuizzes = canManage
-    ? quizzes
-    : quizzes.filter((q) => matchesStudentScope(userProfile, userRole, q));
+  const scopedCoursesForManage =
+    userRole === 'DOCTOR'
+      ? courses.filter((c) =>
+          canManageAcademicItem(userProfile, userRole, {
+            courseId: c.id,
+            departmentId: c.departmentId,
+            academicYear: c.academicYear
+          })
+        )
+      : courses;
+
+  const scopedQuizzes =
+    userRole === 'ADMIN' || userRole === 'SUPER_ADMIN'
+      ? quizzes
+      : quizzes.filter((q) => matchesStudentScope(userProfile, userRole, q));
+
+  const scopedQuizIds = new Set(scopedQuizzes.map((q) => q.id));
+  const scopedAttempts =
+    userRole === 'DOCTOR'
+      ? attempts.filter((a) => scopedQuizIds.has(a.quizId))
+      : attempts;
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -76,7 +95,7 @@ export default function QuizzesView({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={courses.length === 0}
+            disabled={scopedCoursesForManage.length === 0}
             onClick={() => setShowCreateQuiz(true)}
           >
             <Plus size={18} />
@@ -137,7 +156,7 @@ export default function QuizzesView({
                   <span className="pill pill-primary">
                     {quiz.durationMinutes} {strings.minutesShort} • {(quiz.questionPrompts || []).length}Q
                   </span>
-                  {canManage ? (
+                  {canManageAcademicItem(userProfile, userRole, quiz) ? (
                     <button
                       type="button"
                       className="icon-btn"
@@ -202,11 +221,16 @@ export default function QuizzesView({
         {userRole === 'STUDENT' ? strings.mySubmissionsTitle : strings.adminGradingTitle}
       </h2>
 
-      {attempts.length === 0 ? (
+      {scopedAttempts.length === 0 ? (
         <div className="muted">{strings.noAttemptsYet}</div>
       ) : (
-        attempts.map((attempt) => {
+        scopedAttempts.map((attempt) => {
           const isViolation = attempt.status === 'CANCELLED_VIOLATION';
+          const quizForAttempt = quizzes.find((q) => q.id === attempt.quizId);
+          const canGradeThisAttempt =
+            userRole === 'ADMIN' ||
+            userRole === 'SUPER_ADMIN' ||
+            (userRole === 'DOCTOR' && quizForAttempt && canManageAcademicItem(userProfile, userRole, quizForAttempt));
           return (
             <div key={attempt.id} className="m3-card">
               <div className="row-between" style={{ flexWrap: 'wrap' }}>
@@ -230,7 +254,7 @@ export default function QuizzesView({
                   ) : null}
                 </div>
                 <div className="row-gap">
-                  {canManage && !attempt.graded ? (
+                  {canGradeThisAttempt && !attempt.graded ? (
                     <button
                       type="button"
                       className="btn btn-outlined"
@@ -306,10 +330,10 @@ export default function QuizzesView({
         />
       ) : null}
 
-      {showCreateQuiz && courses.length > 0 ? (
+      {showCreateQuiz && scopedCoursesForManage.length > 0 ? (
         <CreateQuizModal
           strings={strings}
-          courses={courses}
+          courses={scopedCoursesForManage}
           departments={departments}
           onClose={() => setShowCreateQuiz(false)}
           onConfirm={async (payload) => {

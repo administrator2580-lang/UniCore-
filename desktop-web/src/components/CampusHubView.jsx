@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react';
 import {
+  canManageAcademicItem,
   createInstruction,
   createScheduleItem,
   createZoomSession,
@@ -31,6 +32,16 @@ import {
   matchesStudentScope,
   toggleAssignmentCompleted
 } from '../data/firestoreService';
+import {
+  currentRoundId,
+  findQuestionById,
+  formatCountdown,
+  loadFunState,
+  nextRefreshMillis,
+  saveFunState,
+  selectRoundQuestions,
+  targetQuestionCount
+} from '../data/funTrivia';
 import { openExternalHttpsUrl } from '../utils/externalLink';
 import { formatAssignmentCountdown } from '../utils/countdown';
 import StudentGuidePlayer from './StudentGuidePlayer';
@@ -43,38 +54,6 @@ const DAYS_LIST = [
   { id: 4, ar: 'الأربعاء', en: 'Wednesday' },
   { id: 5, ar: 'الخميس', en: 'Thursday' },
   { id: 6, ar: 'الجمعة', en: 'Friday' }
-];
-
-const TRIVIA_BANK = [
-  {
-    q: 'ما هي وحدة قياس الطاقة الكهربائية المستهلكة منزلياً؟',
-    options: ['كيلوواط ساعة (kWh)', 'فولت أمبير (VA)', 'أوم (Ohm)'],
-    correct: 0
-  },
-  {
-    q: 'أي بروتوكول يُستخدم لتأمين اتصال الويب عبر التشفير؟',
-    options: ['FTP', 'HTTPS', 'Telnet'],
-    correct: 1
-  },
-  {
-    q: 'ما اسم تقنية تحويل أشعة الشمس مباشرة إلى كهرباء؟',
-    options: ['الخلايا الكهروضوئية (PV)', 'التوربينات البخارية', 'المحولات الحثية'],
-    correct: 0
-  },
-  {
-    q: 'في أنظمة قواعد البيانات، ما معنى ACID؟',
-    options: [
-      'معايير موثوقية المعاملات (Atomicity, Consistency, Isolation, Durability)',
-      'لغة استعلام رسومية',
-      'بروتوكول شبكة محلية'
-    ],
-    correct: 0
-  },
-  {
-    q: 'أي مما يلي يعبر عن تعقيد البحث الثنائي (Binary Search)؟',
-    options: ['O(n)', 'O(log n)', 'O(n²)'],
-    correct: 1
-  }
 ];
 
 export default function CampusHubView({
@@ -138,6 +117,21 @@ export default function CampusHubView({
     () => instructions.filter((i) => matchesStudentScope(userProfile, userRole, i)),
     [instructions, userProfile, userRole]
   );
+
+  const scopedDepartmentsForDoctor = useMemo(() => {
+    if (userRole !== 'DOCTOR') return departments;
+    const docDepts = Array.isArray(userProfile?.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+    const docYears = Array.isArray(userProfile?.assignedYears) ? userProfile.assignedYears : [];
+    return departments
+      .filter((d) => docDepts.length === 0 || docDepts.includes(d.id))
+      .map((d) => {
+        if (docYears.length === 0) return d;
+        const filteredYears = (d.years || []).filter((y) =>
+          docYears.some((ay) => ay.trim().toLowerCase() === String(y).trim().toLowerCase())
+        );
+        return { ...d, years: filteredYears.length > 0 ? filteredYears : docYears };
+      });
+  }, [departments, userRole, userProfile]);
 
   const dayLabel = (dayNum) => {
     const found = DAYS_LIST.find((d) => d.id === Number(dayNum));
@@ -215,7 +209,7 @@ export default function CampusHubView({
                         {slot.endTimeText ? ` - ${slot.endTimeText}` : ''}
                       </span>
                     </div>
-                    {canManage ? (
+                    {canManageAcademicItem(userProfile, userRole, slot) ? (
                       <button
                         type="button"
                         className="icon-btn"
@@ -378,7 +372,7 @@ export default function CampusHubView({
                         {new Date(start).toLocaleString()} ({sess.durationMinutes} {strings.minutesShort})
                       </span>
                     </div>
-                    {canManage ? (
+                    {canManageAcademicItem(userProfile, userRole, sess) ? (
                       <button
                         type="button"
                         className="icon-btn"
@@ -458,7 +452,7 @@ export default function CampusHubView({
                       {[inst.createdByName, inst.academicYear, inst.sectionName].filter(Boolean).join(' • ')}
                     </span>
                   </div>
-                  {canManage ? (
+                  {canManageAcademicItem(userProfile, userRole, inst) ? (
                     <button
                       type="button"
                       className="icon-btn"
@@ -487,14 +481,15 @@ export default function CampusHubView({
         />
       ) : null}
 
-      {/* 5. FOR FUN: POMODORO TIMER + ACADEMIC/TECH TRIVIA */}
-      {subTab === 'FUN' ? <ForFunZone strings={strings} /> : null}
+      {/* 5. FOR FUN: POMODORO TIMER + 12h ROTATING ACADEMIC/TECH TRIVIA */}
+      {subTab === 'FUN' ? <ForFunZone strings={strings} isArabic={isArabic} /> : null}
 
       {showAddSchedule ? (
         <AddScheduleModal
           strings={strings}
           language={language}
-          departments={departments}
+          departments={scopedDepartmentsForDoctor}
+          defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddSchedule(false)}
           onSubmit={async (payload) => {
             try {
@@ -511,7 +506,8 @@ export default function CampusHubView({
       {showAddZoom ? (
         <AddZoomModal
           strings={strings}
-          departments={departments}
+          departments={scopedDepartmentsForDoctor}
+          defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddZoom(false)}
           onSubmit={async (payload) => {
             try {
@@ -528,7 +524,8 @@ export default function CampusHubView({
       {showAddInstruction ? (
         <AddInstructionModal
           strings={strings}
-          departments={departments}
+          departments={scopedDepartmentsForDoctor}
+          defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddInstruction(false)}
           onSubmit={async (payload) => {
             try {
@@ -545,14 +542,44 @@ export default function CampusHubView({
   );
 }
 
-function ForFunZone({ strings }) {
+function initializeOrRefreshFunRound(prevState, nowMs) {
+  const roundId = currentRoundId(nowMs);
+  if (prevState.activeRoundId === roundId && prevState.activeQuestionIds.length > 0) {
+    return prevState;
+  }
+  const desiredCount = targetQuestionCount(prevState.roundsCompleted);
+  const { questions, resetSeen } = selectRoundQuestions(roundId, desiredCount, prevState.seenQuestionIds);
+  const questionIds = questions.map((q) => q.id);
+  const nextSeen = resetSeen ? questionIds : Array.from(new Set([...prevState.seenQuestionIds, ...questionIds]));
+  const nextState = {
+    ...prevState,
+    activeRoundId: roundId,
+    activeQuestionIds: questionIds,
+    activeCursor: 0,
+    activeRoundCorrect: 0,
+    seenQuestionIds: nextSeen
+  };
+  saveFunState(nextState);
+  return nextState;
+}
+
+function ForFunZone({ strings, isArabic }) {
   const [focusMode, setFocusMode] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [running, setRunning] = useState(false);
 
-  const [qIdx, setQIdx] = useState(0);
+  const [funNowMs, setFunNowMs] = useState(() => Date.now());
+  const [funState, setFunState] = useState(() => initializeOrRefreshFunRound(loadFunState(), Date.now()));
   const [selectedOpt, setSelectedOpt] = useState(null);
-  const [score, setScore] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      const now = Date.now();
+      setFunNowMs(now);
+      setFunState((prev) => initializeOrRefreshFunRound(prev, now));
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (!running) return undefined;
@@ -572,7 +599,67 @@ function ForFunZone({ strings }) {
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
-  const question = TRIVIA_BANK[qIdx % TRIVIA_BANK.length];
+
+  const roundId = currentRoundId(funNowMs);
+  const remainingMs = Math.max(0, nextRefreshMillis(roundId) - funNowMs);
+  const countdownText = formatCountdown(remainingMs);
+  const roundQuestions = useMemo(
+    () => funState.activeQuestionIds.map((id) => findQuestionById(id)).filter(Boolean),
+    [funState.activeQuestionIds]
+  );
+  const isRoundFinished = roundQuestions.length > 0 && funState.activeCursor >= roundQuestions.length;
+  const isNewRoundReady = roundId > funState.lastCompletedRoundId;
+  const currentQ = !isRoundFinished ? roundQuestions[funState.activeCursor] || null : null;
+
+  const commitFunState = (updater) => {
+    setFunState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      saveFunState(next);
+      return next;
+    });
+  };
+
+  const handleAnswerOption = (idx) => {
+    if (selectedOpt !== null || !currentQ) return;
+    setSelectedOpt(idx);
+    const isCorrect = idx === currentQ.correctIdx;
+    commitFunState((prev) => ({
+      ...prev,
+      activeRoundCorrect: prev.activeRoundCorrect + (isCorrect ? 1 : 0),
+      totalXp: prev.totalXp + (isCorrect ? 10 : 0),
+      streakCount: isCorrect ? prev.streakCount + 1 : 0
+    }));
+  };
+
+  const handleNextOrFinish = () => {
+    if (!currentQ) return;
+    const nextCursor = funState.activeCursor + 1;
+    const finishing = nextCursor >= roundQuestions.length;
+    setSelectedOpt(null);
+    commitFunState((prev) => ({
+      ...prev,
+      activeCursor: nextCursor,
+      roundsCompleted: finishing ? prev.roundsCompleted + 1 : prev.roundsCompleted,
+      lastCompletedRoundId: finishing ? roundId : prev.lastCompletedRoundId,
+      totalXp: finishing ? prev.totalXp + 20 : prev.totalXp
+    }));
+  };
+
+  const handleStartBonusRound = () => {
+    const nextCount = targetQuestionCount(funState.roundsCompleted);
+    const { questions, resetSeen } = selectRoundQuestions(roundId + funState.roundsCompleted, nextCount, funState.seenQuestionIds);
+    const ids = questions.map((q) => q.id);
+    const nextSeen = resetSeen ? ids : Array.from(new Set([...funState.seenQuestionIds, ...ids]));
+    setSelectedOpt(null);
+    commitFunState((prev) => ({
+      ...prev,
+      activeRoundId: roundId,
+      activeQuestionIds: ids,
+      activeCursor: 0,
+      activeRoundCorrect: 0,
+      seenQuestionIds: nextSeen
+    }));
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -612,71 +699,100 @@ function ForFunZone({ strings }) {
       </div>
 
       <div className="m3-card">
-        <div className="row-between">
+        <div className="row-between" style={{ flexWrap: 'wrap' }}>
           <div className="row-gap">
             <Sparkles size={20} style={{ color: 'var(--tertiary)' }} />
-            <h3 style={{ margin: 0 }}>{strings.triviaTitle}</h3>
+            <div>
+              <h3 style={{ margin: 0 }}>{strings.triviaTitle}</h3>
+              <div className="muted" style={{ fontSize: '0.78rem' }}>
+                {strings.roundRefreshInLabel}: {countdownText}
+              </div>
+            </div>
           </div>
-          <span className="pill pill-tertiary">
-            <Trophy size={13} />
-            <span>
-              {strings.triviaScoreLabel}: {score}
+          <div className="chip-row">
+            {isNewRoundReady && !isRoundFinished ? (
+              <span className="pill pill-secondary">{strings.newRoundReadyBadge}</span>
+            ) : null}
+            <span className="pill pill-primary">XP {funState.totalXp}</span>
+            <span className="pill pill-tertiary">
+              <Trophy size={13} />
+              <span>
+                {strings.triviaStreakLabel}: {funState.streakCount}
+              </span>
             </span>
-          </span>
+          </div>
         </div>
 
-        <div style={{ fontWeight: 700, fontSize: '1.02rem' }}>{question.q}</div>
+        {isRoundFinished ? (
+          <div className="m3-subsurface" style={{ alignItems: 'center', textAlign: 'center', gap: '10px', padding: '18px' }}>
+            <Trophy size={34} style={{ color: 'var(--primary)' }} />
+            <div style={{ fontWeight: 800, fontSize: '1.08rem' }}>{strings.triviaRoundCompleteTitle}</div>
+            <div className="muted">
+              {strings.triviaScoreLabel}: {funState.activeRoundCorrect} / {roundQuestions.length} • +20 XP
+            </div>
+            <button type="button" className="btn btn-primary" onClick={handleStartBonusRound}>
+              <RotateCcw size={15} />
+              <span>{strings.triviaStartRoundAction}</span>
+            </button>
+          </div>
+        ) : currentQ ? (
+          <>
+            <div className="row-between">
+              <span className="pill pill-secondary">
+                {isArabic ? currentQ.categoryAr : currentQ.categoryEn}
+              </span>
+              <span className="muted" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+                {funState.activeCursor + 1} / {roundQuestions.length}
+              </span>
+            </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {question.options.map((opt, idx) => {
-            const answered = selectedOpt !== null;
-            const isCorrect = idx === question.correct;
-            const isChosen = idx === selectedOpt;
-            return (
-              <button
-                key={opt}
-                type="button"
-                className={`btn ${
-                  answered
-                    ? isCorrect
-                      ? 'btn-secondary'
-                      : isChosen
-                        ? 'btn-danger-outlined'
+            <div style={{ fontWeight: 700, fontSize: '1.04rem' }}>
+              {isArabic ? currentQ.qAr : currentQ.qEn}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {(isArabic ? currentQ.optionsAr : currentQ.optionsEn).map((opt, idx) => {
+                const answered = selectedOpt !== null;
+                const isCorrect = idx === currentQ.correctIdx;
+                const isChosen = idx === selectedOpt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`btn ${
+                      answered
+                        ? isCorrect
+                          ? 'btn-secondary'
+                          : isChosen
+                            ? 'btn-danger-outlined'
+                            : 'btn-outlined'
                         : 'btn-outlined'
-                    : 'btn-outlined'
-                }`}
-                style={{ justifyContent: 'space-between' }}
-                onClick={() => {
-                  if (answered) return;
-                  setSelectedOpt(idx);
-                  if (idx === question.correct) setScore((s) => s + 1);
-                }}
-              >
-                <span>{opt}</span>
-                {answered && isCorrect ? <CheckCircle2 size={16} /> : null}
-              </button>
-            );
-          })}
-        </div>
+                    }`}
+                    style={{ justifyContent: 'space-between' }}
+                    onClick={() => handleAnswerOption(idx)}
+                  >
+                    <span>{opt}</span>
+                    {answered && isCorrect ? <CheckCircle2 size={16} /> : null}
+                  </button>
+                );
+              })}
+            </div>
 
-        {selectedOpt !== null ? (
-          <button
-            type="button"
-            className="btn btn-tonal"
-            onClick={() => {
-              setSelectedOpt(null);
-              setQIdx((i) => i + 1);
-            }}
-          >
-            {strings.triviaNextQuestion}
-          </button>
+            {selectedOpt !== null ? (
+              <button type="button" className="btn btn-tonal" onClick={handleNextOrFinish}>
+                {funState.activeCursor + 1 >= roundQuestions.length
+                  ? strings.triviaRoundCompleteTitle
+                  : strings.triviaNextQuestion}
+              </button>
+            ) : null}
+          </>
         ) : null}
       </div>
     </div>
   );
 }
 
-function AddScheduleModal({ strings, language, departments, onClose, onSubmit }) {
+function AddScheduleModal({ strings, language, departments, defaultYear = '', onClose, onSubmit }) {
   const [title, setTitle] = useState('');
   const [itemType, setItemType] = useState('LECTURE');
   const [dayOfWeek, setDayOfWeek] = useState(0);
@@ -684,8 +800,8 @@ function AddScheduleModal({ strings, language, departments, onClose, onSubmit })
   const [endTimeText, setEndTimeText] = useState('11:00 AM');
   const [locationOrMode, setLocationOrMode] = useState('');
   const [instructorName, setInstructorName] = useState('');
-  const [deptId, setDeptId] = useState('');
-  const [year, setYear] = useState('');
+  const [deptId, setDeptId] = useState(departments[0]?.id || '');
+  const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
@@ -785,14 +901,14 @@ function AddScheduleModal({ strings, language, departments, onClose, onSubmit })
   );
 }
 
-function AddZoomModal({ strings, departments, onClose, onSubmit }) {
+function AddZoomModal({ strings, departments, defaultYear = '', onClose, onSubmit }) {
   const [title, setTitle] = useState('');
   const [topic, setTopic] = useState('');
   const [zoomUrl, setZoomUrl] = useState('');
   const [scheduledStr, setScheduledStr] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(60);
-  const [deptId, setDeptId] = useState('');
-  const [year, setYear] = useState('');
+  const [deptId, setDeptId] = useState(departments[0]?.id || '');
+  const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
 
@@ -847,12 +963,12 @@ function AddZoomModal({ strings, departments, onClose, onSubmit }) {
   );
 }
 
-function AddInstructionModal({ strings, departments, onClose, onSubmit }) {
+function AddInstructionModal({ strings, departments, defaultYear = '', onClose, onSubmit }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [priority, setPriority] = useState('NORMAL');
-  const [deptId, setDeptId] = useState('');
-  const [year, setYear] = useState('');
+  const [deptId, setDeptId] = useState(departments[0]?.id || '');
+  const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
 

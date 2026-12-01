@@ -9,6 +9,7 @@ import com.google.firebase.firestore.ServerTimestamp
 
 enum class UserRole {
     STUDENT,
+    DOCTOR,
     ADMIN,
     SUPER_ADMIN;
 
@@ -105,6 +106,11 @@ data class UserProfile(
     val placementCompleted: Boolean = false,
     val favoriteCourseIds: List<String> = emptyList(),
     val completedAssignmentIds: List<String> = emptyList(),
+    val watchedLectureIds: List<String> = emptyList(),
+    val lastActiveAtMillis: Long = 0L,
+    val assignedDepartmentIds: List<String> = emptyList(),
+    val assignedYears: List<String> = emptyList(),
+    val assignedCourseIds: List<String> = emptyList(),
     val classroomConnected: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -133,6 +139,20 @@ data class AdminRecord(
     val userId: String = "",
     val email: String = "",
     val grantedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DoctorRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val email: String = "",
+    val grantedBy: String = "",
+    val assignedDepartmentIds: List<String> = emptyList(),
+    val assignedYears: List<String> = emptyList(),
+    val assignedCourseIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -436,6 +456,9 @@ data class RoleInvite(
     val email: String = "",
     val displayNameHint: String = "",
     val assignedRole: String = UserRole.STUDENT.name,
+    val assignedDepartmentIds: List<String> = emptyList(),
+    val assignedYears: List<String> = emptyList(),
+    val assignedCourseIds: List<String> = emptyList(),
     val invitedBy: String = "",
     val invitedByLabel: String = "",
     val status: String = InviteStatus.PENDING.name,
@@ -515,15 +538,67 @@ data class StudyChatMessage(
 )
 
 object AcademicScopeFilter {
+    fun hasDoctorScope(userProfile: UserProfile?): Boolean {
+        val profile = userProfile ?: return false
+        return profile.assignedCourseIds.isNotEmpty() ||
+            profile.assignedYears.isNotEmpty() ||
+            profile.assignedDepartmentIds.isNotEmpty()
+    }
+
+    fun matchesDoctorScope(
+        userProfile: UserProfile?,
+        itemCourseId: String? = null,
+        itemDeptId: String? = null,
+        itemYear: String? = null
+    ): Boolean {
+        val profile = userProfile ?: return false
+        if (!hasDoctorScope(profile)) return false
+        val courseMatch = !itemCourseId.isNullOrBlank() && itemCourseId in profile.assignedCourseIds
+        val yearMatch = !itemYear.isNullOrBlank() &&
+            profile.assignedYears.any { it.equals(itemYear, ignoreCase = true) }
+        val deptMatch = !itemDeptId.isNullOrBlank() && itemDeptId in profile.assignedDepartmentIds
+        return courseMatch || yearMatch || deptMatch
+    }
+
+    fun canManageAcademicItem(
+        userProfile: UserProfile?,
+        userRole: UserRole,
+        itemCourseId: String? = null,
+        itemDeptId: String? = null,
+        itemYear: String? = null
+    ): Boolean = when (userRole) {
+        UserRole.ADMIN, UserRole.SUPER_ADMIN -> true
+        UserRole.DOCTOR -> matchesDoctorScope(
+            userProfile = userProfile,
+            itemCourseId = itemCourseId,
+            itemDeptId = itemDeptId,
+            itemYear = itemYear
+        )
+        UserRole.STUDENT -> false
+    }
+
     fun matchesStudentScope(
         userProfile: UserProfile?,
         userRole: UserRole,
         itemDeptId: String?,
         itemDeptName: String?,
         itemYear: String?,
-        itemSection: String?
+        itemSection: String?,
+        itemCourseId: String? = null
     ): Boolean {
-        if (userRole != UserRole.STUDENT) return true
+        if (userRole == UserRole.ADMIN || userRole == UserRole.SUPER_ADMIN) return true
+        if (userRole == UserRole.DOCTOR) {
+            if (!hasDoctorScope(userProfile)) return false
+            if (itemYear.equals("ALL", ignoreCase = true) && itemDeptId.isNullOrBlank() && itemCourseId.isNullOrBlank()) {
+                return true
+            }
+            return matchesDoctorScope(
+                userProfile = userProfile,
+                itemCourseId = itemCourseId,
+                itemDeptId = itemDeptId,
+                itemYear = itemYear
+            )
+        }
         val profile = userProfile ?: return true
         if (!profile.placementCompleted) return true
 

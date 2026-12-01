@@ -149,9 +149,49 @@ fun QuizzesScreen(
         }
     }
 
-    val courses = (coursesState as? UiState.Success)?.data.orEmpty()
-    val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
-    val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
+    val rawCourses = (coursesState as? UiState.Success)?.data.orEmpty()
+    val courses = remember(rawCourses, userProfile, userRole) {
+        if (userRole == UserRole.DOCTOR) {
+            rawCourses.filter { c ->
+                AcademicScopeFilter.canManageAcademicItem(userProfile, userRole, c.id, c.departmentId, c.academicYear)
+            }
+        } else {
+            rawCourses
+        }
+    }
+    val rawDepartments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val departments = remember(rawDepartments, userProfile, userRole) {
+        if (userRole == UserRole.DOCTOR && AcademicScopeFilter.hasDoctorScope(userProfile)) {
+            val deptIds = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val years = userProfile?.assignedYears.orEmpty()
+            rawDepartments
+                .filter { deptIds.isEmpty() || it.id in deptIds }
+                .map { dept ->
+                    if (years.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> years.any { it.equals(yr, ignoreCase = true) } })
+                }
+        } else {
+            rawDepartments
+        }
+    }
+    val allQuizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+    val scopedManagedQuizIds = remember(allQuizzes, userProfile, userRole) {
+        if (userRole == UserRole.DOCTOR) {
+            allQuizzes.filter { q ->
+                AcademicScopeFilter.canManageAcademicItem(userProfile, userRole, q.courseId, q.departmentId, q.academicYear)
+            }.map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
+    }
+    val rawAttempts = (attemptsState as? UiState.Success)?.data.orEmpty()
+    val attempts = remember(rawAttempts, userRole, scopedManagedQuizIds) {
+        if (userRole == UserRole.DOCTOR) {
+            rawAttempts.filter { it.quizId in scopedManagedQuizIds }
+        } else {
+            rawAttempts
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (userRole != UserRole.STUDENT) {
@@ -269,7 +309,14 @@ fun QuizzesScreen(
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
-                                            if (userRole != UserRole.STUDENT) {
+                                            val canDeleteQuiz = AcademicScopeFilter.canManageAcademicItem(
+                                                userProfile = userProfile,
+                                                userRole = userRole,
+                                                itemCourseId = quiz.courseId,
+                                                itemDeptId = quiz.departmentId,
+                                                itemYear = quiz.academicYear
+                                            )
+                                            if (canDeleteQuiz) {
                                                 IconButton(onClick = { onDeleteQuiz(quiz.id) }) {
                                                     Icon(
                                                         Icons.Default.Delete,
@@ -452,6 +499,17 @@ fun QuizzesScreen(
                                 }
                             }
 
+                            val attemptQuiz = allQuizzes.firstOrNull { it.id == attempt.quizId }
+                            val canGradeAttempt = userRole == UserRole.SUPER_ADMIN ||
+                                userRole == UserRole.ADMIN ||
+                                (userRole == UserRole.DOCTOR && attemptQuiz != null &&
+                                    AcademicScopeFilter.canManageAcademicItem(
+                                        userProfile = userProfile,
+                                        userRole = userRole,
+                                        itemCourseId = attemptQuiz.courseId,
+                                        itemDeptId = attemptQuiz.departmentId,
+                                        itemYear = attemptQuiz.academicYear
+                                    ))
                             if (isCancelled && userRole == UserRole.SUPER_ADMIN) {
                                 OutlinedButton(
                                     onClick = { onResetCancelledAttempt(attempt) },
@@ -461,7 +519,7 @@ fun QuizzesScreen(
                                     Spacer(Modifier.size(4.dp))
                                     Text(strings.resetCancelledAttemptAction)
                                 }
-                            } else if (!isCancelled && userRole != UserRole.STUDENT && !attempt.graded) {
+                            } else if (!isCancelled && canGradeAttempt && !attempt.graded) {
                                 OutlinedButton(
                                     onClick = { onGradeAttempt(attempt) },
                                     modifier = Modifier.testTag("grade_attempt_${attempt.id}")

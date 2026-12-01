@@ -121,8 +121,31 @@ fun MyDueAssignmentsScreen(
     val completedIds = remember(userProfile?.completedAssignmentIds) {
         userProfile?.completedAssignmentIds?.toSet() ?: emptySet()
     }
-    val courses = (coursesState as? UiState.Success)?.data.orEmpty()
-    val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val rawCourses = (coursesState as? UiState.Success)?.data.orEmpty()
+    val courses = remember(rawCourses, userProfile, userRole) {
+        if (userRole == UserRole.DOCTOR) {
+            rawCourses.filter { c ->
+                AcademicScopeFilter.canManageAcademicItem(userProfile, userRole, c.id, c.departmentId, c.academicYear)
+            }
+        } else {
+            rawCourses
+        }
+    }
+    val rawDepartments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val departments = remember(rawDepartments, userProfile, userRole) {
+        if (userRole == UserRole.DOCTOR && AcademicScopeFilter.hasDoctorScope(userProfile)) {
+            val deptIds = userProfile?.assignedDepartmentIds.orEmpty().toSet()
+            val years = userProfile?.assignedYears.orEmpty()
+            rawDepartments
+                .filter { deptIds.isEmpty() || it.id in deptIds }
+                .map { dept ->
+                    if (years.isEmpty()) dept
+                    else dept.copy(years = dept.years.filter { yr -> years.any { it.equals(yr, ignoreCase = true) } })
+                }
+        } else {
+            rawDepartments
+        }
+    }
 
     var filterTab by remember { mutableStateOf(AssignmentFilterTab.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -413,7 +436,13 @@ fun MyDueAssignmentsScreen(
                         val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMillis
                         val isDueSoon = !isDone && !isOverdue && item.dueAtMillis > nowMillis &&
                             (item.dueAtMillis - nowMillis) <= 24 * 60 * 60 * 1000L
-                        val canDelete = canManage || (item.sourceType == "CLASSROOM" && item.ownerUid == currentUserId)
+                        val canDelete = AcademicScopeFilter.canManageAcademicItem(
+                            userProfile = userProfile,
+                            userRole = userRole,
+                            itemCourseId = item.courseId,
+                            itemDeptId = item.departmentId,
+                            itemYear = item.academicYear
+                        ) || (item.sourceType == "CLASSROOM" && item.ownerUid == currentUserId)
 
                         AssignmentCard(
                             item = item,

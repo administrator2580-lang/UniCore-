@@ -6,10 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -45,7 +46,16 @@ data class UserPreferences(
     val systemNotificationsEnabled: Boolean = true,
     val notificationSoundEnabled: Boolean = true,
     val readNotificationIds: Set<String> = emptySet(),
-    val scheduledReminderIds: Set<String> = emptySet()
+    val scheduledReminderIds: Set<String> = emptySet(),
+    val funXp: Int = 0,
+    val funStreak: Int = 0,
+    val funRoundsCompleted: Int = 0,
+    val funLastCompletedRoundId: Long = -1L,
+    val funSeenQuestionIds: Set<String> = emptySet(),
+    val funActiveRoundId: Long = -1L,
+    val funActiveQuestionIds: String = "",
+    val funActiveAnsweredCount: Int = 0,
+    val funActiveCorrectCount: Int = 0
 )
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -68,7 +78,16 @@ class UserPreferencesRepository(private val context: Context) {
                 systemNotificationsEnabled = prefs[KEY_SYSTEM_NOTIFICATIONS] ?: true,
                 notificationSoundEnabled = prefs[KEY_SOUND_ENABLED] ?: true,
                 readNotificationIds = prefs[KEY_READ_NOTIFICATION_IDS] ?: emptySet(),
-                scheduledReminderIds = prefs[KEY_SCHEDULED_REMINDERS] ?: emptySet()
+                scheduledReminderIds = prefs[KEY_SCHEDULED_REMINDERS] ?: emptySet(),
+                funXp = prefs[KEY_FUN_XP] ?: 0,
+                funStreak = prefs[KEY_FUN_STREAK] ?: 0,
+                funRoundsCompleted = prefs[KEY_FUN_ROUNDS_COMPLETED] ?: 0,
+                funLastCompletedRoundId = prefs[KEY_FUN_LAST_COMPLETED_ROUND] ?: -1L,
+                funSeenQuestionIds = prefs[KEY_FUN_SEEN_IDS] ?: emptySet(),
+                funActiveRoundId = prefs[KEY_FUN_ACTIVE_ROUND] ?: -1L,
+                funActiveQuestionIds = prefs[KEY_FUN_ACTIVE_QUESTION_IDS] ?: "",
+                funActiveAnsweredCount = prefs[KEY_FUN_ACTIVE_ANSWERED] ?: 0,
+                funActiveCorrectCount = prefs[KEY_FUN_ACTIVE_CORRECT] ?: 0
             )
         }
 
@@ -123,6 +142,54 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun startOrSyncFunRound(
+        roundId: Long,
+        questionIds: List<String>,
+        resetSeen: Boolean
+    ) {
+        context.userPrefsDataStore.edit { prefs ->
+            if (resetSeen) {
+                prefs[KEY_FUN_SEEN_IDS] = emptySet()
+            }
+            prefs[KEY_FUN_ACTIVE_ROUND] = roundId
+            prefs[KEY_FUN_ACTIVE_QUESTION_IDS] = questionIds.joinToString(",")
+            prefs[KEY_FUN_ACTIVE_ANSWERED] = 0
+            prefs[KEY_FUN_ACTIVE_CORRECT] = 0
+        }
+    }
+
+    suspend fun recordFunAnswer(
+        roundId: Long,
+        questionId: String,
+        isCorrect: Boolean,
+        totalQuestionsInRound: Int,
+        newAnsweredCount: Int,
+        newCorrectCount: Int
+    ) {
+        context.userPrefsDataStore.edit { prefs ->
+            val currentXp = prefs[KEY_FUN_XP] ?: 0
+            val currentStreak = prefs[KEY_FUN_STREAK] ?: 0
+            val currentRounds = prefs[KEY_FUN_ROUNDS_COMPLETED] ?: 0
+            val seen = (prefs[KEY_FUN_SEEN_IDS] ?: emptySet()) + questionId
+
+            prefs[KEY_FUN_SEEN_IDS] = seen.toList().takeLast(200).toSet()
+            prefs[KEY_FUN_ACTIVE_ROUND] = roundId
+            prefs[KEY_FUN_ACTIVE_ANSWERED] = newAnsweredCount
+            prefs[KEY_FUN_ACTIVE_CORRECT] = newCorrectCount
+            prefs[KEY_FUN_XP] = currentXp + if (isCorrect) 15 else 5
+            prefs[KEY_FUN_STREAK] = if (isCorrect) currentStreak + 1 else 0
+
+            if (newAnsweredCount >= totalQuestionsInRound) {
+                val lastDone = prefs[KEY_FUN_LAST_COMPLETED_ROUND] ?: -1L
+                if (lastDone < roundId) {
+                    prefs[KEY_FUN_ROUNDS_COMPLETED] = currentRounds + 1
+                    prefs[KEY_FUN_LAST_COMPLETED_ROUND] = roundId
+                    prefs[KEY_FUN_XP] = (prefs[KEY_FUN_XP] ?: 0) + 25
+                }
+            }
+        }
+    }
+
     private companion object {
         val KEY_LANGUAGE = stringPreferencesKey("app_language")
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
@@ -130,5 +197,14 @@ class UserPreferencesRepository(private val context: Context) {
         val KEY_SOUND_ENABLED = booleanPreferencesKey("notification_sound_enabled")
         val KEY_READ_NOTIFICATION_IDS = stringSetPreferencesKey("read_notification_ids")
         val KEY_SCHEDULED_REMINDERS = stringSetPreferencesKey("scheduled_assignment_reminders")
+        val KEY_FUN_XP = intPreferencesKey("fun_xp")
+        val KEY_FUN_STREAK = intPreferencesKey("fun_streak")
+        val KEY_FUN_ROUNDS_COMPLETED = intPreferencesKey("fun_rounds_completed")
+        val KEY_FUN_LAST_COMPLETED_ROUND = longPreferencesKey("fun_last_completed_round")
+        val KEY_FUN_SEEN_IDS = stringSetPreferencesKey("fun_seen_question_ids")
+        val KEY_FUN_ACTIVE_ROUND = longPreferencesKey("fun_active_round_id")
+        val KEY_FUN_ACTIVE_QUESTION_IDS = stringPreferencesKey("fun_active_question_ids")
+        val KEY_FUN_ACTIVE_ANSWERED = intPreferencesKey("fun_active_answered")
+        val KEY_FUN_ACTIVE_CORRECT = intPreferencesKey("fun_active_correct")
     }
 }

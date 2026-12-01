@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import {
+  canManageAcademicItem,
   createAssignment,
   deleteAssignment,
   importClassroomAssignments,
@@ -52,11 +53,33 @@ export default function AssignmentsView({
     return () => clearInterval(id);
   }, []);
 
+  const scopedDepartments = useMemo(() => {
+    if (userRole !== 'DOCTOR') return departments;
+    const docDepts = Array.isArray(userProfile?.assignedDepartmentIds) ? userProfile.assignedDepartmentIds : [];
+    const docYears = Array.isArray(userProfile?.assignedYears) ? userProfile.assignedYears : [];
+    return departments
+      .filter((d) => docDepts.length === 0 || docDepts.includes(d.id))
+      .map((d) => {
+        if (docYears.length === 0) return d;
+        const yrs = (d.years || []).filter((y) =>
+          docYears.some((ay) => ay.trim().toLowerCase() === String(y).trim().toLowerCase())
+        );
+        return { ...d, years: yrs.length > 0 ? yrs : docYears };
+      });
+  }, [departments, userRole, userProfile]);
+
   const scopedAssignments = useMemo(() => {
     return assignments
       .filter((a) => {
         if (userRole === 'STUDENT') {
           return matchesStudentScope(userProfile, userRole, a);
+        }
+        if (userRole === 'DOCTOR') {
+          const inScope =
+            matchesStudentScope(userProfile, userRole, a) ||
+            a.createdBy === auth.currentUser?.uid ||
+            a.ownerUid === auth.currentUser?.uid;
+          if (!inScope) return false;
         }
         const matchesDept =
           !selectedDeptId ||
@@ -83,7 +106,7 @@ export default function AssignmentsView({
     });
   }, [scopedAssignments, filter]);
 
-  const selectedDept = departments.find((d) => d.id === selectedDeptId) || null;
+  const selectedDept = scopedDepartments.find((d) => d.id === selectedDeptId) || null;
 
   const openExternal = (url) => openExternalHttpsUrl(url, onShowToast);
 
@@ -158,8 +181,8 @@ export default function AssignmentsView({
         </div>
       </div>
 
-      {/* Admin Scope Filters */}
-      {canManage && departments.length > 0 ? (
+      {/* Admin / Doctor Scope Filters */}
+      {canManage && scopedDepartments.length > 0 ? (
         <div className="chip-scroll">
           <button
             type="button"
@@ -171,7 +194,7 @@ export default function AssignmentsView({
           >
             {strings.allDepartments}
           </button>
-          {departments.map((d) => (
+          {scopedDepartments.map((d) => (
             <button
               key={d.id}
               type="button"
@@ -225,7 +248,9 @@ export default function AssignmentsView({
         </div>
       ) : (
         filteredList.map((item) => {
-          const canDelete = canManage || item.createdBy === auth.currentUser?.uid;
+          const canDelete =
+            canManageAcademicItem(userProfile, userRole, item) ||
+            item.createdBy === auth.currentUser?.uid;
           const dueText = item.dueAtMillis ? new Date(item.dueAtMillis).toLocaleString() : '—';
           return (
             <div
@@ -361,7 +386,8 @@ export default function AssignmentsView({
         <CreateAssignmentModal
           strings={strings}
           mode={createMode}
-          departments={departments}
+          userRole={userRole}
+          departments={scopedDepartments}
           userProfile={userProfile}
           onClose={() => setShowCreateModal(false)}
           onSubmit={async (payload) => {
@@ -379,17 +405,24 @@ export default function AssignmentsView({
   );
 }
 
-function CreateAssignmentModal({ strings, mode, departments, userProfile, onClose, onSubmit }) {
+function CreateAssignmentModal({ strings, mode, userRole, departments, userProfile, onClose, onSubmit }) {
   const defaultLocal = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
   const pad = (n) => String(n).padStart(2, '0');
   const defaultDateTime = `${defaultLocal.getFullYear()}-${pad(defaultLocal.getMonth() + 1)}-${pad(defaultLocal.getDate())}T23:59`;
+  const isDoctor = userRole === 'DOCTOR';
+  const defaultDeptId = isDoctor
+    ? userProfile?.assignedDepartmentIds?.[0] || departments[0]?.id || ''
+    : userProfile?.departmentId || '';
+  const defaultYear = isDoctor
+    ? userProfile?.assignedYears?.[0] || departments.find((d) => d.id === defaultDeptId)?.years?.[0] || ''
+    : userProfile?.academicYear || '';
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [courseTitle, setCourseTitle] = useState('');
   const [dueDateStr, setDueDateStr] = useState(defaultDateTime);
-  const [deptId, setDeptId] = useState(userProfile?.departmentId || '');
-  const [year, setYear] = useState(userProfile?.academicYear || '');
+  const [deptId, setDeptId] = useState(defaultDeptId);
+  const [year, setYear] = useState(defaultYear);
   const [section, setSection] = useState(userProfile?.sectionName || '');
   const [classroomLink, setClassroomLink] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
@@ -461,16 +494,18 @@ function CreateAssignmentModal({ strings, mode, departments, userProfile, onClos
               <div className="field-group">
                 <span className="field-label">{strings.selectDepartmentLabel}</span>
                 <div className="chip-scroll">
-                  <button
-                    type="button"
-                    className={`m3-chip ${!deptId ? 'selected' : ''}`}
-                    onClick={() => {
-                      setDeptId('');
-                      setYear('');
-                    }}
-                  >
-                    {strings.allDepartments}
-                  </button>
+                  {!isDoctor ? (
+                    <button
+                      type="button"
+                      className={`m3-chip ${!deptId ? 'selected' : ''}`}
+                      onClick={() => {
+                        setDeptId('');
+                        setYear('');
+                      }}
+                    >
+                      {strings.allDepartments}
+                    </button>
+                  ) : null}
                   {departments.map((d) => (
                     <button
                       key={d.id}

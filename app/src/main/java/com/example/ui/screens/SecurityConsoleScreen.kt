@@ -59,7 +59,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDepartment
 import com.example.data.model.AuditLog
+import com.example.data.model.Course
 import com.example.data.model.RoleInvite
 import com.example.data.model.SupportMessage
 import com.example.data.model.SystemSettings
@@ -87,18 +89,23 @@ fun SecurityConsoleScreen(
     usersDirectoryState: UiState<List<UserProfile>>,
     roleInvitesState: UiState<List<RoleInvite>>,
     supportMessagesState: UiState<List<SupportMessage>>,
+    departmentsState: UiState<List<AcademicDepartment>> = UiState.Success(emptyList()),
+    coursesState: UiState<List<Course>> = UiState.Success(emptyList()),
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetSystemNotifications: (Boolean) -> Unit,
     onSetNotificationSound: (Boolean) -> Unit,
     onTestSound: () -> Unit,
     onOpenPlacementEditor: () -> Unit,
-    onInviteAccount: (String, String, UserRole) -> Unit,
+    onInviteAccount: (String, String, UserRole, List<String>, List<String>, List<String>) -> Unit,
     onRevokeInvite: (String) -> Unit,
     onPromoteUser: (UserProfile) -> Unit,
     onPromoteSuperAdmin: (UserProfile) -> Unit,
     onDemoteAdmin: (String) -> Unit,
     onDemoteSuperAdmin: (String) -> Unit,
+    onPromoteDoctor: (UserProfile, List<String>, List<String>, List<String>) -> Unit = { _, _, _, _ -> },
+    onUpdateDoctorScope: (UserProfile, List<String>, List<String>, List<String>) -> Unit = { _, _, _, _ -> },
+    onDemoteDoctor: (String) -> Unit = {},
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
     onSendSupportMessage: (String, String, Uri?) -> Unit,
@@ -109,7 +116,10 @@ fun SecurityConsoleScreen(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val isAr = strings.language == AppLanguage.ARABIC
     var showAuditLogs by remember { mutableStateOf(false) }
+    val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val courses = (coursesState as? UiState.Success)?.data.orEmpty()
 
     var hasSystemPermission by remember {
         mutableStateOf(UniCoreNotificationManager.hasNotificationPermission(context))
@@ -174,6 +184,7 @@ fun SecurityConsoleScreen(
                                 text = when (userRole) {
                                     UserRole.SUPER_ADMIN -> strings.roleSuperAdmin
                                     UserRole.ADMIN -> strings.roleAdmin
+                                    UserRole.DOCTOR -> if (isAr) "دكتور" else "Doctor"
                                     UserRole.STUDENT -> strings.roleStudent
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -184,11 +195,24 @@ fun SecurityConsoleScreen(
                         }
                     }
 
-                    val placementText = listOfNotNull(
-                        userProfile?.departmentName?.takeIf { it.isNotBlank() },
-                        userProfile?.academicYear?.takeIf { it.isNotBlank() },
-                        userProfile?.sectionName?.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ")
+                    val placementText = if (userRole == UserRole.DOCTOR) {
+                        val depts = userProfile?.assignedDepartmentIds.orEmpty()
+                            .mapNotNull { id -> departments.firstOrNull { it.id == id }?.name ?: id }
+                        val yrs = userProfile?.assignedYears.orEmpty()
+                        val crs = userProfile?.assignedCourseIds.orEmpty()
+                            .mapNotNull { id -> courses.firstOrNull { it.id == id }?.title ?: id }
+                        listOfNotNull(
+                            depts.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                            yrs.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                            crs.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                        ).joinToString(" • ")
+                    } else {
+                        listOfNotNull(
+                            userProfile?.departmentName?.takeIf { it.isNotBlank() },
+                            userProfile?.academicYear?.takeIf { it.isNotBlank() },
+                            userProfile?.sectionName?.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                    }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -479,20 +503,25 @@ fun SecurityConsoleScreen(
             )
         }
 
-        // Accounts & Role Management (ADMIN + SUPER_ADMIN)
-        if (userRole != UserRole.STUDENT) {
+        // Accounts & Role Management (ADMIN + SUPER_ADMIN only; hidden from STUDENT and DOCTOR)
+        if (userRole == UserRole.ADMIN || userRole == UserRole.SUPER_ADMIN) {
             item {
                 AccountsManagementCard(
                     currentRole = userRole,
                     currentUserId = currentUserId,
                     usersState = usersDirectoryState,
                     invitesState = roleInvitesState,
+                    departments = departments,
+                    courses = courses,
                     onInviteAccount = onInviteAccount,
                     onRevokeInvite = onRevokeInvite,
                     onPromoteUser = onPromoteUser,
                     onPromoteSuperAdmin = onPromoteSuperAdmin,
                     onDemoteAdmin = onDemoteAdmin,
                     onDemoteSuperAdmin = onDemoteSuperAdmin,
+                    onPromoteDoctor = onPromoteDoctor,
+                    onUpdateDoctorScope = onUpdateDoctorScope,
+                    onDemoteDoctor = onDemoteDoctor,
                     onToggleAccountDisabled = onToggleAccountDisabled,
                     onTimedBanUser = onTimedBanUser
                 )

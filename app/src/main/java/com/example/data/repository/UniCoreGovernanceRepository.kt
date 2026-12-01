@@ -245,7 +245,7 @@ class UniCoreGovernanceRepository(
                     (studentList + ownList).distinctBy { it.id }
                 }
             }
-            UserRole.STUDENT -> {
+            UserRole.DOCTOR, UserRole.STUDENT -> {
                 db.collection(path)
                     .whereEqualTo("senderUid", uid)
                     .snapshots()
@@ -270,7 +270,10 @@ class UniCoreGovernanceRepository(
     suspend fun inviteAccountByEmail(
         rawEmail: String,
         rawNameHint: String,
-        assignedRole: UserRole
+        assignedRole: UserRole,
+        assignedDepartmentIds: List<String> = emptyList(),
+        assignedYears: List<String> = emptyList(),
+        assignedCourseIds: List<String> = emptyList()
     ): Result<Unit> {
         val email = rawEmail.trim().lowercase(Locale.ROOT)
         if (email.length !in 3..120 || !emailRegex.matches(email)) {
@@ -288,18 +291,27 @@ class UniCoreGovernanceRepository(
                 auth.currentUser?.displayName ?: auth.currentUser?.email ?: uid
             ).take(80).ifBlank { uid }.let { if (it.length < 2) "Admin" else it }
 
-            db.collection("role_invites").document(email).set(
-                mapOf(
-                    "email" to email,
-                    "displayNameHint" to cleanHint,
-                    "assignedRole" to assignedRole.name,
-                    "invitedBy" to uid,
-                    "invitedByLabel" to inviterLabel,
-                    "status" to "PENDING",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val cleanDepts = assignedDepartmentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(30)
+            val cleanYears = assignedYears.map { InputValidator.sanitizeText(it).take(40) }.filter { it.isNotBlank() }.distinct().take(20)
+            val cleanCourses = assignedCourseIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(60)
+
+            val payload = mutableMapOf<String, Any>(
+                "email" to email,
+                "displayNameHint" to cleanHint,
+                "assignedRole" to assignedRole.name,
+                "invitedBy" to uid,
+                "invitedByLabel" to inviterLabel,
+                "status" to "PENDING",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (assignedRole == UserRole.DOCTOR) {
+                payload["assignedDepartmentIds"] = cleanDepts
+                payload["assignedYears"] = cleanYears
+                payload["assignedCourseIds"] = cleanCourses
+            }
+
+            db.collection("role_invites").document(email).set(payload).await()
 
             logAuditEvent(
                 action = "ACCOUNT_INVITED",
@@ -412,6 +424,183 @@ class UniCoreGovernanceRepository(
                 body = "Your UniCore role has been updated to Student.",
                 category = NotificationCategory.ROLE,
                 targetUid = targetUid
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun promoteUserToDoctor(
+        targetUser: UserProfile,
+        assignedDepartmentIds: List<String>,
+        assignedYears: List<String>,
+        assignedCourseIds: List<String> = emptyList()
+    ): Result<Unit> {
+        val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+        }
+        val doctorPath = "doctors/$cleanUid"
+        return try {
+            val uid = requireUserId()
+            val cleanDepts = assignedDepartmentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(30)
+            val cleanYears = assignedYears.map { InputValidator.sanitizeText(it).take(40) }.filter { it.isNotBlank() }.distinct().take(20)
+            val cleanCourses = assignedCourseIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(60)
+            val piiEmail = runCatching {
+                db.collection("users").document(cleanUid).collection("private").document("pii").get().await()
+                    .getString("email")
+            }.getOrNull()?.takeIf { it.length in 3..120 } ?: "${cleanUid.take(12)}@unicore.edu"
+
+            db.collection("doctors").document(cleanUid).set(
+                mapOf(
+                    "userId" to cleanUid,
+                    "email" to piiEmail,
+                    "grantedBy" to uid,
+                    "assignedDepartmentIds" to cleanDepts,
+                    "assignedYears" to cleanYears,
+                    "assignedCourseIds" to cleanCourses,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            db.collection("users").document(cleanUid).update(
+                mapOf(
+                    "role" to UserRole.DOCTOR.name,
+                    "assignedDepartmentIds" to cleanDepts,
+                    "assignedYears" to cleanYears,
+                    "assignedCourseIds" to cleanCourses,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            logAuditEvent(
+                action = "ROLE_CHANGED",
+                severity = AuditSeverity.HIGH,
+                targetPath = doctorPath,
+                details = "Assigned DOCTOR role & scope to ${targetUser.displayName}."
+            )
+            sendNotification(
+                title = "Doctor Access Granted",
+                body = "Your UniCore account now has Doctor teaching access for assigned classes.",
+                category = NotificationCategory.ROLE,
+                targetUid = cleanUid
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, doctorPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDoctorScope(
+        targetUser: UserProfile,
+        assignedDepartmentIds: List<String>,
+        assignedYears: List<String>,
+        assignedCourseIds: List<String> = emptyList()
+    ): Result<Unit> {
+        val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+        }
+        val doctorPath = "doctors/$cleanUid"
+        return try {
+            val uid = requireUserId()
+            val cleanDepts = assignedDepartmentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(30)
+            val cleanYears = assignedYears.map { InputValidator.sanitizeText(it).take(40) }.filter { it.isNotBlank() }.distinct().take(20)
+            val cleanCourses = assignedCourseIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(60)
+
+            val docRef = db.collection("doctors").document(cleanUid)
+            val existingDoc = runCatching { docRef.get().await() }.getOrNull()
+            if (existingDoc != null && existingDoc.exists()) {
+                docRef.update(
+                    mapOf(
+                        "assignedDepartmentIds" to cleanDepts,
+                        "assignedYears" to cleanYears,
+                        "assignedCourseIds" to cleanCourses,
+                        "grantedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val piiEmail = runCatching {
+                    db.collection("users").document(cleanUid).collection("private").document("pii").get().await()
+                        .getString("email")
+                }.getOrNull()?.takeIf { it.length in 3..120 } ?: "${cleanUid.take(12)}@unicore.edu"
+                docRef.set(
+                    mapOf(
+                        "userId" to cleanUid,
+                        "email" to piiEmail,
+                        "grantedBy" to uid,
+                        "assignedDepartmentIds" to cleanDepts,
+                        "assignedYears" to cleanYears,
+                        "assignedCourseIds" to cleanCourses,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            db.collection("users").document(cleanUid).update(
+                mapOf(
+                    "role" to UserRole.DOCTOR.name,
+                    "assignedDepartmentIds" to cleanDepts,
+                    "assignedYears" to cleanYears,
+                    "assignedCourseIds" to cleanCourses,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            logAuditEvent(
+                action = "ROLE_CHANGED",
+                severity = AuditSeverity.INFO,
+                targetPath = doctorPath,
+                details = "Updated Doctor scope for ${targetUser.displayName}."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, doctorPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun demoteDoctorToStudent(targetUid: String): Result<Unit> {
+        val cleanUid = when (val r = InputValidator.validateId(targetUid)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+        }
+        val docPath = "doctors/$cleanUid"
+        return try {
+            requireUserId()
+            runCatching { db.collection("doctors").document(cleanUid).delete().await() }
+            db.collection("users").document(cleanUid).update(
+                mapOf(
+                    "role" to UserRole.STUDENT.name,
+                    "assignedDepartmentIds" to emptyList<String>(),
+                    "assignedYears" to emptyList<String>(),
+                    "assignedCourseIds" to emptyList<String>(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditEvent(
+                action = "ROLE_CHANGED",
+                severity = AuditSeverity.HIGH,
+                targetPath = docPath,
+                details = "Updated Doctor $cleanUid back to STUDENT."
+            )
+            sendNotification(
+                title = "Role Updated",
+                body = "Your UniCore role has been updated to Student.",
+                category = NotificationCategory.ROLE,
+                targetUid = cleanUid
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -886,7 +1075,11 @@ class UniCoreGovernanceRepository(
                 .ifBlank { "UniCore User" }
                 .let { if (it.length < 2) "User" else it }
 
-            val safeSenderRole = if (senderRole == UserRole.ADMIN) UserRole.ADMIN.name else UserRole.STUDENT.name
+            val safeSenderRole = when (senderRole) {
+                UserRole.ADMIN -> UserRole.ADMIN.name
+                UserRole.DOCTOR -> UserRole.DOCTOR.name
+                else -> UserRole.STUDENT.name
+            }
             val payload = mutableMapOf<String, Any>(
                 "channel" to channel.name,
                 "senderUid" to uid,

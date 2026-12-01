@@ -36,16 +36,19 @@ import {
 import {
   deleteSupportMessage,
   demoteAdminToStudent,
+  demoteDoctorToStudent,
   demoteSuperAdminToAdmin,
   inviteAccountByEmail,
   normalizeUserRole,
   promoteUserToAdmin,
+  promoteUserToDoctor,
   promoteUserToSuperAdmin,
   replyToSupportMessage,
   revokeInvite,
   sendSupportMessage,
   setUserAccountDisabled,
   setUserTimedBan,
+  updateDoctorScope,
   updateSystemSettingsAsSuperAdmin
 } from '../data/firestoreService';
 
@@ -67,6 +70,8 @@ export default function AccountConsoleView({
   onSetSoundEnabled,
   onTestSound,
   onOpenPlacementModal,
+  departments = [],
+  courses = [],
   usersDirectory,
   roleInvites,
   supportMessages,
@@ -80,6 +85,7 @@ export default function AccountConsoleView({
   const [showComposeSupport, setShowComposeSupport] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
   const [banTargetUser, setBanTargetUser] = useState(null);
+  const [doctorScopeTarget, setDoctorScopeTarget] = useState(null); // { user, mode: 'PROMOTE' | 'EDIT' }
   const [zoomImageUrl, setZoomImageUrl] = useState(null);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [userSearch, setUserSearch] = useState('');
@@ -109,7 +115,11 @@ export default function AccountConsoleView({
       ? strings.roleSuperAdmin
       : userRole === 'ADMIN'
         ? strings.roleAdmin
-        : strings.roleStudent;
+        : userRole === 'DOCTOR'
+          ? strings.roleDoctor
+          : strings.roleStudent;
+
+  const isGovernanceAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -176,6 +186,25 @@ export default function AccountConsoleView({
             </span>
           )}
         </div>
+
+        {userRole === 'DOCTOR' ? (
+          <div className="m3-subsurface" style={{ gap: '4px' }}>
+            <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--primary)' }}>
+              {strings.doctorScopeLabel}
+            </div>
+            <div className="muted" style={{ fontSize: '0.82rem' }}>
+              {[
+                ...(userProfile?.assignedYears || []),
+                ...(userProfile?.assignedDepartmentIds || []).map(
+                  (id) => departments.find((d) => d.id === id)?.name || id
+                ),
+                ...(userProfile?.assignedCourseIds || []).map(
+                  (id) => courses.find((c) => c.id === id)?.title || id
+                )
+              ].join(' • ') || strings.unassignedDept}
+            </div>
+          </div>
+        ) : null}
 
         {userRole !== 'STUDENT' ? (
           <button type="button" className="btn btn-outlined" onClick={onSignOut}>
@@ -305,8 +334,8 @@ export default function AccountConsoleView({
         )}
       </div>
 
-      {/* Accounts & Role Management (Admin + Super Admin) */}
-      {userRole !== 'STUDENT' ? (
+      {/* Accounts & Role Management (Admin + Super Admin ONLY) */}
+      {isGovernanceAdmin ? (
         <div className="m3-card">
           <div className="row-between" style={{ flexWrap: 'wrap' }}>
             <div className="row-gap">
@@ -325,29 +354,34 @@ export default function AccountConsoleView({
               <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>
                 {strings.pendingInvitesTitle} ({roleInvites.length})
               </div>
-              {roleInvites.map((invite) => (
-                <div key={invite.email} className="m3-subsurface" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontWeight: 700 }}>
-                      {invite.displayNameHint} • {invite.assignedRole}
+              {roleInvites.map((invite) => {
+                const invRole = normalizeUserRole(invite.assignedRole);
+                const canRevoke =
+                  userRole === 'SUPER_ADMIN' || invRole === 'STUDENT' || invRole === 'DOCTOR';
+                return (
+                  <div key={invite.email} className="m3-subsurface" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div>
+                      <div style={{ fontWeight: 700 }}>
+                        {invite.displayNameHint} • {invite.assignedRole}
+                      </div>
+                      <div className="muted" style={{ fontSize: '0.82rem' }}>
+                        {invite.email} • {invite.status === 'CLAIMED' ? strings.claimedStatus : strings.pendingStatus}
+                      </div>
                     </div>
-                    <div className="muted" style={{ fontSize: '0.82rem' }}>
-                      {invite.email} • {invite.status === 'CLAIMED' ? strings.claimedStatus : strings.pendingStatus}
-                    </div>
+                    {canRevoke ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ color: 'var(--error)' }}
+                        onClick={() => revokeInvite(db, auth, invite.email).catch((e) => onShowToast(e.message))}
+                        title={strings.revokeInvite}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    ) : null}
                   </div>
-                  {(userRole === 'SUPER_ADMIN' || invite.assignedRole === 'STUDENT') ? (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ color: 'var(--error)' }}
-                      onClick={() => revokeInvite(db, auth, invite.email).catch((e) => onShowToast(e.message))}
-                      title={strings.revokeInvite}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  ) : null}
-                </div>
-              ))}
+                );
+              })}
             </>
           ) : null}
 
@@ -379,14 +413,20 @@ export default function AccountConsoleView({
             const canBanTarget =
               u.userId !== currentUserId &&
               targetNormRole !== 'SUPER_ADMIN' &&
-              (userRole === 'SUPER_ADMIN' || targetNormRole === 'STUDENT');
+              (userRole === 'SUPER_ADMIN' || targetNormRole === 'STUDENT' || targetNormRole === 'DOCTOR');
+            const canManageDoctorTarget =
+              u.userId !== currentUserId &&
+              isGovernanceAdmin &&
+              (targetNormRole === 'STUDENT' || targetNormRole === 'DOCTOR');
 
             const rLabel =
               targetNormRole === 'SUPER_ADMIN'
                 ? strings.roleSuperAdmin
                 : targetNormRole === 'ADMIN'
                   ? strings.roleAdmin
-                  : strings.roleStudent;
+                  : targetNormRole === 'DOCTOR'
+                    ? strings.roleDoctor
+                    : strings.roleStudent;
             return (
               <div
                 key={u.userId}
@@ -415,7 +455,7 @@ export default function AccountConsoleView({
                   </span>
                 </div>
 
-                {(canBanTarget || (userRole === 'SUPER_ADMIN' && u.userId !== currentUserId)) ? (
+                {(canBanTarget || canManageDoctorTarget || (userRole === 'SUPER_ADMIN' && u.userId !== currentUserId)) ? (
                   <div className="chip-row">
                     {canBanTarget ? (
                       <button
@@ -426,6 +466,35 @@ export default function AccountConsoleView({
                         <Clock size={15} />
                         <span>{isTimedBanned ? strings.unbanUserAction : strings.banUserAction}</span>
                       </button>
+                    ) : null}
+
+                    {canManageDoctorTarget && targetNormRole === 'STUDENT' ? (
+                      <button
+                        type="button"
+                        className="btn btn-tonal"
+                        onClick={() => setDoctorScopeTarget({ user: u, mode: 'PROMOTE' })}
+                      >
+                        {strings.promoteToDoctor}
+                      </button>
+                    ) : null}
+
+                    {canManageDoctorTarget && targetNormRole === 'DOCTOR' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-tonal"
+                          onClick={() => setDoctorScopeTarget({ user: u, mode: 'EDIT' })}
+                        >
+                          {strings.editDoctorScopeAction}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outlined"
+                          onClick={() => demoteDoctorToStudent(db, auth, u.userId).catch((e) => onShowToast(e.message))}
+                        >
+                          {strings.demoteToStudent}
+                        </button>
+                      </>
                     ) : null}
 
                     {userRole === 'SUPER_ADMIN' && u.userId !== currentUserId ? (
@@ -651,12 +720,37 @@ export default function AccountConsoleView({
         <InviteModal
           strings={strings}
           isSuperAdmin={userRole === 'SUPER_ADMIN'}
+          departments={departments}
+          courses={courses}
           onClose={() => setShowInviteModal(false)}
           onSubmit={async (payload) => {
             try {
               await inviteAccountByEmail(db, auth, payload);
               setShowInviteModal(false);
               onShowToast(strings.addAccountAction);
+            } catch (err) {
+              onShowToast(err.message);
+            }
+          }}
+        />
+      ) : null}
+
+      {doctorScopeTarget ? (
+        <DoctorScopeModal
+          strings={strings}
+          target={doctorScopeTarget}
+          departments={departments}
+          courses={courses}
+          onClose={() => setDoctorScopeTarget(null)}
+          onConfirm={async (scope) => {
+            try {
+              if (doctorScopeTarget.mode === 'PROMOTE') {
+                await promoteUserToDoctor(db, auth, doctorScopeTarget.user, scope);
+              } else {
+                await updateDoctorScope(db, auth, doctorScopeTarget.user, scope);
+              }
+              setDoctorScopeTarget(null);
+              onShowToast(strings.savePolicyButton);
             } catch (err) {
               onShowToast(err.message);
             }
@@ -753,7 +847,7 @@ export default function AccountConsoleView({
 
 function SupportInboxContent({ strings, userRole, currentUserId, messages, onReply, onDelete, onZoomImage }) {
   const canDelete = userRole === 'SUPER_ADMIN';
-  if (userRole === 'STUDENT') {
+  if (userRole === 'STUDENT' || userRole === 'DOCTOR') {
     return (
       <>
         <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{strings.mySentMessagesTitle}</div>
@@ -1049,19 +1143,151 @@ function SuperAdminConnectionModal({ strings, language, onClose, onSaved, onShow
   );
 }
 
-function InviteModal({ strings, isSuperAdmin, onClose, onSubmit }) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [role, setRole] = useState('STUDENT');
+function ScopeSelector({ strings, departments = [], courses = [], deptIds, setDeptIds, years, setYears, courseIds, setCourseIds }) {
+  const allYears = useMemo(() => {
+    const s = new Set(['الفرقة الأولى', 'الفرقة الثانية', 'الفرقة الثالثة', 'الفرقة الرابعة']);
+    departments.forEach((d) => (d.years || []).forEach((y) => s.add(y)));
+    return Array.from(s);
+  }, [departments]);
+
+  const toggle = (list, setList, val) => {
+    setList(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  };
+
+  return (
+    <div className="m3-subsurface" style={{ gap: '8px' }}>
+      <span className="field-label">{strings.doctorScopeLabel}</span>
+
+      {departments.length > 0 ? (
+        <div className="chip-scroll">
+          {departments.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              className={`m3-chip ${deptIds.includes(d.id) ? 'selected' : ''}`}
+              onClick={() => toggle(deptIds, setDeptIds, d.id)}
+            >
+              {d.name}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="chip-scroll">
+        {allYears.map((yr) => (
+          <button
+            key={yr}
+            type="button"
+            className={`m3-chip ${years.includes(yr) ? 'selected' : ''}`}
+            onClick={() => toggle(years, setYears, yr)}
+          >
+            {yr}
+          </button>
+        ))}
+      </div>
+
+      {courses.length > 0 ? (
+        <div className="chip-scroll">
+          {courses.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`m3-chip ${courseIds.includes(c.id) ? 'selected' : ''}`}
+              onClick={() => toggle(courseIds, setCourseIds, c.id)}
+            >
+              {c.title}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DoctorScopeModal({ strings, target, departments, courses, onClose, onConfirm }) {
+  const [deptIds, setDeptIds] = useState(
+    Array.isArray(target.user?.assignedDepartmentIds) ? target.user.assignedDepartmentIds : []
+  );
+  const [years, setYears] = useState(
+    Array.isArray(target.user?.assignedYears) ? target.user.assignedYears : []
+  );
+  const [courseIds, setCourseIds] = useState(
+    Array.isArray(target.user?.assignedCourseIds) ? target.user.assignedCourseIds : []
+  );
+  const hasAny = deptIds.length + years.length + courseIds.length > 0;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <form
         className="modal-panel"
+        style={{ maxWidth: '580px' }}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmit({ rawEmail: email, rawNameHint: name, assignedRole: role });
+          if (!hasAny) return;
+          onConfirm({
+            assignedDepartmentIds: deptIds,
+            assignedYears: years,
+            assignedCourseIds: courseIds
+          });
+        }}
+      >
+        <h3 style={{ margin: 0 }}>
+          {target.mode === 'PROMOTE' ? strings.promoteToDoctor : strings.editDoctorScopeAction}: {target.user?.displayName}
+        </h3>
+        <ScopeSelector
+          strings={strings}
+          departments={departments}
+          courses={courses}
+          deptIds={deptIds}
+          setDeptIds={setDeptIds}
+          years={years}
+          setYears={setYears}
+          courseIds={courseIds}
+          setCourseIds={setCourseIds}
+        />
+        {!hasAny ? (
+          <div style={{ color: 'var(--error)', fontSize: '0.82rem' }}>{strings.doctorScopeRequiredError}</div>
+        ) : null}
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>
+            {strings.cancelAction}
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!hasAny}>
+            {strings.savePolicyButton}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function InviteModal({ strings, isSuperAdmin, departments = [], courses = [], onClose, onSubmit }) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState('STUDENT');
+  const [deptIds, setDeptIds] = useState([]);
+  const [years, setYears] = useState([]);
+  const [courseIds, setCourseIds] = useState([]);
+
+  const doctorScopeValid = role !== 'DOCTOR' || deptIds.length + years.length + courseIds.length > 0;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-panel"
+        style={{ maxWidth: '560px' }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit({
+            rawEmail: email,
+            rawNameHint: name,
+            assignedRole: role,
+            assignedDepartmentIds: role === 'DOCTOR' ? deptIds : [],
+            assignedYears: role === 'DOCTOR' ? years : [],
+            assignedCourseIds: role === 'DOCTOR' ? courseIds : []
+          });
         }}
       >
         <h3 style={{ margin: 0 }}>{strings.addAccountAction}</h3>
@@ -1081,13 +1307,20 @@ function InviteModal({ strings, isSuperAdmin, onClose, onSubmit }) {
           />
         </div>
         <span className="field-label">{strings.selectRoleLabel}</span>
-        <div className="row-gap">
+        <div className="row-gap" style={{ flexWrap: 'wrap' }}>
           <button
             type="button"
             className={`m3-chip ${role === 'STUDENT' ? 'selected' : ''}`}
             onClick={() => setRole('STUDENT')}
           >
             {strings.roleStudent}
+          </button>
+          <button
+            type="button"
+            className={`m3-chip ${role === 'DOCTOR' ? 'selected' : ''}`}
+            onClick={() => setRole('DOCTOR')}
+          >
+            {strings.roleDoctor}
           </button>
           {isSuperAdmin ? (
             <>
@@ -1108,11 +1341,29 @@ function InviteModal({ strings, isSuperAdmin, onClose, onSubmit }) {
             </>
           ) : null}
         </div>
+        {role === 'DOCTOR' ? (
+          <>
+            <ScopeSelector
+              strings={strings}
+              departments={departments}
+              courses={courses}
+              deptIds={deptIds}
+              setDeptIds={setDeptIds}
+              years={years}
+              setYears={setYears}
+              courseIds={courseIds}
+              setCourseIds={setCourseIds}
+            />
+            {!doctorScopeValid ? (
+              <div style={{ color: 'var(--error)', fontSize: '0.8rem' }}>{strings.doctorScopeRequiredError}</div>
+            ) : null}
+          </>
+        ) : null}
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>
             {strings.cancelAction}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!email.trim() || !name.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={!email.trim() || !name.trim() || !doctorScopeValid}>
             {strings.addAccountAction}
           </button>
         </div>
