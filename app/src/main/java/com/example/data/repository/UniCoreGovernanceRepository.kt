@@ -1205,18 +1205,44 @@ class UniCoreGovernanceRepository(
         return "${base}_s_$hex".take(128)
     }
 
-    fun observeChatMessages(roomId: String): Flow<List<StudyChatMessage>> = flow {
+    fun observeChatMessages(
+        roomId: String,
+        isStaff: Boolean = false,
+        studentYear: String = "",
+        studentSection: String = ""
+    ): Flow<List<StudyChatMessage>> = flow {
         val uid = requireUserId()
         val safeRoomId = if (roomId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) roomId else "general"
         val path = "chat_rooms/$safeRoomId/messages"
-        emitAll(
+        val cleanYear = studentYear.trim()
+        val cleanSection = studentSection.trim()
+        if (!isStaff && (safeRoomId == "general" || cleanYear.isBlank() || cleanSection.isBlank())) {
+            emit(emptyList())
+            return@flow
+        }
+        val query: Query = if (isStaff) {
             db.collection("chat_rooms").document(safeRoomId).collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(80)
-                .snapshots()
+        } else {
+            db.collection("chat_rooms").document(safeRoomId).collection("messages")
+                .whereEqualTo("academicYear", cleanYear)
+                .whereEqualTo("sectionName", cleanSection)
+        }
+        emitAll(
+            query.snapshots()
                 .map { snap ->
-                    snap.toObjects(StudyChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .reversed()
+                    val items = snap.toObjects(
+                        StudyChatMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (isStaff) {
+                        items.reversed()
+                    } else {
+                        items
+                            .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                            .takeLast(80)
+                    }
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
@@ -1267,8 +1293,11 @@ class UniCoreGovernanceRepository(
             if (!academicYear.isNullOrBlank()) {
                 payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
             }
-            if (!sectionName.isNullOrBlank() && !sectionName.equals("ALL", ignoreCase = true)) {
-                payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
+            val cleanSec = sectionName?.trim()?.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) }
+            payload["sectionName"] = if (cleanSec != null) {
+                InputValidator.sanitizeText(cleanSec).take(40).ifBlank { "ALL" }
+            } else {
+                "ALL"
             }
             if (attachment != null) {
                 payload["attachmentBase64"] = attachment.base64

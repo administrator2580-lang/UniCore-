@@ -1458,10 +1458,9 @@ service cloud.firestore {
           ('academicYear' in resource.data) &&
           userHasAcademicYear() &&
           resource.data.academicYear == userAcademicYear() &&
-          (
-            !('sectionName' in resource.data) ||
-            resource.data.sectionName == 'ALL' ||
-            (userHasSectionName() && resource.data.sectionName == userSectionName())
+          ('sectionName' in resource.data) && (
+            (userHasSectionName() && (resource.data.sectionName == userSectionName() || resource.data.sectionName == 'ALL')) ||
+            (!userHasSectionName() && resource.data.sectionName == 'ALL')
           )
         ) || isStaff()
       );

@@ -121,19 +121,25 @@ export default function ChatView({
       .join(' • ');
   }, [isStudentLocked, userProfile]);
 
+  const isAdmin = userRole !== 'STUDENT';
+  const studentYear = userProfile?.academicYear || '';
+  const studentSection = userProfile?.sectionName || '';
+
   useEffect(() => {
     if (chatTab !== 'ROOMS') return undefined;
+    if (!isAdmin && (!userProfile?.placementCompleted || !studentYear || !studentSection || roomId === 'general' || roomId === 'uni')) {
+      setMessages([]);
+      return undefined;
+    }
     const unsub = subscribeChatMessages(
       db,
       roomId,
+      { isStaff: isAdmin, studentYear, studentSection },
       (list) => setMessages(list),
       (err) => onShowToast(err.message)
     );
     return () => unsub();
-  }, [db, roomId, chatTab]);
-
-  const isAdmin = userRole !== 'STUDENT';
-  const studentYear = userProfile?.academicYear || '';
+  }, [db, roomId, chatTab, isAdmin, userProfile?.placementCompleted, studentYear, studentSection]);
 
   useEffect(() => {
     if (chatTab !== 'SECTION') return undefined;

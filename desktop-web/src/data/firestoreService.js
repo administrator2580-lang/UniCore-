@@ -1941,19 +1941,57 @@ export function buildChatRoomId(departmentId, yearIndex, sectionName = null) {
   return `dept_${cleanDept}_y_${yearIndex}_s_${hex}`.slice(0, 128);
 }
 
-export function subscribeChatMessages(db, roomId, onData, onError) {
-  const q = query(
-    collection(db, 'chat_rooms', roomId, 'messages'),
-    orderBy('createdAt', 'desc'),
-    limit(80)
-  );
+export function subscribeChatMessages(
+  db,
+  roomId,
+  scopeOrOnData,
+  onDataOrOnError,
+  maybeOnError
+) {
+  let scope = { isStaff: true, studentYear: '', studentSection: '' };
+  let onData = scopeOrOnData;
+  let onError = onDataOrOnError;
+  if (typeof scopeOrOnData === 'object' && scopeOrOnData !== null) {
+    scope = scopeOrOnData;
+    onData = onDataOrOnError;
+    onError = maybeOnError;
+  }
+
+  const isStaff = Boolean(scope.isStaff);
+  const cleanYear = sanitizeText(scope.studentYear || '').slice(0, 40);
+  const cleanSection = sanitizeText(scope.studentSection || '').slice(0, 40);
+
+  if (!isStaff && (roomId === 'general' || !cleanYear || !cleanSection)) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = isStaff
+    ? query(
+        collection(db, 'chat_rooms', roomId, 'messages'),
+        orderBy('createdAt', 'desc'),
+        limit(80)
+      )
+    : query(
+        collection(db, 'chat_rooms', roomId, 'messages'),
+        where('academicYear', '==', cleanYear),
+        where('sectionName', '==', cleanSection)
+      );
+
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .reverse();
-      onData(list);
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (isStaff) {
+        onData(list.reverse());
+      } else {
+        list.sort((a, b) => {
+          const ta = a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+          const tb = b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+          return ta - tb;
+        });
+        onData(list.slice(-80));
+      }
     },
     onError
   );
@@ -1987,7 +2025,7 @@ export async function sendChatMessage(
   if (departmentName) payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   if (academicYear) payload.academicYear = sanitizeText(academicYear).slice(0, 40);
   const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
-  if (cleanSection) payload.sectionName = cleanSection;
+  payload.sectionName = cleanSection && cleanSection.toUpperCase() !== 'ALL' ? cleanSection : 'ALL';
 
   if (imageFile) {
     const compressed = await compressImageFileToBase64(imageFile, 640_000, 1280);
@@ -2590,16 +2628,20 @@ export function subscribeSectionMessages(db, isAdmin, studentYear, onData, onErr
     ? query(collection(db, 'section_messages'), orderBy('createdAt', 'desc'), limit(120))
     : query(
         collection(db, 'section_messages'),
-        where('academicYear', '==', cleanYear),
-        orderBy('createdAt', 'desc'),
-        limit(120)
+        where('academicYear', '==', cleanYear)
       );
   return onSnapshot(
     q,
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
+        .sort((a, b) => {
+          const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+          if (pinDiff !== 0) return pinDiff;
+          const ta = a.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+          const tb = b.createdAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+          return tb - ta;
+        });
       onData(list);
     },
     onError

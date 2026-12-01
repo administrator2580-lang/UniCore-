@@ -373,11 +373,60 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
+    private data class ChatQueryParams(
+        val active: Boolean,
+        val role: UserRole,
+        val profile: UserProfile?,
+        val roomId: String,
+        val departments: List<AcademicDepartment>
+    )
+
     val chatMessagesState: StateFlow<UiState<List<StudyChatMessage>>> =
-        combine(isActiveSessionFlow, _selectedChatRoomId) { active, roomId -> active to roomId }
-            .flatMapLatest { (active, roomId) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else governance.observeChatMessages(roomId).asUiState("chat_$roomId")
+        combine(
+            isActiveSessionFlow,
+            _userRole,
+            userProfile,
+            _selectedChatRoomId,
+            departmentsState
+        ) { active, role, profile, roomId, deptsUi ->
+            ChatQueryParams(
+                active = active,
+                role = role,
+                profile = profile,
+                roomId = roomId,
+                departments = (deptsUi as? UiState.Success)?.data.orEmpty()
+            )
+        }
+            .flatMapLatest { params ->
+                if (!params.active) {
+                    flowOf(UiState.Success(emptyList()))
+                } else if (params.role == UserRole.STUDENT) {
+                    val p = params.profile
+                    val year = p?.academicYear?.trim().orEmpty()
+                    val section = p?.sectionName?.trim().orEmpty()
+                    val lockedRoom = if (p?.placementCompleted == true && year.isNotBlank()) {
+                        resolveStudentLockedChatRoomId(p, params.departments)
+                    } else {
+                        ""
+                    }
+                    if (p?.placementCompleted != true || year.isBlank() || section.isBlank() || lockedRoom.isBlank() || lockedRoom == "general") {
+                        flowOf(UiState.Success(emptyList()))
+                    } else {
+                        governance.observeChatMessages(
+                            roomId = lockedRoom,
+                            isStaff = false,
+                            studentYear = year,
+                            studentSection = section
+                        ).asUiState("chat_$lockedRoom")
+                    }
+                } else {
+                    governance.observeChatMessages(
+                        roomId = params.roomId,
+                        isStaff = true,
+                        studentYear = "",
+                        studentSection = ""
+                    ).asUiState("chat_${params.roomId}")
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -1530,7 +1579,15 @@ class UniCoreViewModel(
 
     fun deleteChatMessage(roomId: String, messageId: String) {
         viewModelScope.launch {
-            val res = governance.deleteChatMessage(roomId, messageId)
+            val profile = userProfile.value
+            val isLockedStudent = _userRole.value == UserRole.STUDENT && profile?.placementCompleted == true
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val targetRoomId = if (isLockedStudent && profile != null) {
+                resolveStudentLockedChatRoomId(profile, depts)
+            } else {
+                roomId
+            }
+            val res = governance.deleteChatMessage(targetRoomId, messageId)
             res.onFailure { err ->
                 _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not delete chat message.")
             }

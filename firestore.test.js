@@ -1190,13 +1190,14 @@ test("17. Flexible Super Admin grants, manual super_admin role recognition, and 
     })
   );
 
-  // Invited user claims SUPER_ADMIN role
+  // Invited user CANNOT self-assign super_admins or create a SUPER_ADMIN profile directly;
+  // only an existing Super Admin can assign elevated roles
   const newSuperDb = testEnv.authenticatedContext("new_super_uid", {
     email: "newsuper@unicore.edu",
     email_verified: true,
   }).firestore();
 
-  await assertSucceeds(
+  await assertFails(
     newSuperDb.collection("super_admins").doc("new_super_uid").set({
       userId: "new_super_uid",
       email: "newsuper@unicore.edu",
@@ -1204,8 +1205,29 @@ test("17. Flexible Super Admin grants, manual super_admin role recognition, and 
       updatedAt: pastDate(),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     newSuperDb.collection("users").doc("new_super_uid").set({
+      userId: "new_super_uid",
+      displayName: "New Super",
+      role: "SUPER_ADMIN",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-11-27",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  await assertSucceeds(
+    superDb.collection("super_admins").doc("new_super_uid").set({
+      userId: "new_super_uid",
+      email: "newsuper@unicore.edu",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("users").doc("new_super_uid").set({
       userId: "new_super_uid",
       displayName: "New Super",
       role: "SUPER_ADMIN",
@@ -1832,7 +1854,7 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
       createdAt: pastDate(),
     })
   );
-  // Bob CAN write to his own Section 2 chat room and Alice CANNOT read it
+  // Bob CAN write to his own Section 2 chat room and query it with scoped filters; Alice CANNOT read it
   await assertSucceeds(
     bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_ok").set({
       roomId: "dept_re_y_0_s_sec2",
@@ -1846,7 +1868,27 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
       createdAt: pastDate(),
     })
   );
+  await assertSucceeds(
+    bobDb
+      .collection("chat_rooms")
+      .doc("dept_re_y_0_s_sec2")
+      .collection("messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 2")
+      .get()
+  );
+  // Unfiltered student query is rejected by static query validation
+  await assertFails(bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
   await assertFails(aliceDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
+  await assertFails(
+    aliceDb
+      .collection("chat_rooms")
+      .doc("dept_re_y_0_s_sec2")
+      .collection("messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 2")
+      .get()
+  );
 
   // Super Admin CAN delete any chat message
   await assertSucceeds(
