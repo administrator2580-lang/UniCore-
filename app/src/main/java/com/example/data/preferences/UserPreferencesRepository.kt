@@ -35,14 +35,14 @@ enum class AppThemeMode {
 
     companion object {
         fun fromRaw(raw: String?): AppThemeMode {
-            return entries.firstOrNull { it.name == raw } ?: SYSTEM
+            return entries.firstOrNull { it.name == raw } ?: DARK
         }
     }
 }
 
 data class UserPreferences(
     val language: AppLanguage = if (Locale.getDefault().language == "ar") AppLanguage.ARABIC else AppLanguage.ENGLISH,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val systemNotificationsEnabled: Boolean = true,
     val notificationSoundEnabled: Boolean = true,
     val readNotificationIds: Set<String> = emptySet(),

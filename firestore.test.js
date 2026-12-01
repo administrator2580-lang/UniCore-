@@ -620,7 +620,7 @@ test("10. Super Admin manages settings & roles; duplicate quiz attempt & future 
   );
 });
 
-test("11. Role invites RBAC: Admin can invite students only; SuperAdmin can invite admins and users claim safely", async () => {
+test("11. Role protection RBAC: Only Super Admin can manage role_invites or assign/modify roles", async () => {
   await seedRolesAndBaseData();
   const superDb = testEnv
     .authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true })
@@ -632,8 +632,8 @@ test("11. Role invites RBAC: Admin can invite students only; SuperAdmin can invi
     .authenticatedContext(STUDENT_A, { email: "alice@unicore.edu", email_verified: true })
     .firestore();
 
-  // Admin CAN invite a Student
-  await assertSucceeds(
+  // Regular Admin CANNOT create invites or assign/change roles
+  await assertFails(
     adminDb.collection("role_invites").doc("new_student@unicore.edu").set({
       email: "new_student@unicore.edu",
       displayNameHint: "New Student",
@@ -645,26 +645,35 @@ test("11. Role invites RBAC: Admin can invite students only; SuperAdmin can invi
       updatedAt: pastDate(),
     })
   );
-
-  // Regular Admin CANNOT invite an ADMIN
   await assertFails(
-    adminDb.collection("role_invites").doc("sneaky_admin@unicore.edu").set({
-      email: "sneaky_admin@unicore.edu",
-      displayNameHint: "Sneaky Admin",
-      assignedRole: "ADMIN",
-      invitedBy: ADMIN_UID,
-      invitedByLabel: "Dr. Carol",
-      status: "PENDING",
+    adminDb.collection("users").doc(STUDENT_A).update({
+      role: "DOCTOR",
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    adminDb.collection("users").doc(STUDENT_A).update({
+      role: "ADMIN",
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT read/list invites or self-create with non-student role
+  await assertFails(aliceDb.collection("role_invites").get());
+  await assertFails(
+    testEnv.authenticatedContext("sneaky_doc").firestore().collection("users").doc("sneaky_doc").set({
+      userId: "sneaky_doc",
+      displayName: "Sneaky Doctor",
+      role: "DOCTOR",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-01",
       createdAt: pastDate(),
       updatedAt: pastDate(),
     })
   );
 
-  // Student CANNOT read/list invites or create invites
-  await assertFails(aliceDb.collection("role_invites").get());
-  await assertFails(aliceDb.collection("role_invites").doc("new_student@unicore.edu").get());
-
-  // Super Admin CAN invite an ADMIN
+  // Super Admin CAN create role_invites and update any user's role directly
   await assertSucceeds(
     superDb.collection("role_invites").doc("dr_tarek@unicore.edu").set({
       email: "dr_tarek@unicore.edu",
@@ -677,25 +686,18 @@ test("11. Role invites RBAC: Admin can invite students only; SuperAdmin can invi
       updatedAt: pastDate(),
     })
   );
-
-  // Invited Admin signs in with verified email and claims invite + creates admin doc
-  const tarekDb = testEnv
-    .authenticatedContext("tarek_uid", { email: "Dr_Tarek@unicore.edu", email_verified: true })
-    .firestore();
-  await assertSucceeds(tarekDb.collection("role_invites").doc("dr_tarek@unicore.edu").get());
   await assertSucceeds(
-    tarekDb.collection("admins").doc("tarek_uid").set({
-      userId: "tarek_uid",
-      email: "dr_tarek@unicore.edu",
+    superDb.collection("admins").doc(STUDENT_B).set({
+      userId: STUDENT_B,
+      email: "bob@unicore.edu",
       grantedBy: SUPER_ADMIN_UID,
       createdAt: pastDate(),
       updatedAt: pastDate(),
     })
   );
   await assertSucceeds(
-    tarekDb.collection("role_invites").doc("dr_tarek@unicore.edu").update({
-      status: "CLAIMED",
-      claimedByUid: "tarek_uid",
+    superDb.collection("users").doc(STUDENT_B).update({
+      role: "ADMIN",
       updatedAt: pastDate(500),
     })
   );
@@ -1852,19 +1854,22 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
   );
 });
 
-test("24. Doctor role invites, scoped teaching permissions, governance isolation, and student progress tracking", async () => {
+test("24. Doctor role assigned strictly by Super Admin, scoped teaching permissions, governance isolation, and student progress tracking", async () => {
   await seedRolesAndBaseData();
   const DOCTOR_UID = "doctor_omar";
   const DOCTOR_EMAIL = "omar.doctor@unicore.edu";
   const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
   const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
   const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true })
+    .firestore();
   const doctorDb = testEnv
     .authenticatedContext(DOCTOR_UID, { email: DOCTOR_EMAIL, email_verified: true })
     .firestore();
 
-  // Admin can invite a Doctor with assignedYears/assignedDepartmentIds
-  await assertSucceeds(
+  // Regular Admin CANNOT invite or assign DOCTOR role
+  await assertFails(
     adminDb.collection("role_invites").doc(DOCTOR_EMAIL).set({
       email: DOCTOR_EMAIL,
       displayNameHint: "Dr. Omar",
@@ -1879,25 +1884,8 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
       updatedAt: pastDate(),
     })
   );
-
-  // Doctor signs in, creates DOCTOR profile + claims /doctors/{uid} & invite
-  await assertSucceeds(
-    doctorDb.collection("users").doc(DOCTOR_UID).set({
-      userId: DOCTOR_UID,
-      displayName: "Dr. Omar",
-      role: "DOCTOR",
-      aiCallsToday: 0,
-      writesToday: 0,
-      quotaDayKey: "2026-11-30",
-      assignedDepartmentIds: ["dept_re"],
-      assignedYears: ["الفرقة الأولى"],
-      assignedCourseIds: [],
-      createdAt: pastDate(),
-      updatedAt: pastDate(),
-    })
-  );
-  await assertSucceeds(
-    doctorDb.collection("doctors").doc(DOCTOR_UID).set({
+  await assertFails(
+    adminDb.collection("doctors").doc(DOCTOR_UID).set({
       userId: DOCTOR_UID,
       email: DOCTOR_EMAIL,
       grantedBy: ADMIN_UID,
@@ -1909,10 +1897,57 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
     })
   );
 
-  // Doctor CANNOT self-expand assignedYears on /users or /doctors
+  // User self-creates with student role only; Super Admin promotes to DOCTOR
+  await assertSucceeds(
+    doctorDb.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. Omar",
+      role: "student",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-11-30",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("users").doc(DOCTOR_UID).update({
+      role: "doctor",
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: DOCTOR_EMAIL,
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("users").doc(DOCTOR_UID).update({
+      role: "DOCTOR",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Doctor CANNOT self-expand assignedYears or change own role on /users or /doctors
   await assertFails(
     doctorDb.collection("users").doc(DOCTOR_UID).update({
       assignedYears: ["الفرقة الأولى", "الفرقة الثانية"],
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("users").doc(DOCTOR_UID).update({
+      role: "SUPER_ADMIN",
       updatedAt: pastDate(100),
     })
   );
@@ -1923,11 +1958,18 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
     })
   );
 
-  // Admin CAN update Doctor's scope and CANNOT grant ADMIN without Super Admin
-  await assertSucceeds(
+  // Regular Admin CANNOT edit Doctor scopes; Super Admin CAN update Doctor's scope
+  await assertFails(
     adminDb.collection("doctors").doc(DOCTOR_UID).update({
       assignedCourseIds: ["course_y1_doc"],
       grantedBy: ADMIN_UID,
+      updatedAt: pastDate(90),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("doctors").doc(DOCTOR_UID).update({
+      assignedCourseIds: ["course_y1_doc"],
+      grantedBy: SUPER_ADMIN_UID,
       updatedAt: pastDate(90),
     })
   );
@@ -2168,8 +2210,8 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
     })
   );
 
-  // Admin CAN promote Bob (STUDENT -> DOCTOR), edit scope, and demote back to STUDENT
-  await assertSucceeds(
+  // Regular Admin CANNOT promote/demote Bob; Super Admin CAN promote Bob (STUDENT -> DOCTOR) and demote back
+  await assertFails(
     adminDb.collection("doctors").doc(STUDENT_B).set({
       userId: STUDENT_B,
       email: "bob@unicore.edu",
@@ -2181,7 +2223,7 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
       updatedAt: pastDate(),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     adminDb.collection("users").doc(STUDENT_B).update({
       role: "DOCTOR",
       assignedDepartmentIds: ["dept_re"],
@@ -2191,7 +2233,28 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
     })
   );
   await assertSucceeds(
-    adminDb.collection("users").doc(STUDENT_B).update({
+    superDb.collection("doctors").doc(STUDENT_B).set({
+      userId: STUDENT_B,
+      email: "bob@unicore.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("users").doc(STUDENT_B).update({
+      role: "DOCTOR",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: [],
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("users").doc(STUDENT_B).update({
       role: "DOCTOR",
       assignedDepartmentIds: ["dept_re"],
       assignedYears: ["الفرقة الثانية"],
@@ -2199,9 +2262,9 @@ test("24. Doctor role invites, scoped teaching permissions, governance isolation
       updatedAt: pastDate(4),
     })
   );
-  await assertSucceeds(adminDb.collection("doctors").doc(STUDENT_B).delete());
+  await assertSucceeds(superDb.collection("doctors").doc(STUDENT_B).delete());
   await assertSucceeds(
-    adminDb.collection("users").doc(STUDENT_B).update({
+    superDb.collection("users").doc(STUDENT_B).update({
       role: "STUDENT",
       assignedDepartmentIds: [],
       assignedYears: [],

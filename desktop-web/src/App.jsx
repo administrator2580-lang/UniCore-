@@ -4,11 +4,11 @@ import {
   Ban,
   Bell,
   CalendarDays,
-  ClipboardCheck,
   ClipboardList,
   Clock,
   FolderKanban,
   GraduationCap,
+  Home,
   LogOut,
   MessageSquare,
   Moon,
@@ -16,7 +16,8 @@ import {
   Sparkles,
   Sun,
   SunMoon,
-  UserCheck,
+  Trophy,
+  User,
   Users
 } from 'lucide-react';
 import { getFirebaseClients, signOutUnified } from './firebase/config';
@@ -47,17 +48,19 @@ import {
 import { stringsFor } from './i18n/strings';
 import { playUniCoreChime } from './utils/soundPlayer';
 import AuthView from './components/AuthView';
+import HomeDashboardView from './components/HomeDashboardView';
 import CoursesView from './components/CoursesView';
 import AssignmentsView from './components/AssignmentsView';
 import CampusHubView from './components/CampusHubView';
+import ChallengesView from './components/ChallengesView';
 import PlacementModal from './components/PlacementModal';
-import QuizzesView from './components/QuizzesView';
 import AiTutorView from './components/AiTutorView';
 import FilesVaultView from './components/FilesVaultView';
 import AccountConsoleView from './components/AccountConsoleView';
 import ChatView from './components/ChatView';
 import NotificationsDrawer from './components/NotificationsDrawer';
 import StudentsDirectoryView from './components/StudentsDirectoryView';
+import { UniCoreEmblem, UniCoreWordmark } from './components/UniCoreLogo';
 
 const PREFS_KEY = 'unicore_prefs_v1';
 
@@ -68,7 +71,7 @@ function loadPrefs() {
       const parsed = JSON.parse(raw);
       return {
         language: parsed.language === 'ENGLISH' ? 'ENGLISH' : 'ARABIC',
-        themeMode: ['SYSTEM', 'DARK', 'LIGHT'].includes(parsed.themeMode) ? parsed.themeMode : 'SYSTEM',
+        themeMode: ['SYSTEM', 'DARK', 'LIGHT'].includes(parsed.themeMode) ? parsed.themeMode : 'DARK',
         desktopNotificationsEnabled: parsed.desktopNotificationsEnabled !== false,
         soundEnabled: parsed.soundEnabled !== false,
         readNotificationIds: Array.isArray(parsed.readNotificationIds) ? parsed.readNotificationIds : [],
@@ -80,7 +83,7 @@ function loadPrefs() {
   }
   return {
     language: 'ARABIC',
-    themeMode: 'SYSTEM',
+    themeMode: 'DARK',
     desktopNotificationsEnabled: true,
     soundEnabled: true,
     readNotificationIds: [],
@@ -205,7 +208,7 @@ function AuthenticatedShell({
   const uid = currentUser.uid;
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [tab, setTab] = useState('COURSES');
+  const [tab, setTab] = useState('HOME');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showPlacementModal, setShowPlacementModal] = useState(false);
 
@@ -628,32 +631,64 @@ function AuthenticatedShell({
     (!userProfile.placementCompleted || !userProfile.academicYear || !userProfile.sectionName);
 
   const navItems = [
+    { id: 'HOME', label: strings.navHome, icon: Home },
     { id: 'COURSES', label: strings.navCourses, icon: School },
+    { id: 'CHALLENGES', label: strings.navChallenges, icon: Trophy },
     { id: 'DUE', label: strings.navDue, icon: ClipboardList },
     { id: 'CAMPUS', label: strings.navCampus, icon: CalendarDays },
-    { id: 'QUIZZES', label: strings.navQuizzes, icon: ClipboardCheck },
     { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
     ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : []),
     { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
     { id: 'VAULT', label: strings.navFiles, icon: FolderKanban },
-    { id: 'ACCOUNT', label: strings.navAccount, icon: UserCheck }
+    { id: 'ACCOUNT', label: strings.navProfile, icon: User }
   ];
+
+  const primaryBottomTabs = [
+    { id: 'HOME', label: strings.navHome, icon: Home },
+    { id: 'COURSES', label: strings.navCourses, icon: School },
+    { id: 'CHALLENGES', label: strings.navChallenges, icon: Trophy },
+    { id: 'ACCOUNT', label: strings.navProfile, icon: User }
+  ];
+
+  const userInitials = useMemo(() => {
+    const parts = String(userProfile?.displayName || currentUser?.displayName || 'U').trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return String(parts[0] || 'U').slice(0, 2).toUpperCase();
+  }, [userProfile?.displayName, currentUser?.displayName]);
 
   return (
     <div className="unicore-app-shell">
       <header className="unicore-topbar">
         <div className="topbar-brand">
-          <img src="/assets/icon.png" alt="UniCore" className="topbar-logo" />
-          <span className="topbar-title">
-            {strings.appName} • {roleLabel}
-          </span>
+          <button
+            type="button"
+            className="top-action-circle"
+            onClick={() => setTab('ACCOUNT')}
+            title={strings.navProfile}
+            style={{
+              background: 'linear-gradient(135deg, var(--violet-card), var(--surface-elevated))',
+              borderColor: 'rgba(245, 158, 11, 0.72)',
+              color: 'var(--amber)',
+              fontWeight: 800,
+              fontSize: '0.82rem'
+            }}
+          >
+            {userInitials}
+          </button>
+          <UniCoreEmblem size={32} showHalo={false} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+            <UniCoreWordmark size="sm" />
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              {roleLabel}
+            </span>
+          </div>
           {(userProfile?.academicYear || userProfile?.sectionName) ? (
             userRole === 'STUDENT' && userProfile?.placementCompleted ? (
               <span
                 className="pill pill-secondary"
-                style={{ minHeight: '30px', padding: '4px 10px', fontSize: '0.78rem' }}
+                style={{ minHeight: '28px', padding: '4px 10px', fontSize: '0.76rem' }}
               >
-                <GraduationCap size={14} />
+                <GraduationCap size={13} />
                 <span>
                   {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
                 </span>
@@ -662,10 +697,10 @@ function AuthenticatedShell({
               <button
                 type="button"
                 className="m3-chip"
-                style={{ minHeight: '32px', padding: '4px 10px', fontSize: '0.78rem' }}
+                style={{ minHeight: '30px', padding: '4px 10px', fontSize: '0.76rem' }}
                 onClick={() => setShowPlacementModal(true)}
               >
-                <GraduationCap size={14} />
+                <GraduationCap size={13} />
                 <span>
                   {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
                 </span>
@@ -677,36 +712,55 @@ function AuthenticatedShell({
         <div className="topbar-actions">
           <button
             type="button"
-            className="btn btn-text"
-            style={{ fontWeight: 700 }}
+            className="top-action-circle"
+            style={{ fontWeight: 800, fontSize: '0.74rem', color: 'var(--amber)' }}
             onClick={() =>
               setPrefs((p) => ({
                 ...p,
                 language: p.language === 'ARABIC' ? 'ENGLISH' : 'ARABIC'
               }))
             }
+            title={strings.languageLabel}
           >
             {strings.switchLanguageShort}
           </button>
 
-          <button type="button" className="icon-btn" onClick={onCycleTheme} title={strings.themeLabel}>
+          <button type="button" className="top-action-circle" onClick={onCycleTheme} title={strings.themeLabel}>
             {prefs.themeMode === 'SYSTEM' ? (
-              <SunMoon size={20} />
+              <SunMoon size={18} />
             ) : prefs.themeMode === 'DARK' ? (
-              <Moon size={20} />
+              <Moon size={18} />
             ) : (
-              <Sun size={20} />
+              <Sun size={18} />
             )}
           </button>
 
           <button
             type="button"
-            className="icon-btn"
+            className="top-action-circle"
+            onClick={() => setTab('DUE')}
+            title={strings.navDue}
+          >
+            <ClipboardList size={18} />
+          </button>
+
+          <button
+            type="button"
+            className="top-action-circle"
             onClick={() => setShowNotifications(true)}
             title={strings.notificationsTitle}
           >
-            <Bell size={20} />
+            <Bell size={18} />
             {unreadCount > 0 ? <span className="badge-dot">{unreadCount > 9 ? '9+' : unreadCount}</span> : null}
+          </button>
+
+          <button
+            type="button"
+            className="top-action-circle"
+            onClick={() => setTab('ACCOUNT')}
+            title={strings.navProfile}
+          >
+            <User size={18} />
           </button>
         </div>
       </header>
@@ -731,6 +785,22 @@ function AuthenticatedShell({
 
         <main className="unicore-content-wrap">
           <div className="unicore-content">
+            {tab === 'HOME' ? (
+              <HomeDashboardView
+                strings={strings}
+                language={prefs.language}
+                userRole={userRole}
+                userProfile={userProfile}
+                courses={courses}
+                assignments={assignments}
+                quizzes={quizzes}
+                attempts={attempts}
+                scheduleItems={scheduleItems}
+                zoomSessions={zoomSessions}
+                onNavigateTab={setTab}
+              />
+            ) : null}
+
             {tab === 'COURSES' ? (
               <CoursesView
                 strings={strings}
@@ -789,9 +859,10 @@ function AuthenticatedShell({
               />
             ) : null}
 
-            {tab === 'QUIZZES' ? (
-              <QuizzesView
+            {tab === 'CHALLENGES' ? (
+              <ChallengesView
                 strings={strings}
+                language={prefs.language}
                 db={db}
                 auth={auth}
                 userRole={userRole}
@@ -891,7 +962,7 @@ function AuthenticatedShell({
       </div>
 
       <nav className="unicore-bottom-nav">
-        {navItems.map((item) => {
+        {primaryBottomTabs.map((item) => {
           const IconComp = item.icon;
           return (
             <button

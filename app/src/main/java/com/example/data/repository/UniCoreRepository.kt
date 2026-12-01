@@ -103,16 +103,6 @@ class UniCoreRepository(
                 normalizedEmail == BOOTSTRAPPED_SUPER_ADMIN_EMAIL && user.isEmailVerified
 
             val snapshot = coroutineScope {
-                val inviteDeferred = async {
-                    if (!normalizedEmail.isNullOrBlank() && user.isEmailVerified) {
-                        runCatching {
-                            val snap = db.collection("role_invites").document(normalizedEmail).get().await()
-                            snap.toObject(RoleInvite::class.java)?.takeIf { it.status == "PENDING" }
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                }
                 val superDeferred = async {
                     if (isBootstrappedSuperAdmin) true
                     else runCatching {
@@ -135,30 +125,23 @@ class UniCoreRepository(
                     }.getOrNull()
                 }
                 BootstrapSnapshot(
-                    pendingInvite = inviteDeferred.await(),
+                    pendingInvite = null,
                     hasSuperAdminDoc = superDeferred.await(),
                     hasAdminDoc = adminDeferred.await(),
                     hasDoctorDoc = doctorDeferred.await(),
                     userSnap = userSnapDeferred.await()
                 )
             }
-            val pendingInvite = snapshot.pendingInvite
             val hasSuperAdminDoc = snapshot.hasSuperAdminDoc
             val hasAdminDoc = snapshot.hasAdminDoc
             val hasDoctorDoc = snapshot.hasDoctorDoc
             val userSnap = snapshot.userSnap
 
-            val hasPendingSuperAdminInvite =
-                pendingInvite?.assignedRole.equals(UserRole.SUPER_ADMIN.name, ignoreCase = true)
-            val hasPendingAdminInvite =
-                pendingInvite?.assignedRole.equals(UserRole.ADMIN.name, ignoreCase = true)
-            val hasPendingDoctorInvite =
-                pendingInvite?.assignedRole.equals(UserRole.DOCTOR.name, ignoreCase = true)
-
+            val existingDocRole = UserRole.fromRaw(userSnap?.getString("role"))
             val resolvedRole = when {
-                isBootstrappedSuperAdmin || hasSuperAdminDoc || hasPendingSuperAdminInvite -> UserRole.SUPER_ADMIN
-                hasAdminDoc || hasPendingAdminInvite -> UserRole.ADMIN
-                hasDoctorDoc || hasPendingDoctorInvite -> UserRole.DOCTOR
+                isBootstrappedSuperAdmin || hasSuperAdminDoc || existingDocRole == UserRole.SUPER_ADMIN -> UserRole.SUPER_ADMIN
+                hasAdminDoc || existingDocRole == UserRole.ADMIN -> UserRole.ADMIN
+                hasDoctorDoc || existingDocRole == UserRole.DOCTOR -> UserRole.DOCTOR
                 else -> UserRole.STUDENT
             }
 
@@ -194,71 +177,31 @@ class UniCoreRepository(
                 }
             }
 
-            // Step 1: If user has a PENDING SUPER_ADMIN, ADMIN, or DOCTOR invite, create registry doc while invite is still PENDING
-            if (hasPendingSuperAdminInvite && !hasSuperAdminDoc && pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
-                db.collection("super_admins").document(uid).set(
-                    mapOf(
-                        "userId" to uid,
-                        "email" to normalizedEmail,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } else if (hasPendingAdminInvite && !hasAdminDoc && pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
-                db.collection("admins").document(uid).set(
-                    mapOf(
-                        "userId" to uid,
-                        "email" to normalizedEmail,
-                        "grantedBy" to pendingInvite.invitedBy,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } else if (hasPendingDoctorInvite && !hasDoctorDoc && pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
-                db.collection("doctors").document(uid).set(
-                    mapOf(
-                        "userId" to uid,
-                        "email" to normalizedEmail,
-                        "grantedBy" to pendingInvite.invitedBy,
-                        "assignedDepartmentIds" to pendingInvite.assignedDepartmentIds,
-                        "assignedYears" to pendingInvite.assignedYears,
-                        "assignedCourseIds" to pendingInvite.assignedCourseIds,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-
-            // Step 2: Create or update /users/{uid} (role promotion rule also requires PENDING invite)
+            // Create /users/{uid} as STUDENT (or SUPER_ADMIN if bootstrapped Super Admin)
             val userRef = db.collection("users").document(uid)
-            val cleanName = InputValidator.sanitizeText(
-                user.displayName ?: pendingInvite?.displayNameHint ?: "UniCore Learner"
-            )
+            val cleanName = InputValidator.sanitizeText(user.displayName ?: "UniCore Learner")
                 .take(60)
                 .ifBlank { "UniCore Learner" }
                 .let { if (it.length < 2) "Learner" else it }
 
             if (userSnap != null && !userSnap.exists()) {
+                val initialRole = if (isBootstrappedSuperAdmin) UserRole.SUPER_ADMIN.name else UserRole.STUDENT.name
                 val createPayload = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "displayName" to cleanName,
-                    "role" to resolvedRole.name,
+                    "role" to initialRole,
                     "aiCallsToday" to 0L,
                     "writesToday" to 0L,
                     "quotaDayKey" to today,
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (resolvedRole == UserRole.DOCTOR && pendingInvite != null) {
-                    createPayload["assignedDepartmentIds"] = pendingInvite.assignedDepartmentIds
-                    createPayload["assignedYears"] = pendingInvite.assignedYears
-                    createPayload["assignedCourseIds"] = pendingInvite.assignedCourseIds
-                }
                 userRef.set(createPayload).await()
             } else if (userSnap != null && userSnap.exists()) {
                 val existingDay = userSnap.getString("quotaDayKey") ?: ""
-                val existingRole = UserRole.fromRaw(userSnap.getString("role"))
                 val updates = mutableMapOf<String, Any>(
+                    "lastActiveAtMillis" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (existingDay != today) {
@@ -266,35 +209,13 @@ class UniCoreRepository(
                     updates["writesToday"] = 0L
                     updates["quotaDayKey"] = today
                 }
-                if (hasPendingSuperAdminInvite && existingRole != UserRole.SUPER_ADMIN) {
+                if (isBootstrappedSuperAdmin && existingDocRole != UserRole.SUPER_ADMIN) {
                     updates["role"] = UserRole.SUPER_ADMIN.name
-                } else if (hasPendingAdminInvite && existingRole == UserRole.STUDENT) {
-                    updates["role"] = UserRole.ADMIN.name
-                } else if (hasPendingDoctorInvite && existingRole == UserRole.STUDENT && pendingInvite != null) {
-                    updates["role"] = UserRole.DOCTOR.name
-                    updates["assignedDepartmentIds"] = pendingInvite.assignedDepartmentIds
-                    updates["assignedYears"] = pendingInvite.assignedYears
-                    updates["assignedCourseIds"] = pendingInvite.assignedCourseIds
                 }
-                if (updates.size > 1) {
-                    runCatching { userRef.update(updates).await() }
-                }
+                runCatching { userRef.update(updates).await() }
             }
 
-            // Step 3: Mark invite CLAIMED after admin registry and profile are updated
-            if (pendingInvite != null && !normalizedEmail.isNullOrBlank()) {
-                runCatching {
-                    db.collection("role_invites").document(normalizedEmail).update(
-                        mapOf(
-                            "status" to "CLAIMED",
-                            "claimedByUid" to uid,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
-            }
-
-            // Step 4: Store PII isolated in /users/{uid}/private/pii (skip lookup if already cached locally)
+            // Store PII isolated in /users/{uid}/private/pii (skip lookup if already cached locally)
             if (prefs?.getBoolean("pii_saved_$uid", false) != true) {
                 runCatching {
                     val piiRef = userRef.collection("private").document("pii")
@@ -313,10 +234,7 @@ class UniCoreRepository(
                 }
             }
 
-            val effectiveRole = when {
-                resolvedRole != UserRole.STUDENT -> resolvedRole
-                else -> UserRole.fromRaw(userSnap?.getString("role"))
-            }
+            val effectiveRole = resolvedRole
 
             prefs?.edit()?.putString("role_$uid", effectiveRole.name)?.apply()
 

@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
@@ -740,14 +739,13 @@ private fun StudyLibrarySectionCard(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (hasConfiguredFolders) {
-                        IconButton(onClick = onRefreshDrive, enabled = !isRefreshing) {
-                            if (isRefreshing) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = strings.refreshDrive)
-                            }
-                        }
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .size(18.dp),
+                            strokeWidth = 2.dp
+                        )
                     }
                     if (isSuperAdmin) {
                         FilledTonalButton(

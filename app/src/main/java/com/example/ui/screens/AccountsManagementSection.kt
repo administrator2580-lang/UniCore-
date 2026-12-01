@@ -128,18 +128,24 @@ fun AccountsManagementCard(
                     )
                 }
 
-                Button(
-                    onClick = { showInviteDialog = true },
-                    modifier = Modifier.testTag("add_account_button")
-                ) {
-                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(strings.addAccountAction)
+                if (currentRole == UserRole.SUPER_ADMIN) {
+                    Button(
+                        onClick = { showInviteDialog = true },
+                        modifier = Modifier.testTag("add_account_button")
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(strings.addAccountAction)
+                    }
                 }
             }
 
             Text(
-                text = strings.accountsSectionSub,
+                text = if (currentRole == UserRole.SUPER_ADMIN) {
+                    strings.accountsSectionSub
+                } else {
+                    strings.roleSuperAdminOnlyNote
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -191,9 +197,7 @@ fun AccountsManagementCard(
                                     )
                                 }
                             }
-                            if (currentRole == UserRole.SUPER_ADMIN ||
-                                invite.assignedRole in listOf(UserRole.STUDENT.name, UserRole.DOCTOR.name, "doctor")
-                            ) {
+                            if (currentRole == UserRole.SUPER_ADMIN) {
                                 IconButton(onClick = { onRevokeInvite(invite.email) }) {
                                     Icon(Icons.Default.Delete, contentDescription = strings.revokeInvite)
                                 }
@@ -224,8 +228,8 @@ fun AccountsManagementCard(
                 val roleEnum = UserRole.fromRaw(user.role)
                 val isTimedBanned = user.banUntilMillis > nowMillis
                 val canTimedBan = (currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId && roleEnum != UserRole.SUPER_ADMIN) ||
-                    (currentRole == UserRole.ADMIN && roleEnum in listOf(UserRole.STUDENT, UserRole.DOCTOR) && user.userId != currentUserId)
-                val canManageDoctorRole = (currentRole == UserRole.ADMIN || currentRole == UserRole.SUPER_ADMIN) &&
+                    (currentRole == UserRole.ADMIN && roleEnum == UserRole.STUDENT && user.userId != currentUserId)
+                val canManageDoctorRole = currentRole == UserRole.SUPER_ADMIN &&
                     user.userId != currentUserId &&
                     roleEnum in listOf(UserRole.STUDENT, UserRole.DOCTOR)
 

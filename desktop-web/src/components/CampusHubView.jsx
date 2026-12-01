@@ -563,7 +563,7 @@ function initializeOrRefreshFunRound(prevState, nowMs) {
   return nextState;
 }
 
-function ForFunZone({ strings, isArabic }) {
+export function ForFunZone({ strings, isArabic }) {
   const [focusMode, setFocusMode] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [running, setRunning] = useState(false);

@@ -338,7 +338,18 @@ export const EnglishStrings = {
   roundRefreshInLabel: 'Next questions in',
   triviaRoundCompleteTitle: 'Round Complete!',
   triviaStartRoundAction: 'Play Next Round',
-  triviaStreakLabel: 'Streak'
+  triviaStreakLabel: 'Streak',
+  navHome: 'Home',
+  navChallenges: 'Challenges',
+  navProfile: 'Profile',
+  progressCardTitle: 'Progress Dashboard',
+  completedQuizzesLabel: 'Completed Quizzes',
+  assignmentsLabel: 'Assignments',
+  lectureScheduleTitle: 'Lecture Schedule',
+  challengeModeTitle: 'Challenge Mode',
+  livePillLabel: 'LIVE',
+  viewAllLabel: 'View All',
+  roleSuperAdminOnlyNote: 'Role assignment is restricted exclusively to Super Admin.'
 };
 
 export const ArabicStrings = {
@@ -681,7 +692,18 @@ export const ArabicStrings = {
   roundRefreshInLabel: 'تتجدد الأسئلة خلال',
   triviaRoundCompleteTitle: 'اكتملت الجولة!',
   triviaStartRoundAction: 'بدء جولة جديدة',
-  triviaStreakLabel: 'السلسلة'
+  triviaStreakLabel: 'السلسلة',
+  navHome: 'الرئيسية',
+  navChallenges: 'التحديات',
+  navProfile: 'الملف الشخصي',
+  progressCardTitle: 'لوحة معلومات التقدم',
+  completedQuizzesLabel: 'الكويزات المكتملة',
+  assignmentsLabel: 'الواجبات',
+  lectureScheduleTitle: 'جدول المحاضرات',
+  challengeModeTitle: 'وضع التحدي',
+  livePillLabel: 'LIVE',
+  viewAllLabel: 'عرض الكل',
+  roleSuperAdminOnlyNote: 'تعيين وتعديل الصلاحيات مخصص للسوبر أدمن فقط.'
 };
 
 export function stringsFor(lang) {

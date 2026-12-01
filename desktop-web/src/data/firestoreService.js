@@ -235,16 +235,7 @@ export async function ensureUserSessionProfile(db, auth) {
   const sessionMeta = readSessionMeta(uid);
 
   try {
-    const [pendingInvite, hasSuperAdminDoc, hasAdminDoc, doctorDoc, userSnap] = await Promise.all([
-      normalizedEmail && user.emailVerified === true
-        ? getDoc(doc(db, 'role_invites', normalizedEmail))
-            .then((invSnap) =>
-              invSnap.exists() && invSnap.data()?.status === 'PENDING'
-                ? { id: invSnap.id, ...invSnap.data() }
-                : null
-            )
-            .catch(() => null)
-        : Promise.resolve(null),
+    const [hasSuperAdminDoc, hasAdminDoc, doctorDoc, userSnap] = await Promise.all([
       isBootstrappedSuperAdmin
         ? Promise.resolve(true)
         : getDoc(doc(db, 'super_admins', uid))
@@ -259,16 +250,13 @@ export async function ensureUserSessionProfile(db, auth) {
       getDoc(doc(db, 'users', uid)).catch(() => null)
     ]);
 
-    const pendingRole = normalizeUserRole(pendingInvite?.assignedRole);
-    const hasPendingSuperInvite = Boolean(pendingInvite && pendingRole === 'SUPER_ADMIN');
-    const hasPendingAdminInvite = Boolean(pendingInvite && pendingRole === 'ADMIN');
-    const hasPendingDoctorInvite = Boolean(pendingInvite && pendingRole === 'DOCTOR');
+    const existingDocRole = normalizeUserRole(userSnap?.exists() ? userSnap.data()?.role : 'STUDENT');
     const resolvedRole =
-      isBootstrappedSuperAdmin || hasSuperAdminDoc || hasPendingSuperInvite
+      isBootstrappedSuperAdmin || hasSuperAdminDoc || existingDocRole === 'SUPER_ADMIN'
         ? 'SUPER_ADMIN'
-        : hasAdminDoc || hasPendingAdminInvite
+        : hasAdminDoc || existingDocRole === 'ADMIN'
           ? 'ADMIN'
-          : doctorDoc || hasPendingDoctorInvite
+          : doctorDoc || existingDocRole === 'DOCTOR'
             ? 'DOCTOR'
             : 'STUDENT';
 
@@ -305,46 +293,16 @@ export async function ensureUserSessionProfile(db, auth) {
       }
     }
 
-    // Step 1: Pending privilege invites -> marker collection before claiming invite
-    if (hasPendingSuperInvite && !hasSuperAdminDoc && pendingInvite && normalizedEmail) {
-      await setDoc(doc(db, 'super_admins', uid), {
-        userId: uid,
-        email: normalizedEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-    } else if (hasPendingAdminInvite && !hasAdminDoc && pendingInvite && normalizedEmail) {
-      await setDoc(doc(db, 'admins', uid), {
-        userId: uid,
-        email: normalizedEmail,
-        grantedBy: pendingInvite.invitedBy,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-    } else if (hasPendingDoctorInvite && !doctorDoc && pendingInvite && normalizedEmail) {
-      const doctorPayload = {
-        userId: uid,
-        email: normalizedEmail,
-        grantedBy: pendingInvite.invitedBy,
-        assignedDepartmentIds: Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [],
-        assignedYears: Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [],
-        assignedCourseIds: Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      };
-      await setDoc(doc(db, 'doctors', uid), doctorPayload);
-    }
-
-    // Step 2: Create or update /users/{uid}
+    // Create /users/{uid} as STUDENT (or SUPER_ADMIN for bootstrapped Super Admin)
     const userRef = doc(db, 'users', uid);
-    let cleanName = sanitizeText(user.displayName || pendingInvite?.displayNameHint || 'UniCore Learner').slice(0, 60);
+    let cleanName = sanitizeText(user.displayName || 'UniCore Learner').slice(0, 60);
     if (cleanName.length < 2) cleanName = 'Learner';
 
     if (userSnap && !userSnap.exists()) {
       const newProfile = {
         userId: uid,
         displayName: cleanName,
-        role: resolvedRole,
+        role: isBootstrappedSuperAdmin ? 'SUPER_ADMIN' : 'STUDENT',
         aiCallsToday: 0,
         writesToday: 0,
         quotaDayKey: today,
@@ -352,19 +310,9 @@ export async function ensureUserSessionProfile(db, auth) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       };
-      if (hasPendingDoctorInvite && pendingInvite) {
-        newProfile.assignedDepartmentIds = Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [];
-        newProfile.assignedYears = Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [];
-        newProfile.assignedCourseIds = Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [];
-      } else if (doctorDoc) {
-        newProfile.assignedDepartmentIds = Array.isArray(doctorDoc.assignedDepartmentIds) ? doctorDoc.assignedDepartmentIds : [];
-        newProfile.assignedYears = Array.isArray(doctorDoc.assignedYears) ? doctorDoc.assignedYears : [];
-        newProfile.assignedCourseIds = Array.isArray(doctorDoc.assignedCourseIds) ? doctorDoc.assignedCourseIds : [];
-      }
       await setDoc(userRef, newProfile);
     } else if (userSnap && userSnap.exists()) {
       const data = userSnap.data() || {};
-      const existingNormalized = normalizeUserRole(data.role);
       const updates = {
         lastActiveAtMillis: Date.now(),
         updatedAt: serverTimestamp()
@@ -374,31 +322,13 @@ export async function ensureUserSessionProfile(db, auth) {
         updates.writesToday = 0;
         updates.quotaDayKey = today;
       }
-      if (resolvedRole === 'SUPER_ADMIN' && existingNormalized !== 'SUPER_ADMIN') {
+      if (isBootstrappedSuperAdmin && existingDocRole !== 'SUPER_ADMIN') {
         updates.role = 'SUPER_ADMIN';
-      } else if (hasPendingAdminInvite && existingNormalized === 'STUDENT') {
-        updates.role = 'ADMIN';
-      } else if (hasPendingDoctorInvite && existingNormalized === 'STUDENT' && pendingInvite) {
-        updates.role = 'DOCTOR';
-        updates.assignedDepartmentIds = Array.isArray(pendingInvite.assignedDepartmentIds) ? pendingInvite.assignedDepartmentIds : [];
-        updates.assignedYears = Array.isArray(pendingInvite.assignedYears) ? pendingInvite.assignedYears : [];
-        updates.assignedCourseIds = Array.isArray(pendingInvite.assignedCourseIds) ? pendingInvite.assignedCourseIds : [];
-      } else if (data.role && data.role !== existingNormalized) {
-        updates.role = existingNormalized;
       }
       await updateDoc(userRef, updates).catch(() => {});
     }
 
-    // Step 3: Mark invite CLAIMED
-    if (pendingInvite && normalizedEmail) {
-      updateDoc(doc(db, 'role_invites', normalizedEmail), {
-        status: 'CLAIMED',
-        claimedByUid: uid,
-        updatedAt: serverTimestamp()
-      }).catch(() => {});
-    }
-
-    // Step 4: Isolated PII in /users/{uid}/private/pii (skip lookup if already cached)
+    // Isolated PII in /users/{uid}/private/pii (skip lookup if already cached)
     if (!sessionMeta.piiSaved) {
       try {
         const piiRef = doc(db, 'users', uid, 'private', 'pii');
@@ -416,12 +346,7 @@ export async function ensureUserSessionProfile(db, auth) {
       }
     }
 
-    const effectiveRole =
-      resolvedRole !== 'STUDENT'
-        ? resolvedRole
-        : userSnap?.exists?.()
-          ? normalizeUserRole(userSnap.data()?.role)
-          : resolvedRole;
+    const effectiveRole = resolvedRole;
 
     writeSessionMeta(uid, { role: effectiveRole });
 

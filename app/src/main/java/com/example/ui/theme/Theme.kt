@@ -16,49 +16,49 @@ import androidx.compose.ui.unit.dp
 import com.example.data.preferences.AppThemeMode
 
 private val DarkColorScheme = darkColorScheme(
-    primary = CobaltPrimaryLight,
-    onPrimary = MidnightSlateBg,
-    primaryContainer = CobaltContainerDark,
-    onPrimaryContainer = TextDarkPrimary,
-    secondary = EmeraldLight,
-    onSecondary = MidnightSlateBg,
-    secondaryContainer = EmeraldContainerDark,
-    onSecondaryContainer = TextDarkPrimary,
-    tertiary = AmberLight,
-    onTertiary = MidnightSlateBg,
-    tertiaryContainer = AmberContainerDark,
+    primary = GoldGlow,
+    onPrimary = MidnightVoid,
+    primaryContainer = DeepVioletCard,
+    onPrimaryContainer = AmberSpark,
+    secondary = OrangeFlame,
+    onSecondary = MidnightVoid,
+    secondaryContainer = GoldContainerDark,
+    onSecondaryContainer = AmberSpark,
+    tertiary = VioletAccentLight,
+    onTertiary = MidnightVoid,
+    tertiaryContainer = DeepVioletGlow,
     onTertiaryContainer = TextDarkPrimary,
-    background = MidnightSlateBg,
+    background = MidnightVoid,
     onBackground = TextDarkPrimary,
     surface = MidnightSurface,
     onSurface = TextDarkPrimary,
-    surfaceVariant = MidnightSurfaceVariant,
+    surfaceVariant = ElevatedSlate,
     onSurfaceVariant = TextDarkSecondary,
-    surfaceContainerLowest = MidnightSlateBg,
-    surfaceContainerLow = MidnightSurface,
-    surfaceContainer = MidnightSurfaceVariant,
-    surfaceContainerHigh = MidnightSurfaceContainerHigh,
+    surfaceContainerLowest = MidnightVoid,
+    surfaceContainerLow = MidnightIndigo,
+    surfaceContainer = ElevatedSlate,
+    surfaceContainerHigh = ElevatedSlateHigh,
     outline = MidnightOutline,
-    outlineVariant = MidnightOutline.copy(alpha = 0.6f),
+    outlineVariant = MidnightOutline.copy(alpha = 0.65f),
     error = CrimsonLight,
     errorContainer = CrimsonContainerDark,
-    onError = MidnightSlateBg,
+    onError = MidnightVoid,
     onErrorContainer = TextDarkPrimary
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = CobaltPrimary,
+    primary = GoldPrimaryLightMode,
     onPrimary = Color.White,
-    primaryContainer = CobaltContainerLight,
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = EmeraldShield,
+    primaryContainer = AmberContainerLight,
+    onPrimaryContainer = Color(0xFF78350F),
+    secondary = IndigoPrimaryLightMode,
     onSecondary = Color.White,
-    secondaryContainer = EmeraldContainerLight,
-    onSecondaryContainer = Color(0xFF065F46),
-    tertiary = AmberQuota,
+    secondaryContainer = IndigoContainerLightMode,
+    onSecondaryContainer = IndigoPrimaryLightMode,
+    tertiary = EmeraldShield,
     onTertiary = Color.White,
-    tertiaryContainer = AmberContainerLight,
-    onTertiaryContainer = Color(0xFF78350F),
+    tertiaryContainer = EmeraldContainerLight,
+    onTertiaryContainer = Color(0xFF065F46),
     background = LightBg,
     onBackground = TextLightPrimary,
     surface = LightSurface,
@@ -78,14 +78,14 @@ private val LightColorScheme = lightColorScheme(
 )
 
 val UniCoreShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp)
 )
 
 @Composable
 fun UniCoreTheme(
-    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    themeMode: AppThemeMode = AppThemeMode.DARK,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

@@ -342,12 +342,16 @@ export default function AccountConsoleView({
               <Users size={20} style={{ color: 'var(--primary)' }} />
               <h3 style={{ margin: 0 }}>{strings.accountsSectionTitle}</h3>
             </div>
-            <button type="button" className="btn btn-primary" onClick={() => setShowInviteModal(true)}>
-              <UserPlus size={16} />
-              <span>{strings.addAccountAction}</span>
-            </button>
+            {userRole === 'SUPER_ADMIN' ? (
+              <button type="button" className="btn btn-primary" onClick={() => setShowInviteModal(true)}>
+                <UserPlus size={16} />
+                <span>{strings.addAccountAction}</span>
+              </button>
+            ) : null}
           </div>
-          <div className="muted">{strings.accountsSectionSub}</div>
+          <div className="muted">
+            {userRole === 'SUPER_ADMIN' ? strings.accountsSectionSub : strings.roleSuperAdminOnlyNote}
+          </div>
 
           {roleInvites.length > 0 ? (
             <>
@@ -355,9 +359,7 @@ export default function AccountConsoleView({
                 {strings.pendingInvitesTitle} ({roleInvites.length})
               </div>
               {roleInvites.map((invite) => {
-                const invRole = normalizeUserRole(invite.assignedRole);
-                const canRevoke =
-                  userRole === 'SUPER_ADMIN' || invRole === 'STUDENT' || invRole === 'DOCTOR';
+                const canRevoke = userRole === 'SUPER_ADMIN';
                 return (
                   <div key={invite.email} className="m3-subsurface" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div>
@@ -413,10 +415,10 @@ export default function AccountConsoleView({
             const canBanTarget =
               u.userId !== currentUserId &&
               targetNormRole !== 'SUPER_ADMIN' &&
-              (userRole === 'SUPER_ADMIN' || targetNormRole === 'STUDENT' || targetNormRole === 'DOCTOR');
+              (userRole === 'SUPER_ADMIN' || targetNormRole === 'STUDENT');
             const canManageDoctorTarget =
               u.userId !== currentUserId &&
-              isGovernanceAdmin &&
+              userRole === 'SUPER_ADMIN' &&
               (targetNormRole === 'STUDENT' || targetNormRole === 'DOCTOR');
 
             const rLabel =

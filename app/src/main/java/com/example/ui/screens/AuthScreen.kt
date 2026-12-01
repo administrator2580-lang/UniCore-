@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
@@ -23,10 +23,8 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -44,24 +42,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
-import com.example.R
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.AppThemeMode
 import com.example.data.repository.attemptAutoSignIn
 import com.example.data.repository.onGoogleSignInClicked
 import com.example.security.RateLimiter
+import com.example.ui.components.GlowingBorderCard
+import com.example.ui.components.UniCoreBrandEmblem
+import com.example.ui.components.UniCoreWordmark
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.MidnightIndigo
+import com.example.ui.theme.MidnightVoid
+import com.example.ui.theme.OrangeFlame
 
 @Composable
 fun AuthScreen(
@@ -101,7 +103,7 @@ fun AuthScreen(
                     Brush.verticalGradient(
                         listOf(
                             MaterialTheme.colorScheme.background,
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                            MidnightIndigo.copy(alpha = if (MaterialTheme.colorScheme.background == MidnightVoid) 0.9f else 0.08f),
                             MaterialTheme.colorScheme.background
                         )
                     )
@@ -117,7 +119,6 @@ fun AuthScreen(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top quick Language & Theme switcher
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -132,15 +133,17 @@ fun AuthScreen(
                             }
                             onToggleLanguage(next)
                         },
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f)),
                         modifier = Modifier.testTag("auth_language_button")
                     ) {
                         Icon(
                             Icons.Default.Language,
                             contentDescription = strings.languageLabel,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(18.dp),
+                            tint = GoldGlow
                         )
                         Spacer(Modifier.size(6.dp))
-                        Text(strings.switchLanguageShort)
+                        Text(strings.switchLanguageShort, fontWeight = FontWeight.Bold)
                     }
 
                     FilledTonalIconButton(
@@ -153,81 +156,51 @@ fun AuthScreen(
                                 AppThemeMode.DARK -> Icons.Default.DarkMode
                                 AppThemeMode.LIGHT -> Icons.Default.LightMode
                             },
-                            contentDescription = strings.themeLabel
+                            contentDescription = strings.themeLabel,
+                            tint = GoldGlow
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+
+                // Centered 57963.png Brand Showcase: Cap + Interconnected Hexagon Node Core + Dual-Tone Wordmark
+                GlowingBorderCard(
+                    useVioletBackdrop = true,
+                    cornerRadius = 28.dp,
+                    borderColors = listOf(GoldGlow.copy(alpha = 0.85f), OrangeFlame.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp)
+                    ) {
+                        UniCoreBrandEmblem(
+                            size = 132.dp,
+                            showOuterHalo = true
+                        )
+
+                        UniCoreWordmark(
+                            fontSize = 32.sp,
+                            showTagline = true
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Text(
+                            text = strings.appSubtitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            color = Color.White.copy(alpha = 0.84f)
                         )
                     }
                 }
 
                 Spacer(Modifier.height(24.dp))
-
-                // Clean Centered Academic Brand Showcase
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Card(
-                        shape = MaterialTheme.shapes.large,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_unicore_hero),
-                                contentDescription = strings.appName,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color(0xCC090E1A))
-                                        )
-                                    )
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.School,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = strings.appName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = strings.appSubtitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.clip(MaterialTheme.shapes.small)
-                    )
-                }
-
-                Spacer(Modifier.height(28.dp))
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -271,7 +244,11 @@ fun AuthScreen(
                             )
                         },
                         enabled = !isLoading,
-                        shape = MaterialTheme.shapes.medium,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoldGlow,
+                            contentColor = MidnightVoid
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
@@ -280,7 +257,7 @@ fun AuthScreen(
                         if (isLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = MidnightVoid,
                                 strokeWidth = 2.dp
                             )
                         } else {
@@ -293,7 +270,7 @@ fun AuthScreen(
                             Text(
                                 text = strings.continueWithGoogle,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

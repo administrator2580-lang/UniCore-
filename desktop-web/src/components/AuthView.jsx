@@ -3,7 +3,6 @@ import {
   Globe,
   LogIn,
   Moon,
-  School,
   Sun,
   SunMoon
 } from 'lucide-react';
@@ -14,6 +13,7 @@ import {
   saveFirebaseOverrideConfig,
   signInWithGoogleUnified
 } from '../firebase/config';
+import { UniCoreEmblem, UniCoreWordmark } from './UniCoreLogo';
 
 export default function AuthView({
   strings,
@@ -85,7 +85,7 @@ export default function AuthView({
             className="btn btn-outlined"
             onClick={() => onToggleLanguage(language === 'ARABIC' ? 'ENGLISH' : 'ARABIC')}
           >
-            <Globe size={18} />
+            <Globe size={18} style={{ color: 'var(--gold)' }} />
             <span>{strings.switchLanguageShort}</span>
           </button>
 
@@ -95,35 +95,36 @@ export default function AuthView({
             </span>
             <button
               type="button"
-              className="icon-btn tonal"
+              className="top-action-circle"
               onClick={onCycleTheme}
               title={strings.themeLabel}
               aria-label={strings.themeLabel}
             >
               {themeMode === 'SYSTEM' ? (
-                <SunMoon size={19} />
+                <SunMoon size={19} style={{ color: 'var(--gold)' }} />
               ) : themeMode === 'DARK' ? (
-                <Moon size={19} />
+                <Moon size={19} style={{ color: 'var(--gold)' }} />
               ) : (
-                <Sun size={19} />
+                <Sun size={19} style={{ color: 'var(--gold)' }} />
               )}
             </button>
           </div>
         </div>
 
-        <div className="auth-hero-card">
-          <img src="/assets/img_unicore_hero.jpg" alt={strings.appName} />
-          <div className="auth-hero-overlay" />
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', textAlign: 'center' }}>
-          <div className="pill pill-primary" style={{ padding: '8px 16px', fontSize: '1rem', borderRadius: '14px' }}>
-            <School size={20} />
-            <span>{strings.appName}</span>
-          </div>
-          <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 700, lineHeight: 1.45 }}>
+        <div className="auth-brand-stage">
+          <UniCoreEmblem size={126} showHalo />
+          <UniCoreWordmark size="lg" showTagline />
+          <p
+            style={{
+              margin: '6px 0 0',
+              textAlign: 'center',
+              color: 'rgba(255,255,255,0.82)',
+              fontSize: '0.96rem',
+              lineHeight: 1.55
+            }}
+          >
             {strings.appSubtitle}
-          </h1>
+          </p>
         </div>
 
         {errorMsg ? (

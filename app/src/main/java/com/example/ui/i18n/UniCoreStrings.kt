@@ -311,6 +311,17 @@ interface UniCoreStrings {
     val targetAudienceLabel: String
     val allYearsOption: String
     val allSectionsOption: String
+    val navHome: String
+    val navChallenges: String
+    val navProfile: String
+    val progressCardTitle: String
+    val completedQuizzesLabel: String
+    val assignmentsLabel: String
+    val lectureScheduleTitle: String
+    val challengeModeTitle: String
+    val livePillLabel: String
+    val viewAllLabel: String
+    val roleSuperAdminOnlyNote: String
 }
 
 @Immutable
@@ -619,6 +630,17 @@ object EnglishStrings : UniCoreStrings {
     override val targetAudienceLabel = "Target Audience"
     override val allYearsOption = "All Years"
     override val allSectionsOption = "All Sections"
+    override val navHome = "Home"
+    override val navChallenges = "Challenges"
+    override val navProfile = "Profile"
+    override val progressCardTitle = "Progress Dashboard"
+    override val completedQuizzesLabel = "Completed Quizzes"
+    override val assignmentsLabel = "Assignments"
+    override val lectureScheduleTitle = "Lecture Schedule"
+    override val challengeModeTitle = "Challenge Mode"
+    override val livePillLabel = "LIVE"
+    override val viewAllLabel = "View All"
+    override val roleSuperAdminOnlyNote = "Role assignment is restricted exclusively to Super Admin."
 }
 
 @Immutable
@@ -927,6 +949,17 @@ object ArabicStrings : UniCoreStrings {
     override val targetAudienceLabel = "الجمهور المستهدف"
     override val allYearsOption = "كل الفرق"
     override val allSectionsOption = "كل السكاشن"
+    override val navHome = "الرئيسية"
+    override val navChallenges = "التحديات"
+    override val navProfile = "الملف الشخصي"
+    override val progressCardTitle = "لوحة معلومات التقدم"
+    override val completedQuizzesLabel = "الكويزات المكتملة"
+    override val assignmentsLabel = "الواجبات"
+    override val lectureScheduleTitle = "جدول المحاضرات"
+    override val challengeModeTitle = "وضع التحدي"
+    override val livePillLabel = "LIVE"
+    override val viewAllLabel = "عرض الكل"
+    override val roleSuperAdminOnlyNote = "تعيين وتعديل الصلاحيات مخصص للسوبر أدمن فقط."
 }
 
 fun stringsFor(language: AppLanguage): UniCoreStrings = when (language) {

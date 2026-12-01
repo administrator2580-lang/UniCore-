@@ -12,7 +12,6 @@ import {
   Pencil,
   PlayCircle,
   Plus,
-  RefreshCw,
   School,
   Search,
   Settings,
@@ -522,17 +521,7 @@ export default function CoursesView({
                   )}
                 </button>
               ) : null}
-              {visibleDriveFolders.length > 0 && window.unicoreDesktop?.syncDriveFolders ? (
-                <button
-                  type="button"
-                  className="icon-btn tonal"
-                  onClick={onRefreshDrive}
-                  disabled={isDriveRefreshing}
-                  title={strings.refreshDrive}
-                >
-                  <RefreshCw size={18} className={isDriveRefreshing ? 'spin' : ''} />
-                </button>
-              ) : null}
+              {isDriveRefreshing ? <span className="spinner" /> : null}
               {isSuperAdmin ? (
                 <button
                   type="button"

@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Assignment
@@ -27,25 +31,23 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -55,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +71,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -99,6 +105,9 @@ import com.example.notifications.UniCoreNotificationManager
 import com.example.security.RateLimiter
 import com.example.security.configureAppCheck
 import com.example.ui.components.AdMobBannerBar
+import com.example.ui.components.TopBarCircularIconButton
+import com.example.ui.components.UniCoreBrandEmblem
+import com.example.ui.components.UniCoreWordmark
 import com.example.ui.components.initializeMobileAdsOnce
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.UniCoreStrings
@@ -106,15 +115,20 @@ import com.example.ui.i18n.stringsFor
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CampusHubScreen
+import com.example.ui.screens.ChallengesScreen
 import com.example.ui.screens.CoursesScreen
+import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.InAppFilePreviewDialog
 import com.example.ui.screens.MyDueAssignmentsScreen
 import com.example.ui.screens.NotificationsSheet
 import com.example.ui.screens.OnboardingPlacementDialog
-import com.example.ui.screens.QuizzesScreen
 import com.example.ui.screens.SecurityConsoleScreen
 import com.example.ui.screens.StudentsDirectoryScreen
 import com.example.ui.screens.StudyChatScreen
+import com.example.ui.theme.AmberSpark
+import com.example.ui.theme.DeepVioletCard
+import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.OrangeFlame
 import com.example.ui.theme.UniCoreTheme
 import com.example.ui.viewmodel.UiState
 import com.example.ui.viewmodel.UniCoreViewModel
@@ -208,34 +222,34 @@ private enum class UniCoreTab(
     val icon: ImageVector,
     val testTag: String
 ) {
+    HOME(Icons.Default.Home, "tab_home"),
     COURSES(Icons.Default.School, "tab_courses"),
+    CHALLENGES(Icons.Default.EmojiEvents, "tab_challenges"),
     DUE(Icons.Default.Assignment, "tab_due"),
     CAMPUS(Icons.Default.CalendarMonth, "tab_campus"),
     CHAT(Icons.Default.Forum, "tab_chat"),
-    QUIZZES(Icons.Default.Quiz, "tab_quizzes"),
     AI_TUTOR(Icons.Default.AutoAwesome, "tab_ai_tutor"),
     STUDENTS(Icons.Default.Groups, "tab_students"),
     ACCOUNT(Icons.Default.Person, "tab_security");
 
     fun label(strings: UniCoreStrings): String = when (this) {
+        HOME -> strings.navHome
         COURSES -> strings.navCourses
+        CHALLENGES -> strings.navChallenges
         DUE -> strings.navDue
         CAMPUS -> strings.navCampus
         CHAT -> strings.navChat
-        QUIZZES -> strings.navQuizzes
         AI_TUTOR -> strings.navTutor
         STUDENTS -> if (strings.language == AppLanguage.ARABIC) "الطلاب" else "Students"
-        ACCOUNT -> strings.navAccount
+        ACCOUNT -> strings.navProfile
     }
 }
 
 private val CompactBottomTabs = listOf(
+    UniCoreTab.HOME,
     UniCoreTab.COURSES,
-    UniCoreTab.DUE,
-    UniCoreTab.CAMPUS,
-    UniCoreTab.CHAT,
-    UniCoreTab.QUIZZES,
-    UniCoreTab.AI_TUTOR
+    UniCoreTab.CHALLENGES,
+    UniCoreTab.ACCOUNT
 )
 
 @Composable
@@ -405,7 +419,7 @@ private fun UniCoreAuthenticatedShell(
         }
     )
 
-    var selectedTab by remember { mutableStateOf(UniCoreTab.COURSES) }
+    var selectedTab by remember { mutableStateOf(UniCoreTab.HOME) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showPlacementEditor by remember { mutableStateOf(false) }
     var isTakingQuiz by remember { mutableStateOf(false) }
@@ -413,16 +427,16 @@ private fun UniCoreAuthenticatedShell(
     val userRole by viewModel.userRole.collectAsStateWithLifecycle()
 
     LaunchedEffect(selectedTab, userRole) {
-        if (selectedTab != UniCoreTab.QUIZZES) {
+        if (selectedTab != UniCoreTab.CHALLENGES) {
             isTakingQuiz = false
         }
         if (selectedTab == UniCoreTab.STUDENTS && userRole == UserRole.STUDENT) {
-            selectedTab = UniCoreTab.COURSES
+            selectedTab = UniCoreTab.HOME
         }
     }
 
-    if (selectedTab != UniCoreTab.COURSES) {
-        BackHandler { selectedTab = UniCoreTab.COURSES }
+    if (selectedTab != UniCoreTab.HOME) {
+        BackHandler { selectedTab = UniCoreTab.HOME }
     }
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val systemSettings by viewModel.systemSettings.collectAsStateWithLifecycle()
@@ -614,28 +628,55 @@ private fun UniCoreAuthenticatedShell(
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
+                val avatarInitials = remember(userProfile?.displayName) {
+                    val words = (userProfile?.displayName ?: "U").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    when {
+                        words.size >= 2 -> "${words[0].first()}${words[1].first()}".uppercase()
+                        words.isNotEmpty() -> words[0].take(2).uppercase()
+                        else -> "U"
+                    }
+                }
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground
+                    ),
                     title = {
                         val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
-                        Column(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = if (canEditPlacement) {
                                 Modifier.clickable { showPlacementEditor = true }
                             } else {
                                 Modifier
                             }
                         ) {
-                            Text(
-                                text = "${strings.appName} • $localizedRole",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (placementLine.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(listOf(DeepVioletCard, MaterialTheme.colorScheme.surfaceVariant))
+                                    )
+                                    .border(1.2.dp, GoldGlow.copy(alpha = 0.8f), CircleShape)
+                                    .clickable { selectedTab = UniCoreTab.ACCOUNT },
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = placementLine,
+                                    text = avatarInitials,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = AmberSpark
+                                )
+                            }
+                            UniCoreBrandEmblem(size = 28.dp, showOuterHalo = false)
+                            Column {
+                                UniCoreWordmark(fontSize = 18.sp)
+                                val subBadge = placementLine.ifBlank { localizedRole }
+                                Text(
+                                    text = subBadge,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -643,98 +684,82 @@ private fun UniCoreAuthenticatedShell(
                         }
                     },
                     actions = {
-                        TextButton(
-                            onClick = {
-                                val nextLang = if (prefs.language == AppLanguage.ARABIC) {
-                                    AppLanguage.ENGLISH
-                                } else {
-                                    AppLanguage.ARABIC
-                                }
-                                onSetLanguage(nextLang)
-                            },
-                            modifier = Modifier.testTag("topbar_language_toggle")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(end = 8.dp)
                         ) {
-                            Text(strings.switchLanguageShort, fontWeight = FontWeight.Bold)
-                        }
-
-                        IconButton(
-                            onClick = onCycleTheme,
-                            modifier = Modifier.testTag("topbar_theme_toggle")
-                        ) {
-                            Icon(
-                                imageVector = when (prefs.themeMode) {
-                                    AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
-                                    AppThemeMode.DARK -> Icons.Default.DarkMode
-                                    AppThemeMode.LIGHT -> Icons.Default.LightMode
-                                },
-                                contentDescription = strings.themeLabel
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { showNotificationsSheet = true },
-                            modifier = Modifier.testTag("topbar_notifications_button")
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (unreadCount > 0) {
-                                        Badge {
-                                            Text(if (unreadCount > 9) "9+" else unreadCount.toString())
-                                        }
+                            TopBarCircularIconButton(
+                                onClick = {
+                                    val nextLang = if (prefs.language == AppLanguage.ARABIC) {
+                                        AppLanguage.ENGLISH
+                                    } else {
+                                        AppLanguage.ARABIC
                                     }
-                                }
+                                    onSetLanguage(nextLang)
+                                },
+                                modifier = Modifier.testTag("topbar_language_toggle")
+                            ) {
+                                Text(
+                                    text = strings.switchLanguageShort,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = AmberSpark
+                                )
+                            }
+
+                            TopBarCircularIconButton(
+                                onClick = onCycleTheme,
+                                modifier = Modifier.testTag("topbar_theme_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = when (prefs.themeMode) {
+                                        AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
+                                        AppThemeMode.DARK -> Icons.Default.DarkMode
+                                        AppThemeMode.LIGHT -> Icons.Default.LightMode
+                                    },
+                                    contentDescription = strings.themeLabel,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            TopBarCircularIconButton(
+                                onClick = { selectedTab = UniCoreTab.DUE },
+                                modifier = Modifier.testTag("topbar_tasks_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Assignment,
+                                    contentDescription = strings.navDue,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            TopBarCircularIconButton(
+                                onClick = { showNotificationsSheet = true },
+                                badgeCount = unreadCount,
+                                modifier = Modifier.testTag("topbar_notifications_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Notifications,
-                                    contentDescription = strings.notificationsTitle
+                                    contentDescription = strings.notificationsTitle,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                        }
 
-                        if (!useNavigationRail) {
-                            if (userRole != UserRole.STUDENT) {
-                                IconButton(
+                            if (!useNavigationRail && userRole != UserRole.STUDENT) {
+                                TopBarCircularIconButton(
                                     onClick = { selectedTab = UniCoreTab.STUDENTS },
-                                    colors = IconButtonDefaults.iconButtonColors(
-                                        containerColor = if (selectedTab == UniCoreTab.STUDENTS) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surface
-                                        }
-                                    ),
                                     modifier = Modifier.testTag(UniCoreTab.STUDENTS.testTag)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Groups,
                                         contentDescription = UniCoreTab.STUDENTS.label(strings),
-                                        tint = if (selectedTab == UniCoreTab.STUDENTS) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
+                                        tint = if (selectedTab == UniCoreTab.STUDENTS) GoldGlow else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = { selectedTab = UniCoreTab.ACCOUNT },
-                                colors = IconButtonDefaults.iconButtonColors(
-                                    containerColor = if (selectedTab == UniCoreTab.ACCOUNT) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    }
-                                ),
-                                modifier = Modifier.testTag(UniCoreTab.ACCOUNT.testTag)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = strings.navAccount,
-                                    tint = if (selectedTab == UniCoreTab.ACCOUNT) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
                             }
                         }
                     }
@@ -750,12 +775,23 @@ private fun UniCoreAuthenticatedShell(
                         )
                     }
                     if (!useNavigationRail) {
-                        NavigationBar {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
                             CompactBottomTabs.forEach { tab ->
                                 val label = tab.label(strings)
+                                val isSelected = selectedTab == tab
                                 NavigationBarItem(
-                                    selected = selectedTab == tab,
+                                    selected = isSelected,
                                     onClick = { selectedTab = tab },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = OrangeFlame,
+                                        selectedTextColor = OrangeFlame,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        indicatorColor = GoldGlow.copy(alpha = 0.16f)
+                                    ),
                                     icon = {
                                         Icon(
                                             imageVector = tab.icon,
@@ -767,7 +803,8 @@ private fun UniCoreAuthenticatedShell(
                                             text = label,
                                             maxLines = 1,
                                             softWrap = false,
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     },
@@ -814,6 +851,24 @@ private fun UniCoreAuthenticatedShell(
                 ) {
                     Box(modifier = Modifier.widthIn(max = 760.dp)) {
                         when (selectedTab) {
+                            UniCoreTab.HOME -> HomeDashboardScreen(
+                                userRole = userRole,
+                                userProfile = userProfile,
+                                funPrefs = prefs,
+                                coursesState = coursesState,
+                                assignmentsState = assignmentsState,
+                                quizzesState = quizzesState,
+                                attemptsState = attemptsState,
+                                scheduleItemsState = scheduleItemsState,
+                                zoomSessionsState = zoomSessionsState,
+                                onOpenCourses = { selectedTab = UniCoreTab.COURSES },
+                                onOpenChallenges = { selectedTab = UniCoreTab.CHALLENGES },
+                                onOpenDue = { selectedTab = UniCoreTab.DUE },
+                                onOpenCampus = { selectedTab = UniCoreTab.CAMPUS },
+                                onOpenChat = { selectedTab = UniCoreTab.CHAT },
+                                onOpenTutor = { selectedTab = UniCoreTab.AI_TUTOR },
+                                onOpenStudents = { selectedTab = UniCoreTab.STUDENTS }
+                            )
                             UniCoreTab.COURSES -> CoursesScreen(
                                 coursesState = coursesState,
                                 departmentsState = departmentsState,
@@ -997,14 +1052,32 @@ private fun UniCoreAuthenticatedShell(
                                 onSendSectionMessage = viewModel::sendSectionMessage,
                                 onDeleteSectionMessage = viewModel::deleteSectionMessage
                             )
-                            UniCoreTab.QUIZZES -> QuizzesScreen(
+                            UniCoreTab.CHALLENGES -> ChallengesScreen(
                                 currentUserId = currentUserId,
+                                userRole = userRole,
+                                userProfile = userProfile,
+                                funPrefs = prefs,
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
                                 coursesState = coursesState,
                                 departmentsState = departmentsState,
-                                userRole = userRole,
-                                userProfile = userProfile,
+                                onStartOrSyncFunRound = { roundId, questionIds, resetSeen ->
+                                    scope.launch {
+                                        prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
+                                    }
+                                },
+                                onRecordFunAnswer = { roundId, qId, isCorrect, totalInRound, newAnswered, newCorrect ->
+                                    scope.launch {
+                                        prefsRepository.recordFunAnswer(
+                                            roundId = roundId,
+                                            questionId = qId,
+                                            isCorrect = isCorrect,
+                                            totalQuestionsInRound = totalInRound,
+                                            newAnsweredCount = newAnswered,
+                                            newCorrectCount = newCorrect
+                                        )
+                                    }
+                                },
                                 onCreateQuiz = { courseId, title, duration, startMs, endMs, imageUri, prompts, blocks, corrects, deptId, deptName, year, section ->
                                     viewModel.createQuiz(
                                         context = context,

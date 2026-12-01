@@ -955,7 +955,7 @@ private fun TutorialSectionView(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ForFunSectionView(
+fun ForFunSectionView(
     funPrefs: UserPreferences,
     onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit,
     onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit

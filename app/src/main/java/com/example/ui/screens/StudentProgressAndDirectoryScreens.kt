@@ -63,6 +63,7 @@ import com.example.data.model.StudentProgressSummary
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
+import com.example.ui.components.SmallCircularProgressRing
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
@@ -538,7 +539,7 @@ fun StudentsDirectoryScreen(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         if (summary.isAtRisk) {
                                             Surface(
@@ -554,18 +555,11 @@ fun StudentsDirectoryScreen(
                                                 )
                                             }
                                         }
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            shape = MaterialTheme.shapes.small
-                                        ) {
-                                            Text(
-                                                text = "${summary.overallPct}%",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
+                                        SmallCircularProgressRing(
+                                            percent = summary.overallPct,
+                                            size = 46.dp,
+                                            isWarning = summary.isAtRisk
+                                        )
                                     }
                                 }
 

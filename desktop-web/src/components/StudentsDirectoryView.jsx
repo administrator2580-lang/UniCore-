@@ -22,6 +22,47 @@ function formatLastActive(ms, neverLabel) {
   }
 }
 
+function SmallProgressRing({ percent = 0, isWarning = false }) {
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamped / 100);
+  const strokeColor = isWarning ? 'var(--error)' : 'var(--gold)';
+  return (
+    <div style={{ position: 'relative', width: '46px', height: '46px', flexShrink: 0 }}>
+      <svg width="46" height="46" viewBox="0 0 46 46">
+        <circle cx="23" cy="23" r={r} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="4.5" />
+        <circle
+          cx="23"
+          cy="23"
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          transform="rotate(-90 23 23)"
+        />
+      </svg>
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '0.68rem',
+          fontWeight: 800,
+          color: isWarning ? 'var(--error)' : 'var(--text-primary)'
+        }}
+      >
+        {clamped}%
+      </div>
+    </div>
+  );
+}
+
 export default function StudentsDirectoryView({
   strings,
   userRole,
@@ -211,16 +252,14 @@ export default function StudentsDirectoryView({
                     strings.unassignedDept}
                 </div>
               </div>
-              <div className="chip-row">
+              <div className="chip-row" style={{ alignItems: 'center' }}>
                 {summary.isAtRisk ? (
                   <span className="pill pill-error">
                     <AlertTriangle size={13} />
                     <span>{strings.atRiskBadge}</span>
                   </span>
                 ) : null}
-                <span className="pill pill-primary" style={{ fontWeight: 800 }}>
-                  {summary.overallPct}%
-                </span>
+                <SmallProgressRing percent={summary.overallPct} isWarning={summary.isAtRisk} />
               </div>
             </div>
 

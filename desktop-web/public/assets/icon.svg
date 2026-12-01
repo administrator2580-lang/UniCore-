@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#121024" />
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#FB923C" />
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="35%" stop-color="#FDE047" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="120" height="120" rx="28" fill="url(#bgGrad)" />
+  <circle cx="60" cy="60" r="48" fill="none" stroke="url(#goldGrad)" stroke-opacity="0.45" stroke-width="2" />
+  <polygon points="60,18 96,35 60,48 24,35" fill="url(#goldGrad)" />
+  <polygon points="60,42 80,51 80,59 60,50 40,59 40,51" fill="#F59E0B" />
+  <line x1="35" y1="38" x2="35" y2="55" stroke="#FDE047" stroke-width="2.4" stroke-linecap="round" />
+  <polygon points="32,55 38,55 39.5,67 30.5,67" fill="#F59E0B" />
+  <g stroke="#F59E0B" stroke-width="1.8" stroke-linecap="round" fill="none">
+    <polygon points="60,52 76,61 76,79 60,88 44,79 44,61" />
+    <line x1="60" y1="70" x2="60" y2="52" />
+    <line x1="60" y1="70" x2="76" y2="61" />
+    <line x1="60" y1="70" x2="76" y2="79" />
+    <line x1="60" y1="70" x2="60" y2="88" />
+    <line x1="60" y1="70" x2="44" y2="79" />
+    <line x1="60" y1="70" x2="44" y2="61" />
+    <polygon points="60,52 76,79 44,79" stroke="#FDE047" stroke-opacity="0.55" stroke-width="1.2" />
+  </g>
+  <circle cx="60" cy="52" r="2.8" fill="#FDE047" />
+  <circle cx="76" cy="61" r="2.6" fill="#FDE047" />
+  <circle cx="76" cy="79" r="2.6" fill="#FB923C" />
+  <circle cx="60" cy="88" r="2.8" fill="#F59E0B" />
+  <circle cx="44" cy="79" r="2.6" fill="#FB923C" />
+  <circle cx="44" cy="61" r="2.6" fill="#FDE047" />
+  <circle cx="60" cy="70" r="9" fill="url(#coreGlow)" />
+  <circle cx="60" cy="70" r="3" fill="#FFFFFF" />
+</svg>

@@ -49,8 +49,13 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSuperAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isSignedIn() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMIN', 'admin']
+          )
+        )
       );
     }
 
@@ -233,7 +238,7 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
-        data.role in ['STUDENT', 'DOCTOR', 'doctor', 'ADMIN', 'SUPER_ADMIN', 'super_admin'] &&
+        data.role in ['STUDENT', 'student', 'DOCTOR', 'doctor', 'ADMIN', 'admin', 'SUPER_ADMIN', 'super_admin'] &&
         data.aiCallsToday is int && data.aiCallsToday >= 0 && data.aiCallsToday <= 1000 &&
         data.writesToday is int && data.writesToday >= 0 && data.writesToday <= 5000 &&
         data.quotaDayKey is string && data.quotaDayKey.size() >= 8 && data.quotaDayKey.size() <= 16 &&
@@ -606,14 +611,11 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isSuperAdmin();
       allow list: if isSuperAdmin();
       allow create: if isValidId(userId) &&
+        isSuperAdmin() &&
         incoming().userId == userId &&
         incoming().keys().hasAll(['userId', 'email', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'email', 'createdAt', 'updatedAt']) &&
-        isValidRoleGrant(incoming()) && (
-          isSuperAdmin() ||
-          (isOwner(userId) && hasPendingSuperAdminInvite() &&
-           incoming().email.lower() == request.auth.token.email.lower())
-        );
+        isValidRoleGrant(incoming());
       allow update: if false;
       allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
     }
@@ -622,15 +624,12 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isAdmin() && isActiveAccount();
       allow list: if isAdmin() && isActiveAccount();
       allow create: if isValidId(userId) &&
+        isSuperAdmin() &&
         incoming().userId == userId &&
+        incoming().grantedBy == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
-        isValidAdminGrant(incoming()) && (
-          (isSuperAdmin() && incoming().grantedBy == request.auth.uid) ||
-          (isOwner(userId) && hasPendingAdminInvite() &&
-           incoming().email.lower() == request.auth.token.email.lower() &&
-           incoming().grantedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.invitedBy)
-        );
+        isValidAdminGrant(incoming());
       allow update: if false;
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
@@ -639,21 +638,18 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isStaff() && isActiveAccount();
       allow list: if isStaff() && isActiveAccount();
       allow create: if isValidId(userId) &&
+        isSuperAdmin() &&
         incoming().userId == userId &&
+        incoming().grantedBy == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'email', 'grantedBy', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'userId', 'email', 'grantedBy',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidDoctorGrant(incoming()) && (
-          (isAdmin() && isActiveAccount() && incoming().grantedBy == request.auth.uid) ||
-          (isOwner(userId) && hasPendingDoctorInvite() &&
-           incoming().email.lower() == request.auth.token.email.lower() &&
-           incoming().grantedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.invitedBy)
-        );
+        isValidDoctorGrant(incoming());
       allow update: if isValidId(userId) &&
-        isAdmin() && isActiveAccount() &&
+        isSuperAdmin() &&
         isValidDoctorGrant(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().email == existing().email &&
@@ -661,7 +657,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds', 'grantedBy', 'updatedAt'
         ]);
-      allow delete: if isValidId(userId) && isAdmin() && isActiveAccount();
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     match /system_settings/{settingId} {
@@ -700,24 +696,6 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/super_admins/$(request.auth.uid));
     }
 
-    function canClaimInviteDoc(inv) {
-      return inv.status == 'PENDING' &&
-        inv.email == request.auth.token.email.lower() && (
-          (existing().role == 'STUDENT' && incoming().role == 'DOCTOR' &&
-            inv.assignedRole in ['DOCTOR', 'doctor'] && matchesDoctorInviteScope(inv)) ||
-          (existing().role == 'STUDENT' && incoming().role == 'ADMIN' && inv.assignedRole == 'ADMIN') ||
-          (existing().role in ['STUDENT', 'DOCTOR', 'ADMIN'] &&
-            incoming().role in ['SUPER_ADMIN', 'super_admin'] &&
-            inv.assignedRole in ['SUPER_ADMIN', 'super_admin'])
-        );
-    }
-
-    function canOwnerClaimRole() {
-      return isVerifiedEmailUser() &&
-        exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())) &&
-        canClaimInviteDoc(get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data);
-    }
-
     function isValidUserUpdateBase() {
       return incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
@@ -736,18 +714,14 @@ service cloud.firestore {
       allow list: if isStaff() && isActiveAccount();
       allow create: if isSignedIn() &&
         isValidId(userId) &&
-        isOwner(userId) &&
-        incoming().userId == request.auth.uid &&
+        incoming().userId == userId &&
         (
-          incoming().role == 'STUDENT' ||
-          (incoming().role == 'DOCTOR' && (isAdmin() || hasPendingDoctorInvite())) ||
-          (incoming().role in ['SUPER_ADMIN', 'super_admin'] && (isBootstrappedSuperAdmin() || isSuperAdmin() || hasPendingSuperAdminInvite())) ||
-          (incoming().role == 'ADMIN' && (isAdmin() || hasPendingAdminInvite()))
-        ) &&
-        (
-          !incoming().keys().hasAny(['assignedDepartmentIds', 'assignedYears', 'assignedCourseIds']) ||
-          isAdmin() ||
-          (incoming().role == 'DOCTOR' && hasPendingDoctorInvite())
+          isSuperAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role in ['STUDENT', 'student'] &&
+            !incoming().keys().hasAny(['assignedDepartmentIds', 'assignedYears', 'assignedCourseIds'])
+          )
         ) &&
         incoming().aiCallsToday == 0 &&
         incoming().writesToday == 0 &&
@@ -767,28 +741,25 @@ service cloud.firestore {
         ]) &&
         isValidUserProfile(incoming());
 
-      // Owner self-update (with one-time student placement lock & invite claim)
+      // Owner self-update (with one-time student placement lock; role & teaching scopes are strictly immutable)
       allow update: if isOwner(userId) &&
         isValidId(userId) &&
         isOwnerActive() &&
-        !incoming().diff(existing()).affectedKeys().hasAny(['accountDisabled', 'banUntilMillis', 'banReason']) && (
-          existing().role != 'STUDENT' ||
+        incoming().role == existing().role &&
+        !incoming().diff(existing()).affectedKeys().hasAny([
+          'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'accountDisabled', 'banUntilMillis', 'banReason'
+        ]) && (
+          !(existing().role in ['STUDENT', 'student']) ||
           existing().get('placementCompleted', false) != true ||
           !incoming().diff(existing()).affectedKeys().hasAny([
             'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted'
           ])
-        ) && (
-          !incoming().diff(existing()).affectedKeys().hasAny([
-            'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds'
-          ]) || (
-            incoming().role != existing().role &&
-            canOwnerClaimRole()
-          )
         ) &&
         isValidUserUpdateBase() &&
         isValidUserProfile(incoming());
 
-      // Super Admin profile/role/ban management
+      // Super Admin is the ONLY role permitted to modify user roles, doctor scopes, or account status
       allow update: if isSignedIn() &&
         isValidId(userId) &&
         isSuperAdmin() && (
@@ -798,23 +769,16 @@ service cloud.firestore {
         isValidUserUpdateBase() &&
         isValidUserProfile(incoming());
 
-      // Admin timed ban or Doctor role/scope assignment on Students & Doctors
+      // Regular Admin: timed ban on Students ONLY — strictly forbidden from changing any user's role or scopes
       allow update: if isSignedIn() &&
         isValidId(userId) &&
         userId != request.auth.uid &&
-        existing().role in ['STUDENT', 'DOCTOR'] &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        isActiveAccount() && (
-          (
-            incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['banUntilMillis', 'banReason', 'updatedAt'])
-          ) || (
-            incoming().role in ['STUDENT', 'DOCTOR'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds', 'updatedAt'
-            ])
-          )
-        ) &&
+        existing().role in ['STUDENT', 'student'] &&
+        incoming().role == existing().role &&
+        isAdmin() &&
+        !isSuperAdmin() &&
+        isActiveAccount() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['banUntilMillis', 'banReason', 'updatedAt']) &&
         isValidUserUpdateBase() &&
         isValidUserProfile(incoming());
 
@@ -1379,21 +1343,14 @@ service cloud.firestore {
     }
 
     match /role_invites/{inviteId} {
-      allow get: if isValidEmailDocId(inviteId) && (
-        (isAdmin() && isActiveAccount()) ||
-        (isVerifiedEmailUser() && request.auth.token.email.lower() == inviteId)
-      );
-      allow list: if isAdmin() && isActiveAccount();
-      allow create: if isAdmin() && isActiveAccount() &&
+      allow get: if isValidEmailDocId(inviteId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() &&
         isValidEmailDocId(inviteId) &&
         incoming().email == inviteId &&
         incoming().invitedBy == request.auth.uid &&
         incoming().status == 'PENDING' &&
         !('claimedByUid' in incoming()) &&
-        (
-          incoming().assignedRole in ['STUDENT', 'DOCTOR'] ||
-          (incoming().assignedRole in ['ADMIN', 'SUPER_ADMIN'] && isSuperAdmin())
-        ) &&
         incoming().keys().hasAll([
           'email', 'displayNameHint', 'assignedRole', 'invitedBy', 'invitedByLabel', 'status', 'createdAt', 'updatedAt'
         ]) &&
@@ -1403,27 +1360,13 @@ service cloud.firestore {
           'invitedBy', 'invitedByLabel', 'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidRoleInvite(incoming());
-      allow update: if isValidEmailDocId(inviteId) &&
+      allow update: if isSuperAdmin() &&
+        isValidEmailDocId(inviteId) &&
         isValidRoleInvite(incoming()) &&
         incoming().email == existing().email &&
         incoming().invitedBy == existing().invitedBy &&
-        incoming().createdAt == existing().createdAt && (
-          isSuperAdmin() ||
-          (
-            isVerifiedEmailUser() &&
-            isActiveAccount() &&
-            request.auth.token.email.lower() == inviteId &&
-            existing().status == 'PENDING' &&
-            incoming().status == 'CLAIMED' &&
-            incoming().claimedByUid == request.auth.uid &&
-            incoming().assignedRole == existing().assignedRole &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
-          )
-        );
-      allow delete: if isValidEmailDocId(inviteId) && isActiveAccount() && (
-        isSuperAdmin() ||
-        (isAdmin() && existing().assignedRole in ['STUDENT', 'DOCTOR'])
-      );
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidEmailDocId(inviteId) && isSuperAdmin();
     }
 
     match /notifications/{notificationId} {
