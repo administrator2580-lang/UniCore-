@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { GraduationCap, X } from 'lucide-react';
 import { saveUserAcademicPlacement } from '../data/firestoreService';
+import { safeUserErrorMessage } from '../security/validators';
 
 const DEFAULT_YEARS = ['الفرقة الأولى', 'الفرقة الثانية', 'الفرقة الثالثة', 'الفرقة الرابعة'];
 const DEFAULT_SECTIONS = ['سكشن 1', 'سكشن 2', 'سكشن 3', 'سكشن 4'];
@@ -46,7 +47,7 @@ export default function PlacementModal({
       onShowToast(strings.savePlacementAction);
       onClose?.();
     } catch (err) {
-      onShowToast(err.message);
+      onShowToast(safeUserErrorMessage(err, 'Could not save academic placement.'));
     } finally {
       setSaving(false);
     }

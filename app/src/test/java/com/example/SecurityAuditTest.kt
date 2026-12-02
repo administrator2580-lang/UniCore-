@@ -48,6 +48,13 @@ class SecurityAuditTest {
         val safe = InputValidator.safeUserErrorMessage(internal)
         assertFalse(safe.contains("answer_key"))
         assertFalse(safe.contains("/quizzes"))
+
+        val sdkIllegal = IllegalArgumentException("Invalid document reference users/u1/private")
+        val maskedIllegal = InputValidator.safeUserErrorMessage(sdkIllegal, "Action could not be completed.")
+        assertEquals("Action could not be completed.", maskedIllegal)
+
+        val validation = com.example.security.UserValidationException("Title must be at least 3 characters.")
+        assertEquals("Title must be at least 3 characters.", InputValidator.safeUserErrorMessage(validation))
     }
 
     @Test

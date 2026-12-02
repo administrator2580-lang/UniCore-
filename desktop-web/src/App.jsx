@@ -46,6 +46,7 @@ import {
   subscribeZoomSessions
 } from './data/firestoreService';
 import { stringsFor } from './i18n/strings';
+import { safeUserErrorMessage } from './security/validators';
 import { playUniCoreChime } from './utils/soundPlayer';
 import AuthView from './components/AuthView';
 import HomeDashboardView from './components/HomeDashboardView';
@@ -276,7 +277,7 @@ function AuthenticatedShell({
       .then((role) => {
         if (active) setUserRole(role);
       })
-      .catch((err) => onShowToast(err.message));
+      .catch((err) => onShowToast(safeUserErrorMessage(err, 'Unable to initialize profile.')));
     return () => {
       active = false;
     };
@@ -292,7 +293,7 @@ function AuthenticatedShell({
           setUserRole(normalizeUserRole(profile.role));
         }
       },
-      (err) => onShowToast(err.message)
+      (err) => onShowToast(safeUserErrorMessage(err, 'Unable to load profile.'))
     );
     const unsubSettings = subscribeSystemSettings(db, setSystemSettings);
     return () => {
@@ -317,12 +318,12 @@ function AuthenticatedShell({
   useEffect(() => {
     if (isBlockedNonSuper) return undefined;
     const unsubs = [
-      subscribeCourses(db, isAdmin, studentYear, setCourses, (e) => onShowToast(e.message)),
-      subscribeDepartments(db, setDepartments, (e) => onShowToast(e.message)),
-      subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(e.message)),
-      subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(e.message)),
-      subscribeZoomSessions(db, isAdmin, studentYear, setZoomSessions, (e) => onShowToast(e.message)),
-      subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) => onShowToast(e.message)),
+      subscribeCourses(db, isAdmin, studentYear, setCourses, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync courses.'))),
+      subscribeDepartments(db, setDepartments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync departments.'))),
+      subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync assignments.'))),
+      subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync schedule.'))),
+      subscribeZoomSessions(db, isAdmin, studentYear, setZoomSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync live sessions.'))),
+      subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync instructions.'))),
       subscribeDriveFolders(
         db,
         isAdmin,
@@ -331,23 +332,23 @@ function AuthenticatedShell({
           setDriveFolders(folders);
           setDriveFoldersLoaded(true);
         },
-        (e) => onShowToast(e.message)
+        (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync study library.'))
       ),
-      subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(e.message)),
-      subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(e.message)),
-      subscribeVerifiedFiles(db, uid, setFiles, (e) => onShowToast(e.message)),
-      subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(e.message)),
-      subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) => onShowToast(e.message))
+      subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))),
+      subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))),
+      subscribeVerifiedFiles(db, uid, setFiles, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync vault files.'))),
+      subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.'))),
+      subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync support messages.')))
     ];
     if (isAdmin) {
-      unsubs.push(subscribeUsersDirectory(db, setUsersDirectory, (e) => onShowToast(e.message)));
-      unsubs.push(subscribeRoleInvites(db, setRoleInvites, (e) => onShowToast(e.message)));
+      unsubs.push(subscribeUsersDirectory(db, setUsersDirectory, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync users directory.'))));
+      unsubs.push(subscribeRoleInvites(db, setRoleInvites, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync role invites.'))));
     } else {
       setUsersDirectory([]);
       setRoleInvites([]);
     }
     if (userRole === 'SUPER_ADMIN') {
-      unsubs.push(subscribeAuditLogs(db, setAuditLogs, (e) => onShowToast(e.message)));
+      unsubs.push(subscribeAuditLogs(db, setAuditLogs, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync audit logs.'))));
     } else {
       setAuditLogs([]);
     }
@@ -374,10 +375,10 @@ function AuthenticatedShell({
         setDriveFiles([]);
         try { localStorage.setItem('unicore_drive_index_v1', '[]'); } catch {}
       } else if (driveFiles.length === 0) {
-        onShowToast(res.error);
+        onShowToast('Unable to refresh study files.');
       }
     } catch (err) {
-      if (driveFiles.length === 0) onShowToast(err.message);
+      if (driveFiles.length === 0) onShowToast(safeUserErrorMessage(err, 'Unable to refresh study files.'));
     } finally {
       setIsDriveRefreshing(false);
     }
@@ -414,7 +415,7 @@ function AuthenticatedShell({
         onShowToast(item.name);
       }
     } catch (err) {
-      onShowToast(err.message || 'Could not save offline');
+      onShowToast(safeUserErrorMessage(err, 'Could not save offline'));
     } finally {
       setDownloadingOfflineIds((prev) => {
         const next = new Set(prev);
@@ -440,10 +441,10 @@ function AuthenticatedShell({
         }
         onShowToast(`${strings.removeOfflineAction}: ${item.name}`);
       } else if (res?.error) {
-        onShowToast(res.error);
+        onShowToast('Could not remove offline file.');
       }
     } catch (err) {
-      onShowToast(err?.message || 'Could not remove offline file');
+      onShowToast(safeUserErrorMessage(err, 'Could not remove offline file'));
     }
   };
 

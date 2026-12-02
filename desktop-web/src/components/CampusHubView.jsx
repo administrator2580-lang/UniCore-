@@ -43,6 +43,7 @@ import {
   targetQuestionCount
 } from '../data/funTrivia';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
 import StudentGuidePlayer from './StudentGuidePlayer';
 
@@ -214,7 +215,11 @@ export default function CampusHubView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => deleteScheduleItem(db, slot.id).catch((e) => onShowToast(e.message))}
+                        onClick={() =>
+                          deleteScheduleItem(db, slot.id).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not delete schedule item.'))
+                          )
+                        }
                       >
                         <Trash2 size={16} />
                       </button>
@@ -311,7 +316,7 @@ export default function CampusHubView({
                             className={`btn ${item.isDone ? 'btn-secondary' : 'btn-primary'}`}
                             onClick={() =>
                               toggleAssignmentCompleted(db, auth, item.id, completedIds).catch((e) =>
-                                onShowToast(e.message)
+                                onShowToast(safeUserErrorMessage(e, 'Could not update assignment.'))
                               )
                             }
                           >
@@ -377,7 +382,11 @@ export default function CampusHubView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => deleteZoomSession(db, sess.id).catch((e) => onShowToast(e.message))}
+                        onClick={() =>
+                          deleteZoomSession(db, sess.id).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not delete Zoom session.'))
+                          )
+                        }
                       >
                         <Trash2 size={16} />
                       </button>
@@ -457,7 +466,11 @@ export default function CampusHubView({
                       type="button"
                       className="icon-btn"
                       style={{ color: 'var(--error)' }}
-                      onClick={() => deleteInstruction(db, inst.id).catch((e) => onShowToast(e.message))}
+                      onClick={() =>
+                        deleteInstruction(db, inst.id).catch((e) =>
+                          onShowToast(safeUserErrorMessage(e, 'Could not delete instruction.'))
+                        )
+                      }
                     >
                       <Trash2 size={16} />
                     </button>
@@ -497,7 +510,7 @@ export default function CampusHubView({
               setShowAddSchedule(false);
               onShowToast(strings.addScheduleAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not add schedule item.'));
             }
           }}
         />
@@ -515,7 +528,7 @@ export default function CampusHubView({
               setShowAddZoom(false);
               onShowToast(strings.addZoomAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not add Zoom session.'));
             }
           }}
         />
@@ -533,7 +546,7 @@ export default function CampusHubView({
               setShowAddInstruction(false);
               onShowToast(strings.addInstructionAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not post instruction.'));
             }
           }}
         />

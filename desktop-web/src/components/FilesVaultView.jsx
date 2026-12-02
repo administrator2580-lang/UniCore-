@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ExternalLink, FileText, Image as ImageIcon, Paperclip, ShieldCheck, Trash2 } from 'lucide-react';
 import { deleteVerifiedVaultFile, recordVerifiedVaultFile } from '../data/firestoreService';
 import { loadVaultBlob, removeVaultBlob, saveVaultBlob, triggerBrowserFileOpen } from '../data/vaultStorage';
+import { safeUserErrorMessage } from '../security/validators';
 
 export default function FilesVaultView({ strings, db, auth, files, onShowToast }) {
   const [busy, setBusy] = useState(false);
@@ -23,7 +24,7 @@ export default function FilesVaultView({ strings, db, auth, files, onShowToast }
         });
         onShowToast(`${res.validated.originalName} ✓`);
       } catch (err) {
-        onShowToast(err.message);
+        onShowToast(safeUserErrorMessage(err, 'Failed to verify file.'));
       } finally {
         setBusy(false);
       }
@@ -44,7 +45,7 @@ export default function FilesVaultView({ strings, db, auth, files, onShowToast }
       }
       triggerBrowserFileOpen(cached.bytes, cached.mimeType || fileRecord.mimeType, fileRecord.originalName);
     } catch (err) {
-      onShowToast(err?.message || 'Failed to open local file');
+      onShowToast(safeUserErrorMessage(err, 'Failed to open local file'));
     }
   };
 
@@ -56,7 +57,7 @@ export default function FilesVaultView({ strings, db, auth, files, onShowToast }
       }
       onShowToast(`${strings.deleteLabel}: ${fileRecord.originalName}`);
     } catch (err) {
-      onShowToast(err.message);
+      onShowToast(safeUserErrorMessage(err, 'Failed to delete file.'));
     }
   };
 

@@ -2316,6 +2316,65 @@ test("24. Doctor role assigned strictly by Super Admin, scoped teaching permissi
   );
 });
 
+test("25. Students cannot submit quiz_attempts for unpublished draft quizzes", async () => {
+  await seedRolesAndBaseData();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_draft_1").set({
+      courseId: "course_cs101",
+      academicYear: "الفرقة الأولى",
+      title: "Draft Quiz",
+      durationMinutes: 15,
+      questionPrompts: ["Q1?"],
+      optionBlocks: ["A|B"],
+      published: false,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT submit an attempt for an unpublished draft quiz
+  await assertFails(
+    aliceDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_draft_1`).set({
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      quizId: "quiz_draft_1",
+      quizTitle: "Draft Quiz",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Once Admin publishes the quiz, Student CAN submit an attempt
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_draft_1").update({
+      published: true,
+      updatedAt: pastDate(2),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_draft_1`).set({
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      quizId: "quiz_draft_1",
+      quizTitle: "Draft Quiz",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+});
+
 
 
 

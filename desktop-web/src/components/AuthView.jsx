@@ -13,6 +13,8 @@ import {
   saveFirebaseOverrideConfig,
   signInWithGoogleUnified
 } from '../firebase/config';
+/* global __UNICORE_IS_PROD__ */
+import { safeUserErrorMessage } from '../security/validators';
 import { UniCoreEmblem, UniCoreWordmark } from './UniCoreLogo';
 
 export default function AuthView({
@@ -64,7 +66,7 @@ export default function AuthView({
         projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
         firestoreDatabaseId:
           dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
-        appCheckDebugToken: appCheckTokenInput.trim(),
+        ...((typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) ? {} : { appCheckDebugToken: appCheckTokenInput.trim() }),
         webRecaptchaKey: webRecaptchaInput.trim()
       });
       const nextClients = await reinitializeFirebaseClients();
@@ -72,7 +74,7 @@ export default function AuthView({
       setShowConfigModal(false);
       onShowToast(language === 'ARABIC' ? 'تم حفظ إعدادات الربط' : 'Connection settings saved');
     } catch (err) {
-      setErrorMsg(err?.message || 'Failed to apply Firebase settings');
+      setErrorMsg(safeUserErrorMessage(err, 'Failed to apply Firebase settings'));
     }
   };
 
@@ -199,15 +201,17 @@ export default function AuthView({
                 onChange={(e) => setDbIdInput(e.target.value)}
               />
             </div>
-            <div className="field-group">
-              <label className="field-label">App Check Debug Token (اختياري)</label>
-              <input
-                className="m3-input"
-                value={appCheckTokenInput}
-                onChange={(e) => setAppCheckTokenInput(e.target.value)}
-                placeholder="UUID من Firebase App Check -> Manage debug tokens"
-              />
-            </div>
+            {!(typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) ? (
+              <div className="field-group">
+                <label className="field-label">App Check Debug Token (اختياري)</label>
+                <input
+                  className="m3-input"
+                  value={appCheckTokenInput}
+                  onChange={(e) => setAppCheckTokenInput(e.target.value)}
+                  placeholder="UUID من Firebase App Check -> Manage debug tokens"
+                />
+              </div>
+            ) : null}
             <div className="field-group">
               <label className="field-label">Web reCAPTCHA v3 Site Key (اختياري)</label>
               <input

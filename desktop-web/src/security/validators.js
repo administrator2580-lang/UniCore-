@@ -1,6 +1,18 @@
+/* global __UNICORE_IS_PROD__ */
+export const IS_PROD_BUILD =
+  (typeof __UNICORE_IS_PROD__ !== 'undefined' && Boolean(__UNICORE_IS_PROD__)) ||
+  Boolean(import.meta.env?.PROD);
+
 export const MAX_INLINE_COURSE_FILE_BYTES = 2_097_152; // 2 MB Spark-plan limit
 export const MAX_VAULT_FILE_BYTES = 5_242_880; // 5 MB
 export const CHUNK_RAW_BYTES = 512 * 1024; // 512 KB raw -> ~683 KB Base64 (< 750 KB rule)
+
+export class UserValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'UserValidationError';
+  }
+}
 
 export function sanitizeText(raw) {
   return String(raw || '')
@@ -10,7 +22,22 @@ export function sanitizeText(raw) {
     .trim();
 }
 
+export function containsInjectionPayload(raw) {
+  const value = String(raw || '');
+  if (!value) return false;
+  const xssPattern =
+    /(<\s*\/?\s*script\b|javascript:|data\s*:\s*text\/html|vbscript:|\bon(?:error|load|click|focus|mouseover)\s*=)/i;
+  const nosqlPattern =
+    /(?:^|[\s{,"'])\$(?:gt|gte|lt|lte|ne|in|nin|where|regex|expr|eq|and|or)\b/i;
+  const sqliPattern =
+    /('\s*or\s*'1'\s*=\s*'1|\bunion\s+(?:all\s+)?select\b|;\s*(?:drop\s+table|delete\s+from)\b)/i;
+  return xssPattern.test(value) || nosqlPattern.test(value) || sqliPattern.test(value);
+}
+
 export function validateBoundedText(raw, label, minLen, maxLen) {
+  if (containsInjectionPayload(raw)) {
+    return { valid: false, reason: `${label} contains disallowed characters or patterns.` };
+  }
   const cleaned = sanitizeText(raw);
   if (cleaned.length < minLen || cleaned.length > maxLen) {
     return { valid: false, reason: `${label} must be between ${minLen} and ${maxLen} characters.` };
@@ -22,16 +49,59 @@ export function isValidId(id) {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
+function isPrivateOrLocalHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d{1,3})\./);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  if (/^(fc|fd|fe80)/i.test(host)) return true;
+  return false;
+}
+
 export function validateOptionalHttpsUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return { valid: true, value: null };
   if (trimmed.length < 10 || trimmed.length > 500) {
     return { valid: false, reason: 'URL length must be between 10 and 500 characters.' };
   }
-  if (!/^https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/.*)?$/.test(trimmed)) {
+  if (containsInjectionPayload(trimmed)) {
+    return { valid: false, reason: 'Invalid or unsafe link.' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return { valid: false, reason: 'Only HTTPS links are allowed.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { valid: false, reason: 'Credentials in URLs are not allowed.' };
+    }
+    if (isPrivateOrLocalHostname(parsed.hostname)) {
+      return { valid: false, reason: 'Private or local network links are not allowed.' };
+    }
+    if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(parsed.hostname) && !/\.xn--[a-zA-Z0-9-]+$/i.test(parsed.hostname)) {
+      return { valid: false, reason: 'Only HTTPS links are allowed.' };
+    }
+    return { valid: true, value: parsed.toString() };
+  } catch {
     return { valid: false, reason: 'Only HTTPS links are allowed.' };
   }
-  return { valid: true, value: trimmed };
 }
 
 export function extractGoogleDriveFolder(rawUrl) {
@@ -109,17 +179,17 @@ export function base64ToUint8(base64) {
 }
 
 export async function validateSelectedUploadFile(file, maxBytes = MAX_VAULT_FILE_BYTES) {
-  if (!file) throw new Error('No file selected.');
-  if (file.size <= 0) throw new Error('Selected file is empty.');
+  if (!file) throw new UserValidationError('No file selected.');
+  if (file.size <= 0) throw new UserValidationError('Selected file is empty.');
   if (file.size > maxBytes) {
     const mb = (maxBytes / (1024 * 1024)).toFixed(0);
-    throw new Error(`File exceeds ${mb} MB limit.`);
+    throw new UserValidationError(`File exceeds ${mb} MB limit.`);
   }
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   const detected = detectMagicMimeType(bytes, file.name);
   if (!detected) {
-    throw new Error('Only verified PDF, PNG, or JPEG files are allowed.');
+    throw new UserValidationError('Only verified PDF, PNG, or JPEG files are allowed.');
   }
   const hash = await sha256Hex(bytes);
   const safeOrig = sanitizeText(file.name).slice(0, 120) || `file.${detected.ext}`;
@@ -170,7 +240,7 @@ export function containsProfanity(raw) {
 
 export function assertCleanText(raw, errorMsg) {
   if (containsProfanity(raw)) {
-    throw new Error(
+    throw new UserValidationError(
       errorMsg ||
         'تم حظر الإرسال لاحتواء النص على ألفاظ غير لائقة. يرجى الالتزام بآداب الحوار الجامعي.'
     );
@@ -180,12 +250,12 @@ export function assertCleanText(raw, errorMsg) {
 // --- Client-side Image Compression for Inline Attachments (< 500 KB) ---
 
 export async function compressImageFileToBase64(file, maxBase64Chars = 640_000, maxDim = 1280) {
-  if (!file) throw new Error('No image selected.');
+  if (!file) throw new UserValidationError('No image selected.');
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   const detected = detectMagicMimeType(bytes, file.name);
   if (!detected || !detected.mimeType.startsWith('image/')) {
-    throw new Error('Only verified PNG or JPEG images are allowed.');
+    throw new UserValidationError('Only verified PNG or JPEG images are allowed.');
   }
 
   const rawBase64 = uint8ToBase64(bytes);
@@ -202,7 +272,7 @@ export async function compressImageFileToBase64(file, maxBase64Chars = 640_000, 
     const img = await new Promise((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Failed to read selected image.'));
+      el.onerror = () => reject(new UserValidationError('Failed to read selected image.'));
       el.src = blobUrl;
     });
 
@@ -227,10 +297,43 @@ export async function compressImageFileToBase64(file, maxBase64Chars = 640_000, 
         };
       }
     }
-    throw new Error('Image is too large even after compression. Choose a smaller image.');
+    throw new UserValidationError('Image is too large even after compression. Choose a smaller image.');
   } finally {
     URL.revokeObjectURL(blobUrl);
   }
+}
+
+export function safeUserErrorMessage(err, fallback = 'Operation could not be completed.') {
+  if (err instanceof UserValidationError) {
+    return err.message || fallback;
+  }
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  if (code.includes('permission-denied') || msg.includes('permission_denied') || msg.includes('insufficient permissions')) {
+    return 'You do not have permission to perform this action.';
+  }
+  if (code.includes('unauthenticated') || msg.includes('unauthenticated')) {
+    return 'Please sign in again to continue.';
+  }
+  if (msg.includes('app check') || msg.includes('app-check') || msg.includes('appcheck') || msg.includes('401')) {
+    return 'App verification check failed. Please refresh or try again later.';
+  }
+  if (code.includes('resource-exhausted') || msg.includes('quota') || msg.includes('429')) {
+    return 'Daily usage limit reached. Please try again later.';
+  }
+  if (code.includes('not-found') || msg.includes('404')) {
+    return 'Requested resource was not found.';
+  }
+  if (msg.includes('safety') || msg.includes('blocked')) {
+    return 'Content was blocked by safety filters.';
+  }
+  if (code.includes('deadline-exceeded') || msg.includes('timeout') || msg.includes('timed out')) {
+    return 'Request timed out. Please try again.';
+  }
+  if (code.includes('unavailable') || msg.includes('network') || code.includes('failed-precondition')) {
+    return 'Service temporarily unavailable. Check your connection and try again.';
+  }
+  return fallback;
 }
 
 // --- Clean AI Tutor Math & Markdown Output (removes raw LaTeX like $$50\ \Omega$$) ---

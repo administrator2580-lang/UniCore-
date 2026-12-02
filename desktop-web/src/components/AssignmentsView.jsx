@@ -22,6 +22,7 @@ import {
 } from '../data/firestoreService';
 import { fetchGoogleClassroomAssignments, requestClassroomAccessToken } from '../firebase/config';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
 
 export default function AssignmentsView({
@@ -125,7 +126,7 @@ export default function AssignmentsView({
         onShowToast(`${strings.classroomSyncedToast} ${savedCount}`);
       }
     } catch (err) {
-      onShowToast(err.message || 'Classroom sync failed.');
+      onShowToast(safeUserErrorMessage(err, 'Classroom sync failed.'));
     } finally {
       setSyncingClassroom(false);
     }
@@ -316,7 +317,11 @@ export default function AssignmentsView({
                     className="icon-btn"
                     style={{ color: 'var(--error)' }}
                     title={strings.deleteLabel}
-                    onClick={() => deleteAssignment(db, item.id).catch((e) => onShowToast(e.message))}
+                    onClick={() =>
+                      deleteAssignment(db, item.id).catch((e) =>
+                        onShowToast(safeUserErrorMessage(e, 'Could not delete assignment.'))
+                      )
+                    }
                   >
                     <Trash2 size={16} />
                   </button>
@@ -347,7 +352,7 @@ export default function AssignmentsView({
                   className={`btn ${item.isDone ? 'btn-secondary' : 'btn-primary'}`}
                   onClick={() =>
                     toggleAssignmentCompleted(db, auth, item.id, completedIds).catch((e) =>
-                      onShowToast(e.message)
+                      onShowToast(safeUserErrorMessage(e, 'Could not update assignment.'))
                     )
                   }
                 >
@@ -396,7 +401,7 @@ export default function AssignmentsView({
               setShowCreateModal(false);
               onShowToast(strings.addAssignmentAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not create assignment.'));
             }
           }}
         />

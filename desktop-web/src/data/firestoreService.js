@@ -26,6 +26,7 @@ import {
   sanitizeText,
   sha256Hex,
   uint8ToBase64,
+  UserValidationError,
   validateBoundedText,
   validateOptionalHttpsUrl,
   validateSelectedUploadFile
@@ -670,14 +671,14 @@ export async function sendNotification(
 ) {
   assertCleanText(`${title} ${body}`);
   const tRes = validateBoundedText(title, 'Notification title', 2, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const bRes = validateBoundedText(body, 'Notification message', 2, 400);
-  if (!bRes.valid) throw new Error(bRes.reason);
+  if (!bRes.valid) throw new UserValidationError(bRes.reason);
   const safeTarget = targetUid === 'ALL' ? 'ALL' : isValidId(targetUid) ? targetUid : null;
-  if (!safeTarget) throw new Error('Invalid notification target.');
+  if (!safeTarget) throw new UserValidationError('Invalid notification target.');
 
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore Admin').slice(0, 60);
   if (senderName.length < 2) senderName = 'Admin';
 
@@ -726,16 +727,16 @@ export async function createCourseWithOptionalFile(
   }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Sign in required.');
+  if (!uid) throw new UserValidationError('Sign in required.');
   assertCleanText(`${title} ${description} ${videoTitle || ''}`);
   const tRes = validateBoundedText(title, 'Course title', 3, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = validateBoundedText(description, 'Description', 1, 600);
-  if (!dRes.valid) throw new Error(dRes.reason);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
   const lRes = validateOptionalHttpsUrl(materialLink);
-  if (!lRes.valid) throw new Error(lRes.reason);
+  if (!lRes.valid) throw new UserValidationError(lRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
-  if (!vRes.valid) throw new Error(vRes.reason);
+  if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
   let validated = null;
   const encodedChunks = [];
@@ -746,7 +747,7 @@ export async function createCourseWithOptionalFile(
       encodedChunks.push(uint8ToBase64(slice));
     }
     if (encodedChunks.length > 6) {
-      throw new Error('Attached file exceeds maximum chunk count.');
+      throw new UserValidationError('Attached file exceeds maximum chunk count.');
     }
   }
 
@@ -825,13 +826,14 @@ export async function updateCourseDetails(
   db,
   { courseId, title, description, departmentId, departmentName, academicYear, sectionName, videoUrl, videoTitle }
 ) {
+  if (!isValidId(courseId)) throw new UserValidationError('Invalid course ID.');
   assertCleanText(`${title} ${description} ${videoTitle || ''}`);
   const tRes = validateBoundedText(title, 'Course title', 3, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = validateBoundedText(description, 'Description', 1, 600);
-  if (!dRes.valid) throw new Error(dRes.reason);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
-  if (!vRes.valid) throw new Error(vRes.reason);
+  if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
   const updates = {
     title: tRes.value,
@@ -852,6 +854,7 @@ export async function updateCourseDetails(
 }
 
 export async function deleteCourse(db, courseId) {
+  if (!isValidId(courseId)) throw new UserValidationError('Invalid course ID.');
   try {
     const chunksSnap = await getDocs(collection(db, 'courses', courseId, 'chunks'));
     await Promise.all(chunksSnap.docs.map((d) => deleteDoc(d.ref)));
@@ -863,7 +866,7 @@ export async function deleteCourse(db, courseId) {
 
 export async function downloadCourseAttachmentBytes(db, course) {
   if (!course?.hasAttachment || !course?.chunkCount || !course?.attachmentSha256) {
-    throw new Error('This course does not have a downloadable attachment.');
+    throw new UserValidationError('This course does not have a downloadable attachment.');
   }
   const chunkSnap = await getDocs(collection(db, 'courses', course.id, 'chunks'));
   const ordered = chunkSnap.docs
@@ -904,10 +907,10 @@ export async function downloadCourseAttachmentBytes(db, course) {
 
 export async function saveDepartment(db, auth, { existingDeptId, name, years }) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${name} ${(years || []).join(' ')}`);
   const nRes = validateBoundedText(name, 'Department name', 2, 80);
-  if (!nRes.valid) throw new Error(nRes.reason);
+  if (!nRes.valid) throw new UserValidationError(nRes.reason);
 
   const cleanYears = Array.from(
     new Set(
@@ -918,7 +921,7 @@ export async function saveDepartment(db, auth, { existingDeptId, name, years }) 
   ).slice(0, 12);
 
   if (cleanYears.length === 0) {
-    throw new Error('Provide at least 1 study year or level.');
+    throw new UserValidationError('Provide at least 1 study year or level.');
   }
 
   const deptId = existingDeptId && isValidId(existingDeptId) ? existingDeptId : makeShortId('dept');
@@ -949,6 +952,7 @@ export async function saveDepartment(db, auth, { existingDeptId, name, years }) 
 }
 
 export async function deleteDepartment(db, auth, deptId) {
+  if (!isValidId(deptId)) throw new UserValidationError('Invalid department ID.');
   await deleteDoc(doc(db, 'departments', deptId));
   await logAuditEvent(db, auth, 'DEPARTMENT_UPDATED', 'INFO', `departments/${deptId}`, 'Deleted academic department.');
 }
@@ -961,12 +965,12 @@ export async function linkDriveFolder(
   { title, folderUrl, departmentId, departmentName, academicYear, sectionName = null }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(title);
   const tRes = validateBoundedText(title, 'Storage source title', 2, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = extractGoogleDriveFolder(folderUrl);
-  if (!dRes.valid) throw new Error(dRes.reason);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
 
   let addedByName = sanitizeText(auth.currentUser?.displayName || 'Admin').slice(0, 60);
   if (addedByName.length < 2) addedByName = 'Admin';
@@ -1015,12 +1019,12 @@ export async function updateDriveFolder(
   { existingFolderId, title, folderUrl, departmentId, departmentName, academicYear, sectionName = null }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(title);
   const tRes = validateBoundedText(title, 'Storage source title', 2, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = extractGoogleDriveFolder(folderUrl);
-  if (!dRes.valid) throw new Error(dRes.reason);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
 
   const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const cleanSection = sanitizeText(sectionName || '').slice(0, 40);
@@ -1081,6 +1085,7 @@ export async function updateDriveFolder(
 }
 
 export async function unlinkDriveFolder(db, folderId, auth = null) {
+  if (!isValidId(folderId)) throw new UserValidationError('Invalid folder ID.');
   await deleteDoc(doc(db, 'drive_folders', folderId));
   if (auth) {
     await logAuditEvent(
@@ -1116,21 +1121,21 @@ export async function createQuizWithAnswerKey(
   }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
-  if (!courseId) throw new Error('Select a course first.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!isValidId(courseId)) throw new UserValidationError('Select a valid course first.');
   assertCleanText(title);
   const tRes = validateBoundedText(title, 'Quiz title', 3, 100);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
 
   const cleanPrompts = [];
   for (const p of prompts || []) {
     assertCleanText(p);
     const r = validateBoundedText(p, 'Question', 3, 250);
-    if (!r.valid) throw new Error(r.reason);
+    if (!r.valid) throw new UserValidationError(r.reason);
     cleanPrompts.push(r.value);
   }
   if (cleanPrompts.length === 0 || cleanPrompts.length !== optionBlocks.length || cleanPrompts.length !== correctIndices.length) {
-    throw new Error('Provide at least 1 complete question.');
+    throw new UserValidationError('Provide at least 1 complete question.');
   }
 
   const cleanOptionBlocks = optionBlocks.map((block) => {
@@ -1139,8 +1144,8 @@ export async function createQuizWithAnswerKey(
       .split('|')
       .map((s) => sanitizeText(s).slice(0, 80))
       .filter(Boolean);
-    if (opts.length < 2) throw new Error('Each question needs at least 2 options.');
-    if (opts.length > 6) throw new Error('Maximum 6 options per question.');
+    if (opts.length < 2) throw new UserValidationError('Each question needs at least 2 options.');
+    if (opts.length > 6) throw new UserValidationError('Maximum 6 options per question.');
     return opts.join('|');
   });
 
@@ -1152,7 +1157,7 @@ export async function createQuizWithAnswerKey(
   const startMs = Math.max(0, Number(startAtMillis) || 0);
   const endMs = Math.max(0, Number(endAtMillis) || 0);
   if (startMs > 0 && endMs > 0 && endMs <= startMs) {
-    throw new Error('Quiz closing time must be after opening time.');
+    throw new UserValidationError('Quiz closing time must be after opening time.');
   }
 
   let imgMeta = null;
@@ -1164,7 +1169,7 @@ export async function createQuizWithAnswerKey(
       imgChunks.push(compressed.base64.slice(pos, pos + chunkLen));
     }
     if (imgChunks.length > 4) {
-      throw new Error('Quiz image exceeds maximum chunk size.');
+      throw new UserValidationError('Quiz image exceeds maximum chunk size.');
     }
     imgMeta = compressed;
   }
@@ -1254,6 +1259,7 @@ export async function loadQuizImageDataUrl(db, quiz) {
 }
 
 export async function deleteQuiz(db, quizId) {
+  if (!isValidId(quizId)) throw new UserValidationError('Invalid quiz ID.');
   try {
     await deleteDoc(doc(db, 'quizzes', quizId, 'private', 'answer_key'));
   } catch {
@@ -1270,7 +1276,19 @@ export async function deleteQuiz(db, quizId) {
 
 export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!isValidId(quiz?.id)) throw new UserValidationError('Invalid quiz ID.');
+  if (!Array.isArray(selectedIndices) || selectedIndices.length === 0) {
+    throw new UserValidationError('Please answer the quiz questions before submitting.');
+  }
+  const expectedCount = Array.isArray(quiz?.questionPrompts) ? quiz.questionPrompts.length : 0;
+  if (expectedCount > 0 && selectedIndices.length !== expectedCount) {
+    throw new UserValidationError('Quiz answer count does not match the quiz questions.');
+  }
+  const cleanSelectedIndices = selectedIndices.map((n) => {
+    const num = Number(n);
+    return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : 0;
+  });
   const attemptId = `${uid}_${quiz.id}`;
   let studentName = sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60);
   if (studentName.length < 2) studentName = 'Student';
@@ -1279,8 +1297,8 @@ export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
     userId: uid,
     studentName,
     quizId: quiz.id,
-    quizTitle: String(quiz.title || 'Quiz').slice(0, 100),
-    selectedIndices: selectedIndices.map((n) => Number(n) || 0),
+    quizTitle: sanitizeText(quiz.title || 'Quiz').slice(0, 100) || 'Quiz',
+    selectedIndices: cleanSelectedIndices,
     status: 'SUBMITTED',
     score: 0,
     graded: false,
@@ -1305,14 +1323,14 @@ export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
 
 export async function cancelQuizForViolation(db, auth, { quiz, selectedIndices, reason }) {
   const uid = auth.currentUser?.uid;
-  if (!uid) return;
+  if (!uid || !isValidId(quiz?.id)) return;
   const attemptId = `${uid}_${quiz.id}`;
   let studentName = sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60);
   if (studentName.length < 2) studentName = 'Student';
   const cleanReason = sanitizeText(reason || 'Left the application during an active quiz.').slice(0, 200);
   const safeIndices =
     Array.isArray(selectedIndices) && selectedIndices.length > 0
-      ? selectedIndices.map((n) => Number(n) || 0)
+      ? selectedIndices.map((n) => Math.max(0, Math.trunc(Number(n) || 0)))
       : [0];
 
   await setDoc(doc(db, 'quiz_attempts', attemptId), {
@@ -1353,9 +1371,9 @@ export async function resetCancelledAttemptAsSuperAdmin(db, auth, attempt) {
 
 export async function gradeQuizAttemptAsAdmin(db, auth, attempt) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   const keySnap = await getDoc(doc(db, 'quizzes', attempt.quizId, 'private', 'answer_key'));
-  if (!keySnap.exists()) throw new Error('Protected answer key not found.');
+  if (!keySnap.exists()) throw new UserValidationError('Protected answer key not found.');
 
   const correctIndices = keySnap.data()?.correctIndices || [];
   const total = Math.max(1, correctIndices.length);
@@ -1396,7 +1414,7 @@ export async function gradeQuizAttemptAsAdmin(db, auth, attempt) {
 
 export async function recordVerifiedVaultFile(db, auth, file) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   const validated = await validateSelectedUploadFile(file);
   const fileRef = doc(collection(db, 'users', uid, 'files'));
 
@@ -1426,7 +1444,8 @@ export async function recordVerifiedVaultFile(db, auth, file) {
 
 export async function deleteVerifiedVaultFile(db, auth, fileId) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!isValidId(fileId)) throw new UserValidationError('Invalid file ID.');
   await deleteDoc(doc(db, 'users', uid, 'files', fileId));
 }
 
@@ -1446,18 +1465,18 @@ export async function inviteAccountByEmail(
 ) {
   const email = String(rawEmail || '').trim().toLowerCase();
   if (email.length < 3 || email.length > 120 || !EMAIL_REGEX.test(email)) {
-    throw new Error('Enter a valid Google email address.');
+    throw new UserValidationError('Enter a valid Google email address.');
   }
   const normalizedRole = normalizeUserRole(assignedRole);
   assertCleanText(rawNameHint);
   const nRes = validateBoundedText(rawNameHint, 'Name', 2, 60);
-  if (!nRes.valid) throw new Error(nRes.reason);
+  if (!nRes.valid) throw new UserValidationError(nRes.reason);
 
   const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
   const cleanYears = cleanScopeList(assignedYears, 20);
   const cleanCourses = cleanScopeList(assignedCourseIds, 60);
   if (normalizedRole === 'DOCTOR' && cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
-    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+    throw new UserValidationError('Assign at least 1 department, academic year, or course for the Doctor.');
   }
 
   const uid = auth.currentUser?.uid;
@@ -1580,7 +1599,7 @@ export async function promoteUserToSuperAdmin(db, auth, targetUser) {
 export async function demoteSuperAdminToAdmin(db, auth, targetUid) {
   const uid = auth.currentUser?.uid;
   if (targetUid === uid) {
-    throw new Error('You cannot demote your own Super Admin account.');
+    throw new UserValidationError('You cannot demote your own Super Admin account.');
   }
   const piiEmail = await resolveUserEmailForPrivilege(db, targetUid);
   await deleteDoc(doc(db, 'super_admins', targetUid));
@@ -1667,12 +1686,12 @@ export async function promoteUserToDoctor(
   { assignedDepartmentIds = [], assignedYears = [], assignedCourseIds = [] } = {}
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
   const cleanYears = cleanScopeList(assignedYears, 20);
   const cleanCourses = cleanScopeList(assignedCourseIds, 60);
   if (cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
-    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+    throw new UserValidationError('Assign at least 1 department, academic year, or course for the Doctor.');
   }
 
   const cleanUid = targetUser.userId;
@@ -1710,12 +1729,12 @@ export async function updateDoctorScope(
   { assignedDepartmentIds = [], assignedYears = [], assignedCourseIds = [] } = {}
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   const cleanDepts = cleanScopeList(assignedDepartmentIds, 30);
   const cleanYears = cleanScopeList(assignedYears, 20);
   const cleanCourses = cleanScopeList(assignedCourseIds, 60);
   if (cleanDepts.length + cleanYears.length + cleanCourses.length === 0) {
-    throw new Error('Assign at least 1 department, academic year, or course for the Doctor.');
+    throw new UserValidationError('Assign at least 1 department, academic year, or course for the Doctor.');
   }
 
   const cleanUid = targetUser.userId;
@@ -1769,7 +1788,7 @@ export async function demoteDoctorToStudent(db, auth, targetUid) {
 export async function setUserAccountDisabled(db, auth, targetUser, disabled) {
   const actorUid = auth.currentUser?.uid;
   if (targetUser.userId === actorUid) {
-    throw new Error('You cannot disable your own Super Admin account.');
+    throw new UserValidationError('You cannot disable your own Super Admin account.');
   }
   await updateDoc(doc(db, 'users', targetUser.userId), {
     accountDisabled: Boolean(disabled),
@@ -1788,7 +1807,7 @@ export async function setUserAccountDisabled(db, auth, targetUser, disabled) {
 export async function setUserTimedBan(db, auth, targetUser, durationMinutes, reason) {
   const actorUid = auth.currentUser?.uid;
   if (targetUser.userId === actorUid) {
-    throw new Error('You cannot ban your own account.');
+    throw new UserValidationError('You cannot ban your own account.');
   }
   assertCleanText(reason || '');
   const cleanReason = sanitizeText(reason || '').slice(0, 200);
@@ -1815,12 +1834,12 @@ export async function setUserTimedBan(db, auth, targetUser, durationMinutes, rea
 
 export async function sendSupportMessage(db, auth, { userRole, subject, body, imageFile = null }) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${subject} ${body}`);
   const sRes = validateBoundedText(subject, 'Subject', 2, 100);
-  if (!sRes.valid) throw new Error(sRes.reason);
+  if (!sRes.valid) throw new UserValidationError(sRes.reason);
   const bRes = validateBoundedText(body, 'Message', 2, 800);
-  if (!bRes.valid) throw new Error(bRes.reason);
+  if (!bRes.valid) throw new UserValidationError(bRes.reason);
 
   const channel = userRole === 'ADMIN' ? 'ADMIN_TO_SUPER' : 'STUDENT_TO_ADMIN';
   const senderRole = userRole === 'ADMIN' ? 'ADMIN' : userRole === 'DOCTOR' ? 'DOCTOR' : 'STUDENT';
@@ -1863,10 +1882,10 @@ export async function sendSupportMessage(db, auth, { userRole, subject, body, im
 
 export async function replyToSupportMessage(db, auth, { message, replyText, imageFile = null }) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(replyText);
   const rRes = validateBoundedText(replyText, 'Reply', 1, 800);
-  if (!rRes.valid) throw new Error(rRes.reason);
+  if (!rRes.valid) throw new UserValidationError(rRes.reason);
 
   let replierName = sanitizeText(auth.currentUser?.displayName || 'Administrator').slice(0, 60);
   if (replierName.length < 2) replierName = 'Admin';
@@ -1899,6 +1918,7 @@ export async function replyToSupportMessage(db, auth, { message, replyText, imag
 }
 
 export async function deleteSupportMessage(db, auth, messageId) {
+  if (!isValidId(messageId)) throw new UserValidationError('Invalid message ID.');
   await deleteDoc(doc(db, 'support_messages', messageId));
   await logAuditEvent(
     db,
@@ -1911,6 +1931,7 @@ export async function deleteSupportMessage(db, auth, messageId) {
 }
 
 export async function deleteNotification(db, auth, notificationId) {
+  if (!isValidId(notificationId)) throw new UserValidationError('Invalid notification ID.');
   await deleteDoc(doc(db, 'notifications', notificationId));
   await logAuditEvent(
     db,
@@ -2003,11 +2024,11 @@ export async function sendChatMessage(
   { roomId, departmentName = '', academicYear = '', sectionName = null, userRole, text, imageFile = null }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(text);
   const cleanText = sanitizeText(text || '').slice(0, 800);
   if (!cleanText && !imageFile) {
-    throw new Error('Enter a message or attach an image.');
+    throw new UserValidationError('Enter a message or attach an image.');
   }
 
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore User').slice(0, 60);
@@ -2039,6 +2060,7 @@ export async function sendChatMessage(
 }
 
 export async function deleteChatMessage(db, auth, roomId, messageId) {
+  if (!isValidId(roomId) || !isValidId(messageId)) throw new UserValidationError('Invalid message ID.');
   await deleteDoc(doc(db, 'chat_rooms', roomId, 'messages', messageId));
   await logAuditEvent(
     db,
@@ -2059,7 +2081,7 @@ export async function updateSystemSettingsAsSuperAdmin(
   const aiCap = Math.max(1, Math.min(100, Number(dailyAiLimit) || 20));
   const writeCap = Math.max(10, Math.min(500, Number(dailyWriteLimit) || 100));
   const tutUrlCheck = validateOptionalHttpsUrl(tutorialVideoUrl);
-  if (!tutUrlCheck.valid) throw new Error(tutUrlCheck.reason);
+  if (!tutUrlCheck.valid) throw new UserValidationError(tutUrlCheck.reason);
   const cleanTitle = sanitizeText(tutorialVideoTitle || '').slice(0, 120);
 
   await updateDoc(doc(db, 'system_settings', 'global'), {
@@ -2091,12 +2113,12 @@ export async function saveUserAcademicPlacement(
   { departmentId, departmentName, academicYear, sectionName }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${departmentName || ''} ${academicYear || ''} ${sectionName || ''}`);
   const yRes = validateBoundedText(academicYear, 'Academic Year', 1, 40);
-  if (!yRes.valid) throw new Error(yRes.reason);
+  if (!yRes.valid) throw new UserValidationError(yRes.reason);
   const sRes = validateBoundedText(sectionName, 'Section', 1, 40);
-  if (!sRes.valid) throw new Error(sRes.reason);
+  if (!sRes.valid) throw new UserValidationError(sRes.reason);
   const cleanDeptName = sanitizeText(departmentName || 'General').slice(0, 80) || 'General';
 
   await updateDoc(doc(db, 'users', uid), {
@@ -2237,16 +2259,16 @@ export async function createAssignment(
   }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${title} ${description} ${courseTitle}`);
   const tRes = validateBoundedText(title, 'Assignment title', 2, 120);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = validateBoundedText(description || title, 'Assignment details', 1, 600);
-  if (!dRes.valid) throw new Error(dRes.reason);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
   const cRes = validateOptionalHttpsUrl(classroomLink);
-  if (!cRes.valid) throw new Error(cRes.reason);
+  if (!cRes.valid) throw new UserValidationError(cRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
-  if (!vRes.valid) throw new Error(vRes.reason);
+  if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
   const dueMs = Number(dueAtMillis) || Date.now() + 2 * 24 * 60 * 60 * 1000;
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore User').slice(0, 60);
@@ -2298,7 +2320,7 @@ export async function createAssignment(
 
 export async function importClassroomAssignments(db, auth, items, userProfile) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   let count = 0;
 
   for (const item of items || []) {
@@ -2345,6 +2367,7 @@ export async function importClassroomAssignments(db, auth, items, userProfile) {
 }
 
 export async function deleteAssignment(db, assignmentId) {
+  if (!isValidId(assignmentId)) throw new UserValidationError('Invalid assignment ID.');
   await deleteDoc(doc(db, 'assignments', assignmentId));
 }
 
@@ -2397,18 +2420,18 @@ export async function createScheduleItem(
   }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${title} ${locationOrMode} ${instructorName}`);
   const tRes = validateBoundedText(title, 'Title', 2, 120);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const sRes = validateBoundedText(startTimeText, 'Start time', 1, 20);
-  if (!sRes.valid) throw new Error(sRes.reason);
+  if (!sRes.valid) throw new UserValidationError(sRes.reason);
   const eRes = validateBoundedText(sanitizeText(endTimeText) ? endTimeText : sRes.value, 'End time', 1, 20);
-  if (!eRes.valid) throw new Error(eRes.reason);
+  if (!eRes.valid) throw new UserValidationError(eRes.reason);
   const locRes = validateBoundedText(locationOrMode, 'Location / Hall', 1, 100);
-  if (!locRes.valid) throw new Error(locRes.reason);
+  if (!locRes.valid) throw new UserValidationError(locRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
-  if (!vRes.valid) throw new Error(vRes.reason);
+  if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
   const parsedDay = Number(dayOfWeek);
   const normalizedDay = Number.isFinite(parsedDay) ? Math.max(0, Math.min(6, Math.trunc(parsedDay))) : 0;
@@ -2443,6 +2466,7 @@ export async function createScheduleItem(
 }
 
 export async function deleteScheduleItem(db, id) {
+  if (!isValidId(id)) throw new UserValidationError('Invalid schedule item ID.');
   await deleteDoc(doc(db, 'schedule_items', id));
 }
 
@@ -2484,12 +2508,12 @@ export async function createZoomSession(
   }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${title} ${topic}`);
   const tRes = validateBoundedText(title, 'Session title', 2, 120);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const urlRes = validateOptionalHttpsUrl(zoomUrl);
-  if (!urlRes.valid || !urlRes.value) throw new Error('Enter a valid HTTPS Zoom link.');
+  if (!urlRes.valid || !urlRes.value) throw new UserValidationError('Enter a valid HTTPS Zoom link.');
 
   const whenMs = Number(scheduledAtMillis) || Date.now();
   const dur = Math.max(10, Math.min(360, Number(durationMinutes) || 60));
@@ -2534,6 +2558,7 @@ export async function createZoomSession(
 }
 
 export async function deleteZoomSession(db, id) {
+  if (!isValidId(id)) throw new UserValidationError('Invalid Zoom session ID.');
   await deleteDoc(doc(db, 'zoom_sessions', id));
 }
 
@@ -2570,12 +2595,12 @@ export async function createInstruction(
   { title, body, priority = 'NORMAL', departmentId = null, departmentName = null, academicYear = null, sectionName = null }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(`${title} ${body}`);
   const tRes = validateBoundedText(title, 'Instruction title', 2, 120);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const bRes = validateBoundedText(body, 'Instruction message', 2, 1000);
-  if (!bRes.valid) throw new Error(bRes.reason);
+  if (!bRes.valid) throw new UserValidationError(bRes.reason);
 
   let createdByName = sanitizeText(auth.currentUser?.displayName || 'Admin').slice(0, 60);
   if (createdByName.length < 2) createdByName = 'Admin';
@@ -2613,6 +2638,7 @@ export async function createInstruction(
 }
 
 export async function deleteInstruction(db, id) {
+  if (!isValidId(id)) throw new UserValidationError('Invalid instruction ID.');
   await deleteDoc(doc(db, 'instructions', id));
 }
 
@@ -2654,16 +2680,16 @@ export async function sendSectionMessage(
   { departmentId = null, departmentName = 'General', academicYear, sectionName, userRole, text, isPinned = false, videoUrl = '' }
 ) {
   const uid = auth.currentUser?.uid;
-  if (!uid) throw new Error('Not authenticated.');
+  if (!uid) throw new UserValidationError('Not authenticated.');
   assertCleanText(text);
   const tRes = validateBoundedText(text, 'Section message', 1, 800);
-  if (!tRes.valid) throw new Error(tRes.reason);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const yRes = validateBoundedText(academicYear, 'Academic Year', 1, 40);
-  if (!yRes.valid) throw new Error(yRes.reason);
+  if (!yRes.valid) throw new UserValidationError(yRes.reason);
   const sRes = validateBoundedText(sectionName, 'Section', 1, 40);
-  if (!sRes.valid) throw new Error(sRes.reason);
+  if (!sRes.valid) throw new UserValidationError(sRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
-  if (!vRes.valid) throw new Error(vRes.reason);
+  if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore User').slice(0, 60);
   if (senderName.length < 2) senderName = 'User';
@@ -2689,6 +2715,7 @@ export async function sendSectionMessage(
 }
 
 export async function deleteSectionMessage(db, id, auth = null) {
+  if (!isValidId(id)) throw new UserValidationError('Invalid section message ID.');
   await deleteDoc(doc(db, 'section_messages', id));
   if (auth) {
     await logAuditEvent(

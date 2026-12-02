@@ -74,7 +74,9 @@ fun initializeMobileAdsOnce(context: Context, enabled: Boolean = true) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 if (!isAdsRuntimeSupported(appContext)) {
-                    android.util.Log.w("AdMobBanner", "Play Services or WebView unavailable; skipping MobileAds init")
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.w("AdMobBanner", "Play Services or WebView unavailable; skipping MobileAds init")
+                    }
                     mobileAdsInitialized.set(false)
                     _mobileAdsReady.value = false
                     return@launch
@@ -87,18 +89,24 @@ fun initializeMobileAdsOnce(context: Context, enabled: Boolean = true) {
                         MobileAds.setRequestConfiguration(config)
                     }
                 }.onFailure { err ->
-                    android.util.Log.w("AdMobBanner", "Safe RequestConfiguration failed", err)
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.w("AdMobBanner", "Safe RequestConfiguration failed", err)
+                    }
                 }
                 MobileAds.initialize(appContext) {
                     runCatching {
                         _mobileAdsReady.value = true
                     }.onFailure { err ->
-                        android.util.Log.w("AdMobBanner", "Safe MobileAds callback failed", err)
+                        if (BuildConfig.DEBUG) {
+                            android.util.Log.w("AdMobBanner", "Safe MobileAds callback failed", err)
+                        }
                         _mobileAdsReady.value = false
                     }
                 }
             } catch (err: Throwable) {
-                android.util.Log.w("AdMobBanner", "Safe MobileAds init skipped", err)
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.w("AdMobBanner", "Safe MobileAds init skipped", err)
+                }
                 mobileAdsInitialized.set(false)
                 _mobileAdsReady.value = false
             }

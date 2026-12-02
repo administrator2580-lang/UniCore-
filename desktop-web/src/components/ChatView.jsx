@@ -12,6 +12,7 @@ import {
   subscribeSectionMessages
 } from '../data/firestoreService';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { safeUserErrorMessage } from '../security/validators';
 
 export default function ChatView({
   strings,
@@ -136,7 +137,7 @@ export default function ChatView({
       roomId,
       { isStaff: isAdmin, studentYear, studentSection },
       (list) => setMessages(list),
-      (err) => onShowToast(err.message)
+      (err) => onShowToast(safeUserErrorMessage(err, 'Unable to load chat messages.'))
     );
     return () => unsub();
   }, [db, roomId, chatTab, isAdmin, userProfile?.placementCompleted, studentYear, studentSection]);
@@ -148,7 +149,7 @@ export default function ChatView({
       isAdmin,
       studentYear,
       (list) => setSectionMessages(list),
-      (err) => onShowToast(err.message)
+      (err) => onShowToast(safeUserErrorMessage(err, 'Unable to load section messages.'))
     );
     return () => unsub();
   }, [db, chatTab, isAdmin, studentYear]);
@@ -190,7 +191,7 @@ export default function ChatView({
       setText('');
       setImageFile(null);
     } catch (err) {
-      onShowToast(err.message);
+      onShowToast(safeUserErrorMessage(err, 'Could not send message.'));
     } finally {
       setSending(false);
     }
@@ -215,7 +216,7 @@ export default function ChatView({
       setSectionVideoUrl('');
       setSectionPinned(false);
     } catch (err) {
-      onShowToast(err.message);
+      onShowToast(safeUserErrorMessage(err, 'Could not post section notice.'));
     } finally {
       setSending(false);
     }
@@ -400,7 +401,11 @@ export default function ChatView({
                           type="button"
                           className="icon-btn"
                           style={{ width: '26px', height: '26px', color: 'var(--error)' }}
-                          onClick={() => deleteChatMessage(db, auth, roomId, msg.id).catch((e) => onShowToast(e.message))}
+                          onClick={() =>
+                            deleteChatMessage(db, auth, roomId, msg.id).catch((e) =>
+                              onShowToast(safeUserErrorMessage(e, 'Could not delete message.'))
+                            )
+                          }
                           title={strings.deleteLabel}
                         >
                           <Trash2 size={14} />
@@ -575,7 +580,11 @@ export default function ChatView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => deleteSectionMessage(db, msg.id, auth).catch((e) => onShowToast(e.message))}
+                        onClick={() =>
+                          deleteSectionMessage(db, msg.id, auth).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not delete message.'))
+                          )
+                        }
                       >
                         <Trash2 size={15} />
                       </button>

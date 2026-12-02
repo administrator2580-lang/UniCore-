@@ -27,6 +27,7 @@ import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
 import com.example.security.SecureFileValidator
+import com.example.security.UserValidationException
 import com.example.security.ZeroCostQuotaManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -405,25 +406,25 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Course title", 3, 100)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanDesc = when (val r = InputValidator.validateBoundedText(description, "Description", 1, 600)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanLink = when (val r = InputValidator.validateOptionalHttpsUrl(materialLink)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanVideoUrl = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
 
             val encodedChunks = if (attachedFile != null) {
                 if (attachedFile.sizeBytes > MAX_INLINE_COURSE_FILE_BYTES) {
                     return Result.failure(
-                        IllegalArgumentException(
+                        UserValidationException(
                             "Direct file uploads are limited to 2 MB. For larger files, connect a Google Drive folder instead."
                         )
                     )
@@ -446,7 +447,7 @@ class UniCoreRepository(
             }
 
             if (encodedChunks.size > 6) {
-                return Result.failure(IllegalArgumentException("Attached file exceeds maximum chunk count."))
+                return Result.failure(UserValidationException("Attached file exceeds maximum chunk count."))
             }
 
             val instructorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Instructor")
@@ -559,15 +560,15 @@ class UniCoreRepository(
             requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Course title", 3, 100)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanDesc = when (val r = InputValidator.validateBoundedText(description, "Description", 1, 600)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanVideoUrl = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val updates = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
@@ -719,33 +720,33 @@ class UniCoreRepository(
         var createdDoc = false
         return try {
             val uid = requireUserId()
-            if (courseId.isBlank()) return Result.failure(IllegalArgumentException("Select a course first."))
+            if (courseId.isBlank()) return Result.failure(UserValidationException("Select a course first."))
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Quiz title", 3, 100)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanPrompts = questionPrompts.mapNotNull { raw ->
                 when (val r = InputValidator.validateBoundedText(raw, "Question", 3, 250)) {
                     is InputValidator.ValidationResult.Valid -> r.value
-                    is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                    is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
                 }
             }
             if (cleanPrompts.isEmpty() || cleanPrompts.size != optionBlocks.size || cleanPrompts.size != correctOptionIndices.size) {
-                return Result.failure(IllegalArgumentException("Provide at least 1 complete question."))
+                return Result.failure(UserValidationException("Provide at least 1 complete question."))
             }
 
             val cleanOptionBlocks = optionBlocks.map { block ->
                 ProfanityFilter.assertCleanText(block)
                 val opts = block.split("|").map { InputValidator.sanitizeText(it).take(80) }.filter { it.isNotBlank() }
-                if (opts.size < 2) return Result.failure(IllegalArgumentException("Each question needs at least 2 options."))
-                if (opts.size > 6) return Result.failure(IllegalArgumentException("Maximum 6 options per question."))
+                if (opts.size < 2) return Result.failure(UserValidationException("Each question needs at least 2 options."))
+                if (opts.size > 6) return Result.failure(UserValidationException("Maximum 6 options per question."))
                 opts.joinToString("|")
             }
 
             val safeStartMs = startAtMillis.coerceAtLeast(0L)
             val safeEndMs = endAtMillis.coerceAtLeast(0L)
             if (safeStartMs > 0L && safeEndMs > 0L && safeEndMs <= safeStartMs) {
-                return Result.failure(IllegalArgumentException("Quiz closing time must be after opening time."))
+                return Result.failure(UserValidationException("Quiz closing time must be after opening time."))
             }
 
             val imageChunks = if (quizImage != null) {
@@ -758,7 +759,7 @@ class UniCoreRepository(
                     pos = end
                 }
                 if (list.size > 4) {
-                    return Result.failure(IllegalArgumentException("Quiz image exceeds maximum allowed size."))
+                    return Result.failure(UserValidationException("Quiz image exceeds maximum allowed size."))
                 }
                 list
             } else {
@@ -1168,15 +1169,15 @@ class UniCoreRepository(
     ): Result<Unit> {
         val cleanDept = when (val r = InputValidator.validateBoundedText(departmentName, "Department", 2, 80)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanYear = when (val r = InputValidator.validateBoundedText(academicYear, "Academic Year", 1, 40)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanSection = when (val r = InputValidator.validateBoundedText(sectionName, "Section", 1, 40)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val uid = requireUserId()
         val docPath = "users/$uid"
@@ -1411,20 +1412,20 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Assignment title", 2, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             ProfanityFilter.assertCleanText(description)
             if (InputValidator.containsInjectionPayload(description)) {
-                return Result.failure(IllegalArgumentException("Description contains disallowed syntax."))
+                return Result.failure(UserValidationException("Description contains disallowed syntax."))
             }
             val cleanDesc = InputValidator.sanitizeText(description).take(800)
             val cleanClassroomLink = when (val r = InputValidator.validateOptionalHttpsUrl(classroomLink)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanVideoUrl = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
 
             val isClassroomPersonal = sourceType == "CLASSROOM"
@@ -1626,23 +1627,23 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Schedule title", 2, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanStart = when (val r = InputValidator.validateBoundedText(startTimeText, "Start time", 1, 20)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanEnd = when (val r = InputValidator.validateBoundedText(endTimeText, "End time", 1, 20)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanLocation = when (val r = InputValidator.validateBoundedText(locationOrMode, "Location / Hall", 1, 100)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanVideo = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
 
             val docRef = db.collection("schedule_items").document()
@@ -1748,12 +1749,12 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Session title", 2, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanUrl = when (val r = InputValidator.validateOptionalHttpsUrl(zoomUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                    ?: return Result.failure(IllegalArgumentException("Zoom meeting HTTPS URL is required."))
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                    ?: return Result.failure(UserValidationException("Zoom meeting HTTPS URL is required."))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             ProfanityFilter.assertCleanText(topic)
             val cleanTopic = InputValidator.sanitizeText(topic).take(300)
@@ -1869,11 +1870,11 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Instruction title", 2, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanBody = when (val r = InputValidator.validateBoundedText(body, "Instruction body", 2, 1200)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val authorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Administration")
                 .take(60).ifBlank { "Administration" }.let { if (it.length < 2) "Admin" else it }
@@ -1985,23 +1986,23 @@ class UniCoreRepository(
             val uid = requireUserId()
             val cleanDept = when (val r = InputValidator.validateBoundedText(departmentName, "Department", 1, 80)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanYear = when (val r = InputValidator.validateBoundedText(academicYear, "Academic Year", 1, 40)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanSec = when (val r = InputValidator.validateBoundedText(sectionName, "Section", 1, 40)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanText = when (val r = InputValidator.validateBoundedText(rawText, "Section message", 1, 1000)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val cleanVideo = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
             val senderName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "UniCore Member")
                 .take(60).ifBlank { "Member" }.let { if (it.length < 2) "Member" else it }

@@ -14,6 +14,7 @@ import {
   X
 } from 'lucide-react';
 import { deleteNotification, sendNotification } from '../data/firestoreService';
+import { safeUserErrorMessage } from '../security/validators';
 
 export default function NotificationsDrawer({
   strings,
@@ -138,7 +139,7 @@ export default function NotificationsDrawer({
                     setShowComposer(false);
                     onShowToast(strings.sendAction);
                   } catch (err) {
-                    onShowToast(err.message);
+                    onShowToast(safeUserErrorMessage(err, 'Could not send notification.'));
                   }
                 }}
               >
@@ -254,7 +255,9 @@ export default function NotificationsDrawer({
                               title={strings.deleteLabel}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                deleteNotification(db, auth, n.id).catch((err) => onShowToast(err.message));
+                                deleteNotification(db, auth, n.id).catch((err) =>
+                                  onShowToast(safeUserErrorMessage(err, 'Could not delete notification.'))
+                                );
                               }}
                             >
                               <Trash2 size={14} />

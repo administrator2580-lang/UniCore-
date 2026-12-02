@@ -224,7 +224,9 @@ class AiTutorRepository {
             ) {
                 throw e
             }
-            Log.w(TAG, "Primary model $modelName failed or timed out, falling back to gemini-3.8-flash", e)
+            if (com.example.BuildConfig.DEBUG) {
+                Log.w(TAG, "Primary model $modelName failed or timed out, falling back to gemini-3.8-flash", e)
+            }
             null
         }
     }

@@ -42,11 +42,13 @@ object StartupCrashGuard {
             recordFatalCrash(safeContext, thread.name, throwable, isMainThread)
 
             if (!isMainThread && !isFatalVmError) {
-                Log.e(
-                    "StartupCrashGuard",
-                    "Prevented crash from background thread '${thread.name}'",
-                    throwable
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.e(
+                        "StartupCrashGuard",
+                        "Prevented crash from background thread '${thread.name}'",
+                        throwable
+                    )
+                }
                 return@setDefaultUncaughtExceptionHandler
             }
 
@@ -83,22 +85,28 @@ object StartupCrashGuard {
                 fullTrace.contains("dynamite", ignoreCase = true) ||
                 threadName.contains("AdWorker", ignoreCase = true)
 
-            val trace = root.stackTrace.take(8).joinToString("\n") { frame ->
-                "  at ${frame.className.substringAfterLast('.')}.${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
+            val summary = if (BuildConfig.DEBUG) {
+                val trace = root.stackTrace.take(8).joinToString("\n") { frame ->
+                    "  at ${frame.className.substringAfterLast('.')}.${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
+                }
+                buildString {
+                    append("${error::class.java.simpleName}: ${error.message ?: "Unknown error"}")
+                    if (root !== error) {
+                        append("\nCause: ${root::class.java.simpleName}: ${root.message ?: "Unknown"}")
+                    }
+                    append("\nThread: $threadName")
+                    if (trace.isNotBlank()) {
+                        append("\n$trace")
+                    }
+                }.take(1800)
+            } else {
+                "UniCore detected an unexpected startup interruption and switched to Safe Mode."
             }
-            val summary = buildString {
-                append("${error::class.java.simpleName}: ${error.message ?: "Unknown error"}")
-                if (root !== error) {
-                    append("\nCause: ${root::class.java.simpleName}: ${root.message ?: "Unknown"}")
-                }
-                append("\nThread: $threadName")
-                if (trace.isNotBlank()) {
-                    append("\n$trace")
-                }
-            }.take(1800)
 
-            runCatching {
-                File(appCtx.filesDir, CRASH_FILE_NAME).writeText(summary)
+            if (BuildConfig.DEBUG) {
+                runCatching {
+                    File(appCtx.filesDir, CRASH_FILE_NAME).writeText(summary)
+                }
             }
 
             val nextCount = if (crashedDuringStartup && isMainThread) {
@@ -223,14 +231,14 @@ class UniCoreApplication : Application() {
                     FirebaseApp.initializeApp(this)
                 }
             }.onFailure { err ->
-                Log.e(TAG, "Safe FirebaseApp initialization failed", err)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Safe FirebaseApp initialization failed", err)
             }
         }
 
         runCatching {
             UniCoreNotificationManager.ensureChannel(this)
         }.onFailure { err ->
-            Log.w(TAG, "Safe notification channel setup failed", err)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Safe notification channel setup failed", err)
         }
     }
 

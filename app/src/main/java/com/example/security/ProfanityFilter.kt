@@ -48,7 +48,7 @@ object ProfanityFilter {
 
     fun assertCleanText(raw: String?, customMessage: String? = null) {
         if (containsProfanity(raw)) {
-            throw IllegalArgumentException(
+            throw UserValidationException(
                 customMessage
                     ?: "تم حظر الإرسال لاحتواء النص على ألفاظ غير لائقة. يرجى الالتزام بآداب الحوار الجامعي."
             )

@@ -163,8 +163,12 @@ class MainActivity : ComponentActivity() {
                 MaterialTheme {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         SafeRecoveryScreen(
-                            crashSummary = StartupCrashGuard.getLastCrashSummary(applicationContext)
-                                ?: "Startup crash detected. Launch in safe mode or copy report.",
+                            crashSummary = if (BuildConfig.DEBUG) {
+                                StartupCrashGuard.getLastCrashSummary(applicationContext)
+                                    ?: "Startup crash detected. Launch in safe mode or restart."
+                            } else {
+                                "UniCore switched to Safe Mode after an unexpected startup interruption."
+                            },
                             onBootWithoutAds = {
                                 StartupCrashGuard.bootWithoutAds(applicationContext)
                                 safeInitializeFirebase()
@@ -213,7 +217,9 @@ class MainActivity : ComponentActivity() {
             }
             configureAppCheck(this, intent)
         } catch (err: Throwable) {
-            android.util.Log.e("MainActivity", "Safe Firebase/AppCheck setup failed", err)
+            if (BuildConfig.DEBUG) {
+                android.util.Log.e("MainActivity", "Safe Firebase/AppCheck setup failed", err)
+            }
         }
     }
 }
@@ -280,7 +286,9 @@ fun UniCoreApp(
             try {
                 initializeMobileAdsOnce(context.applicationContext, enabled = true)
             } catch (err: Throwable) {
-                android.util.Log.w("MainActivity", "Safe MobileAds deferred init failed", err)
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.w("MainActivity", "Safe MobileAds deferred init failed", err)
+                }
             }
         }
     }
@@ -1338,7 +1346,11 @@ private fun StartupCrashDiagnosticBanner(
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
             Text(
-                text = summary,
+                text = if (BuildConfig.DEBUG) {
+                    summary
+                } else {
+                    "UniCore detected an unexpected interruption and switched to Safe Mode."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 maxLines = 5,
@@ -1348,12 +1360,14 @@ private fun StartupCrashDiagnosticBanner(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TextButton(
-                    onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(summary))
+                if (BuildConfig.DEBUG) {
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(summary))
+                        }
+                    ) {
+                        Text("Copy")
                     }
-                ) {
-                    Text("Copy")
                 }
                 if (adsIsolated) {
                     TextButton(onClick = onReEnableAds) {
@@ -1443,7 +1457,11 @@ private fun SafeRecoveryScreen(
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(
-                        text = crashSummary,
+                        text = if (BuildConfig.DEBUG) {
+                            crashSummary
+                        } else {
+                            "UniCore switched to Safe Mode after an unexpected startup interruption."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -1451,12 +1469,14 @@ private fun SafeRecoveryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TextButton(
-                            onClick = {
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(crashSummary))
+                        if (BuildConfig.DEBUG) {
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(crashSummary))
+                                }
+                            ) {
+                                Text("Copy")
                             }
-                        ) {
-                            Text("Copy")
                         }
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onRetryFullBoot) {

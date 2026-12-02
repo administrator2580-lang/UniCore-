@@ -1,4 +1,4 @@
-import { validateOptionalHttpsUrl } from '../security/validators';
+import { safeUserErrorMessage, validateOptionalHttpsUrl } from '../security/validators';
 
 /**
  * Validates an optional/external HTTPS URL and opens it safely via Electron IPC
@@ -18,7 +18,7 @@ export async function openExternalHttpsUrl(url, onError) {
     }
     return true;
   } catch (err) {
-    onError?.(err?.message || 'Failed to open link');
+    onError?.(safeUserErrorMessage(err, 'Failed to open link'));
     return false;
   }
 }

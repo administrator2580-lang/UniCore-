@@ -54,7 +54,11 @@ function readAndroidFirebaseFallback() {
   return result;
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
+  const isProdBuild = command === 'build' && mode !== 'development';
+  if (isProdBuild) {
+    process.env.NODE_ENV = 'production';
+  }
   const env = loadEnv(mode, process.cwd(), '');
   const fallback = readAndroidFirebaseFallback();
   const projectId = env.VITE_FIREBASE_PROJECT_ID || fallback.projectId;
@@ -70,15 +74,17 @@ export default defineConfig(({ mode }) => {
     webClientId: env.VITE_GOOGLE_WEB_CLIENT_ID || fallback.webClientId,
     recaptchaSiteKey: env.VITE_RECAPTCHA_SITE_KEY || fallback.recaptchaSiteKey,
     webRecaptchaKey: env.VITE_FIREBASE_RECAPTCHA_V3_KEY || '',
-    appCheckDebugToken: env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN || ''
+    appCheckDebugToken: !isProdBuild ? (env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN || '') : ''
   };
 
   return {
     plugins: [react()],
     base: '/',
     define: {
-      __UNICORE_FIREBASE_DEFAULTS__: JSON.stringify(runtimeConfig)
+      __UNICORE_FIREBASE_DEFAULTS__: JSON.stringify(runtimeConfig),
+      __UNICORE_IS_PROD__: JSON.stringify(isProdBuild)
     },
+    esbuild: isProdBuild ? { drop: ['console', 'debugger'] } : undefined,
     server: {
       port: 5173,
       strictPort: true

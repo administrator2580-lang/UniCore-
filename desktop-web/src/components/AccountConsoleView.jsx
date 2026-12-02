@@ -51,6 +51,8 @@ import {
   updateDoctorScope,
   updateSystemSettingsAsSuperAdmin
 } from '../data/firestoreService';
+/* global __UNICORE_IS_PROD__ */
+import { safeUserErrorMessage } from '../security/validators';
 
 export default function AccountConsoleView({
   strings,
@@ -328,7 +330,11 @@ export default function AccountConsoleView({
             currentUserId={currentUserId}
             messages={supportMessages}
             onReply={(msg) => setReplyingTo(msg)}
-            onDelete={(msg) => deleteSupportMessage(db, auth, msg.id).catch((e) => onShowToast(e.message))}
+            onDelete={(msg) =>
+              deleteSupportMessage(db, auth, msg.id).catch((e) =>
+                onShowToast(safeUserErrorMessage(e, 'Could not delete support message.'))
+              )
+            }
             onZoomImage={(url) => setZoomImageUrl(url)}
           />
         )}
@@ -375,7 +381,11 @@ export default function AccountConsoleView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => revokeInvite(db, auth, invite.email).catch((e) => onShowToast(e.message))}
+                        onClick={() =>
+                          revokeInvite(db, auth, invite.email).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not revoke invite.'))
+                          )
+                        }
                         title={strings.revokeInvite}
                       >
                         <Trash2 size={16} />
@@ -492,7 +502,11 @@ export default function AccountConsoleView({
                         <button
                           type="button"
                           className="btn btn-outlined"
-                          onClick={() => demoteDoctorToStudent(db, auth, u.userId).catch((e) => onShowToast(e.message))}
+                          onClick={() =>
+                            demoteDoctorToStudent(db, auth, u.userId).catch((e) =>
+                              onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                            )
+                          }
                         >
                           {strings.demoteToStudent}
                         </button>
@@ -505,7 +519,11 @@ export default function AccountConsoleView({
                           <button
                             type="button"
                             className="btn btn-outlined"
-                            onClick={() => promoteUserToAdmin(db, auth, u).catch((e) => onShowToast(e.message))}
+                            onClick={() =>
+                              promoteUserToAdmin(db, auth, u).catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                              )
+                            }
                           >
                             {strings.promoteToAdmin}
                           </button>
@@ -515,7 +533,11 @@ export default function AccountConsoleView({
                           <button
                             type="button"
                             className="btn btn-tonal"
-                            onClick={() => promoteUserToSuperAdmin(db, auth, u).catch((e) => onShowToast(e.message))}
+                            onClick={() =>
+                              promoteUserToSuperAdmin(db, auth, u).catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                              )
+                            }
                           >
                             {strings.promoteToSuperAdmin}
                           </button>
@@ -523,7 +545,11 @@ export default function AccountConsoleView({
                           <button
                             type="button"
                             className="btn btn-outlined"
-                            onClick={() => demoteSuperAdminToAdmin(db, auth, u.userId).catch((e) => onShowToast(e.message))}
+                            onClick={() =>
+                              demoteSuperAdminToAdmin(db, auth, u.userId).catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                              )
+                            }
                           >
                             {strings.demoteToAdmin}
                           </button>
@@ -533,7 +559,11 @@ export default function AccountConsoleView({
                           <button
                             type="button"
                             className="btn btn-outlined"
-                            onClick={() => demoteAdminToStudent(db, auth, u.userId).catch((e) => onShowToast(e.message))}
+                            onClick={() =>
+                              demoteAdminToStudent(db, auth, u.userId).catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                              )
+                            }
                           >
                             {strings.demoteToStudent}
                           </button>
@@ -544,7 +574,9 @@ export default function AccountConsoleView({
                             type="button"
                             className={`btn ${disabled ? 'btn-outlined' : 'btn-danger-outlined'}`}
                             onClick={() =>
-                              setUserAccountDisabled(db, auth, u, !disabled).catch((e) => onShowToast(e.message))
+                              setUserAccountDisabled(db, auth, u, !disabled).catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not update account status.'))
+                              )
                             }
                           >
                             {disabled ? <CheckCircle2 size={15} /> : <Ban size={15} />}
@@ -657,7 +689,7 @@ export default function AccountConsoleView({
                 });
                 onShowToast(strings.savePolicyButton);
               } catch (err) {
-                onShowToast(err.message);
+                onShowToast(safeUserErrorMessage(err, 'Could not save system settings.'));
               }
             }}
           >
@@ -731,7 +763,7 @@ export default function AccountConsoleView({
               setShowInviteModal(false);
               onShowToast(strings.addAccountAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not create invite.'));
             }
           }}
         />
@@ -754,7 +786,7 @@ export default function AccountConsoleView({
               setDoctorScopeTarget(null);
               onShowToast(strings.savePolicyButton);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not update teaching scope.'));
             }
           }}
         />
@@ -772,7 +804,7 @@ export default function AccountConsoleView({
               setBanTargetUser(null);
               onShowToast(minutes > 0 ? strings.banUserAction : strings.unbanUserAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not update restriction.'));
             }
           }}
         />
@@ -789,7 +821,7 @@ export default function AccountConsoleView({
               setShowComposeSupport(false);
               onShowToast(strings.sendAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not send support message.'));
             }
           }}
         />
@@ -806,7 +838,7 @@ export default function AccountConsoleView({
               setReplyingTo(null);
               onShowToast(strings.sendAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not send reply.'));
             }
           }}
         />
@@ -1094,13 +1126,13 @@ function SuperAdminConnectionModal({ strings, language, onClose, onSaved, onShow
         projectId: projectIdInput.trim() || 'gen-lang-client-0870704520',
         firestoreDatabaseId:
           dbIdInput.trim() || 'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de',
-        appCheckDebugToken: appCheckTokenInput.trim(),
+        ...((typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) ? {} : { appCheckDebugToken: appCheckTokenInput.trim() }),
         webRecaptchaKey: webRecaptchaInput.trim()
       });
       const nextClients = await reinitializeFirebaseClients();
       await onSaved(nextClients);
     } catch (err) {
-      onShowToast?.(err?.message || 'Failed to apply Firebase settings');
+      onShowToast?.(safeUserErrorMessage(err, 'Failed to apply Firebase settings'));
     }
   };
 
@@ -1124,10 +1156,12 @@ function SuperAdminConnectionModal({ strings, language, onClose, onSaved, onShow
           <label className="field-label">Firestore Database ID</label>
           <input className="m3-input" value={dbIdInput} onChange={(e) => setDbIdInput(e.target.value)} />
         </div>
-        <div className="field-group">
-          <label className="field-label">App Check Debug Token ({language === 'ARABIC' ? 'اختياري' : 'Optional'})</label>
-          <input className="m3-input" value={appCheckTokenInput} onChange={(e) => setAppCheckTokenInput(e.target.value)} />
-        </div>
+        {!(typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) ? (
+          <div className="field-group">
+            <label className="field-label">App Check Debug Token ({language === 'ARABIC' ? 'اختياري' : 'Optional'})</label>
+            <input className="m3-input" value={appCheckTokenInput} onChange={(e) => setAppCheckTokenInput(e.target.value)} />
+          </div>
+        ) : null}
         <div className="field-group">
           <label className="field-label">Web reCAPTCHA v3 Site Key ({language === 'ARABIC' ? 'اختياري' : 'Optional'})</label>
           <input className="m3-input" value={webRecaptchaInput} onChange={(e) => setWebRecaptchaInput(e.target.value)} />

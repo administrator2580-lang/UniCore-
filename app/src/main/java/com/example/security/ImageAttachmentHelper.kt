@@ -32,16 +32,16 @@ object ImageAttachmentHelper {
             val resolver = context.contentResolver
             val rawName = resolveDisplayName(context, uri)
             val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return Result.failure(IllegalArgumentException("Unable to read selected image."))
+                ?: return Result.failure(UserValidationException("Unable to read selected image."))
 
             if (rawBytes.isEmpty()) {
-                return Result.failure(IllegalArgumentException("Selected image is empty."))
+                return Result.failure(UserValidationException("Selected image is empty."))
             }
 
             val isPng = SecureFileValidator.matchesMagicBytes("image/png", rawBytes)
             val isJpeg = SecureFileValidator.matchesMagicBytes("image/jpeg", rawBytes)
             if (!isPng && !isJpeg) {
-                return Result.failure(IllegalArgumentException("Only PNG and JPEG images are supported."))
+                return Result.failure(UserValidationException("Only PNG and JPEG images are supported."))
             }
 
             val rawB64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
@@ -68,7 +68,7 @@ object ImageAttachmentHelper {
 
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                ?: return Result.failure(IllegalArgumentException("Could not decode image."))
+                ?: return Result.failure(UserValidationException("Could not decode image."))
 
             val scale = (maxDimensionPx.toFloat() / max(decoded.width, decoded.height).coerceAtLeast(1)).coerceAtMost(1f)
             val scaledBitmap = if (scale < 0.99f) {
@@ -98,7 +98,7 @@ object ImageAttachmentHelper {
                         )
                     }
                 }
-                Result.failure(IllegalArgumentException("Image is too large even after compression."))
+                Result.failure(UserValidationException("Image is too large even after compression."))
             } finally {
                 scaledBitmap.recycle()
             }

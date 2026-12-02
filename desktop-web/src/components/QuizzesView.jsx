@@ -22,6 +22,7 @@ import {
   resetCancelledAttemptAsSuperAdmin,
   submitQuizAttempt
 } from '../data/firestoreService';
+import { safeUserErrorMessage } from '../security/validators';
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
@@ -161,7 +162,11 @@ export default function QuizzesView({
                       type="button"
                       className="icon-btn"
                       style={{ color: 'var(--error)' }}
-                      onClick={() => deleteQuiz(db, quiz.id).catch((e) => onShowToast(e.message))}
+                      onClick={() =>
+                        deleteQuiz(db, quiz.id).catch((e) =>
+                          onShowToast(safeUserErrorMessage(e, 'Could not delete quiz.'))
+                        )
+                      }
                       title={strings.deleteLabel}
                     >
                       <Trash2 size={16} />
@@ -263,7 +268,7 @@ export default function QuizzesView({
                           const score = await gradeQuizAttemptAsAdmin(db, auth, attempt);
                           onShowToast(`${strings.verifiedScoreLabel}: ${score}%`);
                         } catch (err) {
-                          onShowToast(err.message);
+                          onShowToast(safeUserErrorMessage(err, 'Could not grade quiz.'));
                         }
                       }}
                     >
@@ -279,7 +284,7 @@ export default function QuizzesView({
                           await resetCancelledAttemptAsSuperAdmin(db, auth, attempt);
                           onShowToast(strings.resetAttemptAction);
                         } catch (err) {
-                          onShowToast(err.message);
+                          onShowToast(safeUserErrorMessage(err, 'Could not reset attempt.'));
                         }
                       }}
                     >
@@ -307,7 +312,7 @@ export default function QuizzesView({
               setActiveQuiz(null);
               onShowToast(strings.submittedLocked);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not submit quiz.'));
             }
           }}
           onViolation={async (selectedIndices, reason) => {
@@ -324,7 +329,7 @@ export default function QuizzesView({
                 reason
               });
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not record quiz status.'));
             }
           }}
         />
@@ -342,7 +347,7 @@ export default function QuizzesView({
               setShowCreateQuiz(false);
               onShowToast(strings.saveQuizAction);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not create quiz.'));
             }
           }}
         />

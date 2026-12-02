@@ -19,7 +19,7 @@ import {
   persistentMultipleTabManager
 } from 'firebase/firestore';
 
-/* global __UNICORE_FIREBASE_DEFAULTS__ */
+/* global __UNICORE_FIREBASE_DEFAULTS__, __UNICORE_IS_PROD__ */
 const BUILD_DEFAULTS = typeof __UNICORE_FIREBASE_DEFAULTS__ !== 'undefined' ? __UNICORE_FIREBASE_DEFAULTS__ : {};
 const OVERRIDE_KEY = 'unicore_firebase_override_v1';
 
@@ -45,12 +45,18 @@ export function getFirebaseRuntimeConfig() {
       'ai-studio-android-unicore-9b169dd7-0f78-40f7-9411-0587832d12de'
     ).trim(),
     webRecaptchaKey: String(override.webRecaptchaKey || BUILD_DEFAULTS.webRecaptchaKey || '').trim(),
-    appCheckDebugToken: String(override.appCheckDebugToken || BUILD_DEFAULTS.appCheckDebugToken || '').trim()
+    appCheckDebugToken: (typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__)
+      ? ''
+      : String(override.appCheckDebugToken || BUILD_DEFAULTS.appCheckDebugToken || '').trim()
   };
 }
 
 export function saveFirebaseOverrideConfig(partial) {
-  localStorage.setItem(OVERRIDE_KEY, JSON.stringify(partial || {}));
+  const sanitized = { ...(partial || {}) };
+  if (typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) {
+    delete sanitized.appCheckDebugToken;
+  }
+  localStorage.setItem(OVERRIDE_KEY, JSON.stringify(sanitized));
 }
 
 export function clearFirebaseOverrideConfig() {
@@ -79,17 +85,23 @@ export function getFirebaseClients() {
 
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseOptions);
 
-  if (cfg.appCheckDebugToken || cfg.webRecaptchaKey) {
+  const debugToken = (typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) ? '' : cfg.appCheckDebugToken;
+  if (cfg.webRecaptchaKey || debugToken) {
     try {
-      if (cfg.appCheckDebugToken && typeof window !== 'undefined') {
-        window.FIREBASE_APPCHECK_DEBUG_TOKEN = cfg.appCheckDebugToken;
+      if (debugToken && typeof window !== 'undefined') {
+        window.FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken;
       }
-      initializeAppCheck(app, {
-        provider: new ReCaptchaV3Provider(
-          cfg.webRecaptchaKey || '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI'
-        ),
-        isTokenAutoRefreshEnabled: true
-      });
+      const siteKey =
+        cfg.webRecaptchaKey ||
+        (!(typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) && debugToken
+          ? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI'
+          : '');
+      if (siteKey) {
+        initializeAppCheck(app, {
+          provider: new ReCaptchaV3Provider(siteKey),
+          isTokenAutoRefreshEnabled: true
+        });
+      }
     } catch {
       // Ignore if App Check already initialized
     }
@@ -166,8 +178,7 @@ export async function fetchGoogleClassroomAssignments(accessToken) {
     { headers }
   );
   if (!coursesRes.ok) {
-    const errText = await coursesRes.text().catch(() => '');
-    throw new Error(`Classroom API (${coursesRes.status}): ${errText.slice(0, 140) || 'Unable to load courses.'}`);
+    throw new Error(`Unable to load Google Classroom courses (HTTP ${coursesRes.status}).`);
   }
   const coursesJson = await coursesRes.json();
   const activeCourses = Array.isArray(coursesJson.courses) ? coursesJson.courses.slice(0, 8) : [];
@@ -214,18 +225,23 @@ export function formatAuthError(err) {
     case 'auth/cancelled-popup-request':
       return 'تم إلغاء نافذة تسجيل الدخول بـ Google.';
     case 'auth/unauthorized-domain': {
+      if (typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__) {
+        return 'تعذر إتمام تسجيل الدخول من هذا النطاق. يرجى التواصل مع الإدارة.';
+      }
       const host = typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : 'localhost';
       return `النطاق (${host}) غير مضاف في Firebase Console -> Authentication -> Settings -> Authorized domains. أضف "${host}" ثم أعد المحاولة.`;
     }
     case 'auth/argument-error':
       return 'تعذر فتح نافذة تسجيل الدخول بـ Google بسبب إعدادات المصادقة أو النافذة المنبثقة. أعد المحاولة أو حدّث البرنامج.';
     case 'auth/operation-not-allowed':
-      return 'تسجيل الدخول بـ Google غير مفعّل في Firebase Authentication -> Sign-in method.';
+      return (typeof __UNICORE_IS_PROD__ !== 'undefined' && __UNICORE_IS_PROD__)
+        ? 'تسجيل الدخول بـ Google غير متاح حالياً. يرجى التواصل مع الإدارة.'
+        : 'تسجيل الدخول بـ Google غير مفعّل في Firebase Authentication -> Sign-in method.';
     case 'auth/user-disabled':
       return 'تم تعطيل هذا الحساب.';
     case 'auth/network-request-failed':
       return 'تعذر الاتصال بالإنترنت. تحقق من الشبكة ثم حاول مجدداً.';
     default:
-      return err?.message || 'حدث خطأ أثناء تسجيل الدخول بحساب Google.';
+      return 'حدث خطأ أثناء تسجيل الدخول بحساب Google.';
   }
 }

@@ -1306,8 +1306,10 @@ service cloud.firestore {
         ]) &&
         isValidQuizAttempt(incoming()) &&
         exists(/databases/$(database)/documents/quizzes/$(incoming().quizId)) && (
-          matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data) ||
-          isStaff()
+          isStaff() || (
+            get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.published == true &&
+            matchesStudentYear(get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data)
+          )
         );
       allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(attemptId) &&

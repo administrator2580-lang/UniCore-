@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -26,6 +27,12 @@ fun handleFirestoreError(
     val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
+
+    if (!BuildConfig.DEBUG) {
+        val code = (rootError as? FirebaseFirestoreException)?.code?.name ?: "UNKNOWN"
+        Log.e("FirestoreError", "Firestore ${operationType.value} error ($code)")
+        return "Firestore ${operationType.value} error ($code)"
+    }
 
     val currentUser = Firebase.auth.currentUser
     val providerInfoList = currentUser?.providerData?.map { provider ->

@@ -9,6 +9,7 @@ import {
   SOURCE_AUTO,
   SOURCE_NONE
 } from '../data/studyMaterialMatcher';
+import { safeUserErrorMessage } from '../security/validators';
 
 export default function AiTutorView({
   strings,
@@ -116,7 +117,7 @@ export default function AiTutorView({
         return;
       }
       setStatus('ERROR');
-      setErrorMsg(err?.message || 'AI Tutor error');
+      setErrorMsg(safeUserErrorMessage(err, 'AI Tutor could not complete this request.'));
     }
   };
 

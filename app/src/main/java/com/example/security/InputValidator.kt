@@ -1,6 +1,13 @@
 package com.example.security
 
+import com.example.BuildConfig
 import java.net.URI
+
+/**
+ * Explicit user-facing input/domain validation error safe to display directly in the UI.
+ * Distinct from raw SDK/system IllegalArgumentExceptions that may contain internal paths.
+ */
+class UserValidationException(message: String) : IllegalArgumentException(message)
 
 /**
  * Validates and sanitizes untrusted user inputs before sending to Firestore or AI Logic,
@@ -123,9 +130,14 @@ object InputValidator {
 
     /**
      * Masks internal stack traces, Firestore collection paths, and sensitive tokens in UI errors
-     * while preserving actionable root-cause categories (e.g., App Check, Quota, Network).
+     * while preserving clean UserValidationException messages and actionable root-cause categories.
      */
     fun safeUserErrorMessage(error: Throwable?, fallback: String = "Operation could not be completed."): String {
+        if (error is UserValidationException) {
+            val clean = error.message?.takeIf { it.isNotBlank() }
+            if (clean != null) return clean
+        }
+
         val msg = generateSequence(error) { it.cause }
             .mapNotNull { it.localizedMessage ?: it.message }
             .joinToString(" | ")
@@ -136,7 +148,11 @@ object InputValidator {
                 msg.contains("appcheck", ignoreCase = true) ||
                 msg.contains("attestation", ignoreCase = true) ||
                 msg.contains("403") ->
-                "App Check attestation failed (403). Debug APKs on a phone require an App Check debug token or unenforced AI Logic in Firebase Console."
+                if (BuildConfig.DEBUG) {
+                    "App Check attestation failed (403). Debug APKs on a phone require an App Check debug token or unenforced AI Logic in Firebase Console."
+                } else {
+                    "Security verification could not be completed. Please reopen the app and try again."
+                }
             msg.contains("PERMISSION_DENIED", ignoreCase = true) ->
                 "Access denied: insufficient permissions for this action."
             msg.contains("UNAUTHENTICATED", ignoreCase = true) ->
@@ -148,7 +164,7 @@ object InputValidator {
             msg.contains("404") ||
                 msg.contains("not found", ignoreCase = true) ||
                 msg.contains("API has not been used", ignoreCase = true) ->
-                "AI service or model endpoint is not enabled yet for this Firebase project."
+                "Service temporarily unavailable. Please try again later."
             msg.contains("blocked", ignoreCase = true) ||
                 msg.contains("SAFETY", ignoreCase = true) ->
                 "Response was filtered for safety. Try rephrasing your study question."

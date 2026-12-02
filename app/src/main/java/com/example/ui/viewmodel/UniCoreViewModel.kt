@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AdminRecord
 import com.example.data.model.AssignmentItem
@@ -160,7 +161,7 @@ class UniCoreViewModel(
                 _userRole.value = resolvedRole
                 _sessionReady.value = true
             }.onFailure { err ->
-                Log.e(TAG, "Session bootstrap failed", err)
+                if (BuildConfig.DEBUG) Log.e(TAG, "Session bootstrap failed", err)
                 if (!_sessionReady.value) {
                     _statusBanner.value = InputValidator.safeUserErrorMessage(
                         err,
@@ -601,7 +602,7 @@ class UniCoreViewModel(
                     if (validatedFile != null) "Uploaded (${validatedFile.originalName}) & published."
                     else "Course published."
                 },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to create course.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to create course.") }
             )
         }
     }
@@ -642,7 +643,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Course updated." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to update course.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update course.") }
             )
         }
     }
@@ -663,7 +664,7 @@ class UniCoreViewModel(
             val res = governance.saveDepartment(existingDeptId, name, years)
             _statusBanner.value = res.fold(
                 onSuccess = { if (existingDeptId == null) "Department added." else "Department updated." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not save department.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save department.") }
             )
         }
     }
@@ -677,7 +678,7 @@ class UniCoreViewModel(
             val res = governance.deleteDepartment(deptId)
             _statusBanner.value = res.fold(
                 onSuccess = { "Department deleted." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not delete department.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete department.") }
             )
         }
     }
@@ -705,7 +706,7 @@ class UniCoreViewModel(
                         }
                     }
                 }.onFailure { err ->
-                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, err.message ?: "Could not open file.")
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not open file.")
                 }
             } finally {
                 _openingCourseId.value = null
@@ -754,7 +755,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Storage source connected & files synced." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not connect storage folder.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not connect storage folder.") }
             )
         }
     }
@@ -791,7 +792,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Storage source updated." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not update storage folder.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update storage folder.") }
             )
         }
     }
@@ -842,7 +843,7 @@ class UniCoreViewModel(
                         _driveFilesState.value = UiState.Success(diskCached)
                     } else {
                         _driveFilesState.value = UiState.Error(
-                            InputValidator.safeUserErrorMessage(err, err.message ?: "Drive sync failed.")
+                            InputValidator.safeUserErrorMessage(err, "Drive sync failed.")
                         )
                     }
                 }
@@ -868,7 +869,7 @@ class UniCoreViewModel(
                         }
                     }
                 }.onFailure { err ->
-                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, err.message ?: "Could not save offline file.")
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not save offline file.")
                 }
             } finally {
                 _downloadingOfflineIds.value = _downloadingOfflineIds.value - item.fileId
@@ -973,7 +974,7 @@ class UniCoreViewModel(
                         }
                     }
                 }.onFailure { err ->
-                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, err.message ?: "Could not open Drive file.")
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not open Drive file.")
                 }
             } finally {
                 _openingDriveFileId.value = null
@@ -1028,7 +1029,7 @@ class UniCoreViewModel(
                     )
                 }
                 res.getOrElse { err ->
-                    _statusBanner.value = err.message ?: "Could not prepare quiz image."
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not prepare quiz image.")
                     return@launch
                 }
             } else {
@@ -1055,7 +1056,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Quiz created." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to create quiz.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to create quiz.") }
             )
         }
     }
@@ -1120,7 +1121,7 @@ class UniCoreViewModel(
                 governance = governance
             )
             result.onFailure { err ->
-                Log.w(TAG, "Could not persist violation cancellation", err)
+                if (BuildConfig.DEBUG) Log.w(TAG, "Could not persist violation cancellation", err)
             }
         }
     }
@@ -1291,12 +1292,12 @@ class UniCoreViewModel(
                     _aiUiState.value = AiUiState.Error("Tutor returned an empty response.")
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI Tutor timed out", e)
+                if (BuildConfig.DEBUG) Log.e(TAG, "AI Tutor timed out", e)
                 _aiUiState.value = AiUiState.Error("AI request timed out. Please check your connection and try again.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI Tutor failed", e)
+                if (BuildConfig.DEBUG) Log.e(TAG, "AI Tutor failed", e)
                 _aiUiState.value = AiUiState.Error(
                     InputValidator.safeUserErrorMessage(e, "AI Tutor is temporarily unavailable.")
                 )
@@ -1442,7 +1443,7 @@ class UniCoreViewModel(
                 withContext(Dispatchers.IO) {
                     ImageAttachmentHelper.compressUriToBase64(context, imageUri, maxBase64Chars = 640_000)
                 }.getOrElse { err ->
-                    _statusBanner.value = err.message ?: "Invalid image attachment."
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Invalid image attachment.")
                     return@launch
                 }
             } else {
@@ -1458,7 +1459,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Message sent." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to send message.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to send message.") }
             )
         }
     }
@@ -1484,7 +1485,7 @@ class UniCoreViewModel(
                 withContext(Dispatchers.IO) {
                     ImageAttachmentHelper.compressUriToBase64(context, imageUri, maxBase64Chars = 640_000)
                 }.getOrElse { err ->
-                    _statusBanner.value = err.message ?: "Invalid image attachment."
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Invalid image attachment.")
                     return@launch
                 }
             } else {
@@ -1494,7 +1495,7 @@ class UniCoreViewModel(
             val res = governance.replyToSupportMessage(message, replyText, compressed)
             _statusBanner.value = res.fold(
                 onSuccess = { "Reply sent." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to send reply.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to send reply.") }
             )
         }
     }
@@ -1544,7 +1545,7 @@ class UniCoreViewModel(
                 withContext(Dispatchers.IO) {
                     ImageAttachmentHelper.compressUriToBase64(context, imageUri, maxBase64Chars = 640_000)
                 }.getOrElse { err ->
-                    _statusBanner.value = err.message ?: "Invalid image attachment."
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Invalid image attachment.")
                     return@launch
                 }
             } else {
@@ -1572,7 +1573,7 @@ class UniCoreViewModel(
                 attachment = compressed
             )
             res.onFailure { err ->
-                _statusBanner.value = InputValidator.safeUserErrorMessage(err, err.message ?: "Could not send chat message.")
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not send chat message.")
             }
         }
     }
@@ -1627,7 +1628,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Account added (${assignedRole.name}). Activated on Google Sign-In." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to add account.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to add account.") }
             )
         }
     }
@@ -1660,7 +1661,7 @@ class UniCoreViewModel(
                 onSuccess = {
                     if (disabled) "${targetUser.displayName} disabled." else "${targetUser.displayName} re-enabled."
                 },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not update account status.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update account status.") }
             )
         }
     }
@@ -1687,7 +1688,7 @@ class UniCoreViewModel(
                     if (durationMinutes > 0L) "${targetUser.displayName} temporarily banned."
                     else "Ban lifted for ${targetUser.displayName}."
                 },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not update ban.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update ban.") }
             )
         }
     }
@@ -1707,7 +1708,7 @@ class UniCoreViewModel(
             val res = governance.promoteUserToAdmin(targetUser)
             _statusBanner.value = res.fold(
                 onSuccess = { "${targetUser.displayName} promoted to Admin." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Promotion failed.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Promotion failed.") }
             )
         }
     }
@@ -1742,7 +1743,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "${targetUser.displayName} assigned as Doctor." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Doctor assignment failed.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Doctor assignment failed.") }
             )
         }
     }
@@ -1766,7 +1767,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Updated scope for ${targetUser.displayName}." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to update Doctor scope.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update Doctor scope.") }
             )
         }
     }
@@ -1797,7 +1798,7 @@ class UniCoreViewModel(
             val res = governance.promoteUserToSuperAdmin(targetUser)
             _statusBanner.value = res.fold(
                 onSuccess = { "${targetUser.displayName} promoted to Super Admin." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Promotion failed.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Promotion failed.") }
             )
         }
     }
@@ -1808,7 +1809,7 @@ class UniCoreViewModel(
             val res = governance.demoteSuperAdminToAdmin(targetUid)
             _statusBanner.value = res.fold(
                 onSuccess = { "Super Admin demoted to Admin." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not update role.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update role.") }
             )
         }
     }
@@ -1835,7 +1836,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "$departmentName • $academicYear • $sectionName" },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not save placement.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save placement.") }
             )
         }
     }
@@ -1921,7 +1922,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { if (isPersonalClassroom) "Imported from Google Classroom." else "Assignment published." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not save assignment.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save assignment.") }
             )
         }
     }
@@ -1981,7 +1982,7 @@ class UniCoreViewModel(
                     viewModelScope.launch { repository.setClassroomConnected(true) }
                     "Synced $count tasks from Google Classroom."
                 },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Google Classroom sync failed.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Google Classroom sync failed.") }
             )
         }
     }
@@ -2037,7 +2038,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Schedule updated." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to add schedule entry.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to add schedule entry.") }
             )
         }
     }
@@ -2086,7 +2087,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Live Zoom session published." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not publish Zoom session.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not publish Zoom session.") }
             )
         }
     }
@@ -2129,7 +2130,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Instruction notice published." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not publish instruction.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not publish instruction.") }
             )
         }
     }
@@ -2180,7 +2181,7 @@ class UniCoreViewModel(
                 governance = governance
             )
             res.onFailure { err ->
-                _statusBanner.value = InputValidator.safeUserErrorMessage(err, err.message ?: "Could not post section message.")
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not post section message.")
             }
         }
     }
@@ -2237,7 +2238,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = res.fold(
                 onSuccess = { "Notification sent." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Could not send notification.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not send notification.") }
             )
         }
     }
@@ -2271,7 +2272,7 @@ class UniCoreViewModel(
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Settings saved." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, it.message ?: "Failed to update settings.") }
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update settings.") }
             )
         }
     }
@@ -2307,7 +2308,7 @@ class UniCoreViewModel(
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
-        Log.w(TAG, "Stream error on $label", firestoreError ?: error)
+        if (BuildConfig.DEBUG) Log.w(TAG, "Stream error on $label", firestoreError ?: error)
         return firestoreError
     }
 

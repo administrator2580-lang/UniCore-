@@ -19,6 +19,7 @@ import com.example.data.model.UserRole
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
+import com.example.security.UserValidationException
 import kotlinx.coroutines.flow.combine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -277,11 +278,11 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val email = rawEmail.trim().lowercase(Locale.ROOT)
         if (email.length !in 3..120 || !emailRegex.matches(email)) {
-            return Result.failure(IllegalArgumentException("Enter a valid Google email address."))
+            return Result.failure(UserValidationException("Enter a valid Google email address."))
         }
         val cleanHint = when (val r = InputValidator.validateBoundedText(rawNameHint, "Name", 2, 60)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
 
         val docPath = "role_invites/$email"
@@ -352,7 +353,7 @@ class UniCoreGovernanceRepository(
         val targetUid = targetUser.userId
         val cleanUid = when (val r = InputValidator.validateId(targetUid)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val adminPath = "admins/$cleanUid"
         return try {
@@ -442,7 +443,7 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val doctorPath = "doctors/$cleanUid"
         return try {
@@ -507,7 +508,7 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val doctorPath = "doctors/$cleanUid"
         return try {
@@ -575,7 +576,7 @@ class UniCoreGovernanceRepository(
     suspend fun demoteDoctorToStudent(targetUid: String): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUid)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "doctors/$cleanUid"
         return try {
@@ -614,7 +615,7 @@ class UniCoreGovernanceRepository(
     suspend fun promoteUserToSuperAdmin(targetUser: UserProfile): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val superPath = "super_admins/$cleanUid"
         return try {
@@ -668,13 +669,13 @@ class UniCoreGovernanceRepository(
     suspend fun demoteSuperAdminToAdmin(targetUid: String): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUid)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val superPath = "super_admins/$cleanUid"
         return try {
             val actorUid = requireUserId()
             if (cleanUid == actorUid) {
-                return Result.failure(IllegalArgumentException("You cannot demote your own Super Admin account."))
+                return Result.failure(UserValidationException("You cannot demote your own Super Admin account."))
             }
             val piiEmail = runCatching {
                 db.collection("users").document(cleanUid).collection("private").document("pii").get().await()
@@ -726,13 +727,13 @@ class UniCoreGovernanceRepository(
     suspend fun setUserAccountDisabled(targetUser: UserProfile, disabled: Boolean): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "users/$cleanUid"
         return try {
             val actorUid = requireUserId()
             if (cleanUid == actorUid) {
-                return Result.failure(IllegalArgumentException("You cannot disable your own Super Admin account."))
+                return Result.failure(UserValidationException("You cannot disable your own Super Admin account."))
             }
             db.collection("users").document(cleanUid).update(
                 mapOf(
@@ -763,13 +764,13 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "users/$cleanUid"
         return try {
             val actorUid = requireUserId()
             if (cleanUid == actorUid) {
-                return Result.failure(IllegalArgumentException("You cannot ban your own account."))
+                return Result.failure(UserValidationException("You cannot ban your own account."))
             }
             ProfanityFilter.assertCleanText(reason)
             val cleanReason = InputValidator.sanitizeText(reason).take(200)
@@ -810,7 +811,7 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanName = when (val r = InputValidator.validateBoundedText(rawName, "Department name", 2, 80)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanYears = rawYears
             .map { InputValidator.sanitizeText(it).take(40) }
@@ -818,7 +819,7 @@ class UniCoreGovernanceRepository(
             .distinct()
             .take(12)
         if (cleanYears.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Provide at least 1 study year or level."))
+            return Result.failure(UserValidationException("Provide at least 1 study year or level."))
         }
         val deptId = existingDeptId?.takeIf { it.isNotBlank() }
             ?: "dept_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -862,7 +863,7 @@ class UniCoreGovernanceRepository(
     suspend fun deleteDepartment(deptId: String): Result<Unit> {
         val cleanId = when (val r = InputValidator.validateId(deptId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "departments/$cleanId"
         return try {
@@ -893,11 +894,11 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(rawTitle, "Folder title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val (folderId, canonicalUrl) = when (val r = InputValidator.extractGoogleDriveFolder(rawUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
 
         val docPath = "drive_folders/$folderId"
@@ -968,15 +969,15 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanOldId = when (val r = InputValidator.validateId(existingFolderId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanTitle = when (val r = InputValidator.validateBoundedText(rawTitle, "Folder title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val (newFolderId, canonicalUrl) = when (val r = InputValidator.extractGoogleDriveFolder(rawUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
 
         if (newFolderId != cleanOldId) {
@@ -1030,7 +1031,7 @@ class UniCoreGovernanceRepository(
     suspend fun unlinkDriveFolder(folderId: String): Result<Unit> {
         val cleanId = when (val r = InputValidator.validateId(folderId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "drive_folders/$cleanId"
         return try {
@@ -1060,11 +1061,11 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanSubject = when (val r = InputValidator.validateBoundedText(rawSubject, "Subject", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanBody = when (val r = InputValidator.validateBoundedText(rawBody, "Message", 2, 800)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val docPath = "support_messages/$msgId"
@@ -1121,7 +1122,7 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanReply = when (val r = InputValidator.validateBoundedText(rawReply, "Reply", 1, 800)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "support_messages/${message.id}"
         return try {
@@ -1164,7 +1165,7 @@ class UniCoreGovernanceRepository(
     suspend fun deleteSupportMessage(messageId: String): Result<Unit> {
         val cleanId = when (val r = InputValidator.validateId(messageId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "support_messages/$cleanId"
         return try {
@@ -1267,11 +1268,11 @@ class UniCoreGovernanceRepository(
             val uid = requireUserId()
             ProfanityFilter.assertCleanText(rawText)
             if (InputValidator.containsInjectionPayload(rawText)) {
-                return Result.failure(IllegalArgumentException("Message contains disallowed syntax."))
+                return Result.failure(UserValidationException("Message contains disallowed syntax."))
             }
             val cleanText = InputValidator.sanitizeText(rawText).take(800)
             if (cleanText.isBlank() && attachment == null) {
-                return Result.failure(IllegalArgumentException("Enter a message or attach an image."))
+                return Result.failure(UserValidationException("Enter a message or attach an image."))
             }
 
             val senderName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "UniCore User")
@@ -1341,7 +1342,7 @@ class UniCoreGovernanceRepository(
     suspend fun deleteNotification(notificationId: String): Result<Unit> {
         val cleanId = when (val r = InputValidator.validateId(notificationId)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val docPath = "notifications/$cleanId"
         return try {
@@ -1374,18 +1375,18 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Notification title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val cleanBody = when (val r = InputValidator.validateBoundedText(body, "Notification message", 2, 400)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val safeTarget = if (targetUid == "ALL") {
             "ALL"
         } else {
             when (val r = InputValidator.validateId(targetUid)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
         }
         val safeTargetYear = targetYear?.let { InputValidator.sanitizeText(it).take(40) }
@@ -1450,10 +1451,10 @@ class UniCoreGovernanceRepository(
     ): Result<Unit> {
         val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(r.reason))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         if (!tutorialVideoTitle.isNullOrBlank() && InputValidator.containsInjectionPayload(tutorialVideoTitle)) {
-            return Result.failure(IllegalArgumentException("Tutorial title contains disallowed characters."))
+            return Result.failure(UserValidationException("Tutorial title contains disallowed characters."))
         }
         val cleanTutorialTitle = tutorialVideoTitle?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
 

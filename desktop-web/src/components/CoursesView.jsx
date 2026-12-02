@@ -37,6 +37,7 @@ import {
 } from '../data/firestoreService';
 import { triggerBrowserFileOpen } from '../data/vaultStorage';
 import { openExternalHttpsUrl } from '../utils/externalLink';
+import { safeUserErrorMessage } from '../security/validators';
 import StudentProgressCard from './StudentProgressCard';
 
 const MATERIAL_TYPES = ['FILE', 'NOTES', 'PDF_LINK', 'ONEDRIVE_LINK'];
@@ -235,7 +236,7 @@ export default function CoursesView({
         showBase64InModal(res.fileName, res.base64, res.mimeType);
       }
     } catch (err) {
-      onShowToast(err.message || 'Failed to open attachment');
+      onShowToast(safeUserErrorMessage(err, 'Failed to open attachment'));
     } finally {
       setOpeningCourseId(null);
     }
@@ -289,7 +290,7 @@ export default function CoursesView({
         a.remove();
       }
     } catch (err) {
-      onShowToast(err.message || 'Failed to open study file');
+      onShowToast(safeUserErrorMessage(err, 'Failed to open study file'));
     } finally {
       setOpeningDriveId(null);
     }
@@ -304,7 +305,7 @@ export default function CoursesView({
       });
       onShowToast('تم إضافة قسم «طاقة متجددة»');
     } catch (err) {
-      onShowToast(err.message);
+      onShowToast(safeUserErrorMessage(err, 'Could not add department.'));
     }
   };
 
@@ -725,7 +726,9 @@ export default function CoursesView({
                     className="icon-btn"
                     style={{ color: isFav ? 'var(--error)' : 'var(--text-secondary)' }}
                     onClick={() =>
-                      toggleFavoriteCourse(db, auth, course.id, favoriteIds).catch((e) => onShowToast(e.message))
+                      toggleFavoriteCourse(db, auth, course.id, favoriteIds).catch((e) =>
+                        onShowToast(safeUserErrorMessage(e, 'Could not update favorites.'))
+                      )
                     }
                     title={isFav ? strings.unfavoriteAction : strings.favoriteAction}
                   >
@@ -746,7 +749,11 @@ export default function CoursesView({
                         type="button"
                         className="icon-btn"
                         style={{ color: 'var(--error)' }}
-                        onClick={() => deleteCourse(db, course.id).catch((e) => onShowToast(e.message))}
+                        onClick={() =>
+                          deleteCourse(db, course.id).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not delete course.'))
+                          )
+                        }
                         title={strings.deleteLabel}
                       >
                         <Trash2 size={16} />
@@ -788,7 +795,9 @@ export default function CoursesView({
                     type="button"
                     className={`btn ${isWatched ? 'btn-secondary' : 'btn-outlined'}`}
                     onClick={() =>
-                      toggleWatchedLecture(db, auth, course.id, watchedIds).catch((e) => onShowToast(e.message))
+                      toggleWatchedLecture(db, auth, course.id, watchedIds).catch((e) =>
+                        onShowToast(safeUserErrorMessage(e, 'Could not update lecture status.'))
+                      )
                     }
                   >
                     <CheckCircle2 size={15} />
@@ -840,7 +849,7 @@ export default function CoursesView({
               onShowToast(strings.publishCourse);
               setShowCreateCourse(false);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not publish course.'));
             }
           }}
         />
@@ -857,7 +866,7 @@ export default function CoursesView({
               await updateCourseDetails(db, payload);
               setEditingCourse(null);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not update course.'));
             }
           }}
         />
@@ -880,7 +889,7 @@ export default function CoursesView({
             try {
               await unlinkDriveFolder(db, folderId, auth);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not unlink storage folder.'));
             }
           }}
         />
@@ -911,7 +920,7 @@ export default function CoursesView({
               setShowDriveModal(false);
               setEditingDriveFolder(null);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not save storage folder.'));
             }
           }}
         />
@@ -935,7 +944,7 @@ export default function CoursesView({
               setShowDeptModal(false);
               setEditingDept(null);
             } catch (err) {
-              onShowToast(err.message);
+              onShowToast(safeUserErrorMessage(err, 'Could not save department.'));
             }
           }}
           onDelete={
@@ -950,7 +959,7 @@ export default function CoursesView({
                     setShowDeptModal(false);
                     setEditingDept(null);
                   } catch (err) {
-                    onShowToast(err.message);
+                    onShowToast(safeUserErrorMessage(err, 'Could not delete department.'));
                   }
                 }
               : null
