@@ -10,10 +10,15 @@ export default function ChallengesView({
   auth,
   userRole,
   userProfile,
+  systemSettings,
   departments = [],
   courses = [],
   quizzes = [],
   attempts = [],
+  pomodoroState,
+  onStartPomodoro,
+  onPausePomodoro,
+  onResetPomodoro,
   onShowToast
 }) {
   const [subTab, setSubTab] = useState('CHALLENGE_12H');
@@ -51,7 +56,17 @@ export default function ChallengesView({
       </div>
 
       {subTab === 'CHALLENGE_12H' ? (
-        <ForFunZone strings={strings} isArabic={isArabic} />
+        <ForFunZone
+          strings={strings}
+          isArabic={isArabic}
+          userRole={userRole}
+          systemSettings={systemSettings}
+          pomodoroState={pomodoroState}
+          onStartPomodoro={onStartPomodoro}
+          onPausePomodoro={onPausePomodoro}
+          onResetPomodoro={onResetPomodoro}
+          onShowToast={onShowToast}
+        />
       ) : (
         <QuizzesView
           strings={strings}

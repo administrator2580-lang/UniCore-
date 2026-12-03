@@ -98,6 +98,39 @@ export function findQuestionById(id) {
   return TRIVIA_BANK.find((q) => q.id === id) || null;
 }
 
+export function shuffleQuestionOptions(question, seedInput = '') {
+  if (!question) return null;
+  const optionsAr = Array.isArray(question.optionsAr) ? question.optionsAr : [];
+  const optionsEn = Array.isArray(question.optionsEn) ? question.optionsEn : [];
+  const n = Math.max(optionsAr.length, optionsEn.length);
+  if (n <= 1) return question;
+
+  const indices = Array.from({ length: n }, (_, i) => i);
+  let state = (javaHashCode(`${seedInput}_${question.id}`) ^ 0x9e3779b9) >>> 0;
+  if (state === 0) state = 0x6d2b79f5;
+
+  for (let i = n - 1; i > 0; i--) {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const rand = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    const j = Math.floor(rand * (i + 1));
+    const tmp = indices[i];
+    indices[i] = indices[j];
+    indices[j] = tmp;
+  }
+
+  const origCorrect = Math.max(0, Math.min(Number(question.correctIdx) || 0, n - 1));
+  const remappedCorrect = Math.max(0, indices.indexOf(origCorrect));
+
+  return {
+    ...question,
+    optionsAr: indices.map((idx) => optionsAr[idx] ?? optionsEn[idx] ?? ''),
+    optionsEn: indices.map((idx) => optionsEn[idx] ?? optionsAr[idx] ?? ''),
+    correctIdx: remappedCorrect
+  };
+}
+
 const DEFAULT_FUN_STATE = {
   activeRoundId: -1,
   activeQuestionIds: [],

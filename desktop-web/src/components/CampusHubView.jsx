@@ -7,15 +7,16 @@ import {
   ClipboardList,
   Clock,
   Coffee,
-  ExternalLink,
   Megaphone,
   Pause,
   Pin,
   Play,
   PlayCircle,
   Plus,
+  Radio,
   RotateCcw,
   Sparkles,
+  Square,
   Trash2,
   Trophy,
   Video,
@@ -24,13 +25,14 @@ import {
 import {
   canManageAcademicItem,
   createInstruction,
+  createLecture,
   createScheduleItem,
-  createZoomSession,
   deleteInstruction,
+  deleteLecture,
   deleteScheduleItem,
-  deleteZoomSession,
   matchesStudentScope,
-  toggleAssignmentCompleted
+  toggleAssignmentCompleted,
+  updateLectureStatus
 } from '../data/firestoreService';
 import {
   currentRoundId,
@@ -40,6 +42,7 @@ import {
   nextRefreshMillis,
   saveFunState,
   selectRoundQuestions,
+  shuffleQuestionOptions,
   targetQuestionCount
 } from '../data/funTrivia';
 import { openExternalHttpsUrl } from '../utils/externalLink';
@@ -66,21 +69,29 @@ export default function CampusHubView({
   userProfile,
   systemSettings,
   departments,
+  courses = [],
   scheduleItems,
   assignments = [],
-  zoomSessions,
+  lectures = [],
+  lectureAttendances = [],
   instructions,
+  pomodoroState,
+  onStartPomodoro,
+  onPausePomodoro,
+  onResetPomodoro,
+  onJoinLecture,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
+  const currentUid = auth.currentUser?.uid || '';
   const isArabic = language !== 'ENGLISH';
   const completedIds = Array.isArray(userProfile?.completedAssignmentIds)
     ? userProfile.completedAssignmentIds
     : [];
-  const [subTab, setSubTab] = useState('SCHEDULE'); // SCHEDULE | ZOOM | INSTRUCTIONS | GUIDE | FUN
+  const [subTab, setSubTab] = useState('LECTURES'); // SCHEDULE | LECTURES | INSTRUCTIONS | GUIDE | FUN
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAddSchedule, setShowAddSchedule] = useState(false);
-  const [showAddZoom, setShowAddZoom] = useState(false);
+  const [showAddLecture, setShowAddLecture] = useState(false);
   const [showAddInstruction, setShowAddInstruction] = useState(false);
 
   useEffect(() => {
@@ -109,9 +120,18 @@ export default function CampusHubView({
     [assignments, userProfile, userRole, completedIds, nowMs]
   );
 
-  const scopedZoom = useMemo(
-    () => zoomSessions.filter((z) => matchesStudentScope(userProfile, userRole, z)),
-    [zoomSessions, userProfile, userRole]
+  const scopedLectures = useMemo(
+    () =>
+      lectures.filter((lec) =>
+        matchesStudentScope(userProfile, userRole, {
+          courseId: lec.courseId,
+          departmentId: lec.departmentId,
+          departmentName: lec.departmentName,
+          academicYear: lec.academicYear || lec.year,
+          sectionName: lec.sectionName || lec.section
+        })
+      ),
+    [lectures, userProfile, userRole]
   );
 
   const scopedInstructions = useMemo(
@@ -133,6 +153,17 @@ export default function CampusHubView({
         return { ...d, years: filteredYears.length > 0 ? filteredYears : docYears };
       });
   }, [departments, userRole, userProfile]);
+
+  const scopedCoursesForManage = useMemo(() => {
+    if (userRole !== 'DOCTOR') return courses;
+    return courses.filter((c) =>
+      canManageAcademicItem(userProfile, userRole, {
+        courseId: c.id,
+        departmentId: c.departmentId,
+        academicYear: c.academicYear
+      })
+    );
+  }, [courses, userRole, userProfile]);
 
   const dayLabel = (dayNum) => {
     const found = DAYS_LIST.find((d) => d.id === Number(dayNum));
@@ -158,8 +189,8 @@ export default function CampusHubView({
       {/* Campus Navigation Chips */}
       <div className="chip-scroll">
         {[
+          { id: 'LECTURES', label: strings.campusLecturesTab, icon: Radio },
           { id: 'SCHEDULE', label: strings.campusScheduleTab, icon: CalendarDays },
-          { id: 'ZOOM', label: strings.campusZoomTab, icon: Video },
           { id: 'INSTRUCTIONS', label: strings.campusInstructionsTab, icon: Megaphone },
           { id: 'GUIDE', label: strings.campusGuideTab, icon: BookOpen },
           { id: 'FUN', label: strings.campusFunTab, icon: Coffee }
@@ -179,7 +210,168 @@ export default function CampusHubView({
         })}
       </div>
 
-      {/* 1. PER-SECTION WEEKLY SCHEDULE */}
+      {/* 1. EMBEDDED LIVE LECTURES (JITSI MEET ONLY) */}
+      {subTab === 'LECTURES' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>{strings.campusLecturesTab}</h3>
+            {canManage ? (
+              <button type="button" className="btn btn-primary" onClick={() => setShowAddLecture(true)}>
+                <Plus size={16} />
+                <span>{strings.addLectureAction}</span>
+              </button>
+            ) : null}
+          </div>
+
+          {scopedLectures.length === 0 ? (
+            <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px' }}>
+              <Video size={38} style={{ color: 'var(--primary)' }} />
+              <div style={{ fontWeight: 700 }}>{strings.noLecturesTitle}</div>
+            </div>
+          ) : (
+            scopedLectures.map((lec) => {
+              const isLive = lec.status === 'live';
+              const isEnded = lec.status === 'ended';
+              const scheduledMs = Number(lec.scheduledAt) || 0;
+              const isAttended = lectureAttendances.some(
+                (att) => att.lectureId === lec.id && att.userId === currentUid
+              );
+              const canControl =
+                userRole === 'SUPER_ADMIN' ||
+                userRole === 'ADMIN' ||
+                (userRole === 'DOCTOR' &&
+                  (lec.doctorId === currentUid ||
+                    canManageAcademicItem(userProfile, userRole, {
+                      courseId: lec.courseId,
+                      departmentId: lec.departmentId,
+                      academicYear: lec.academicYear || lec.year
+                    })));
+
+              return (
+                <div key={lec.id} className={`m3-card ${isLive ? 'accent-secondary' : ''}`}>
+                  <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                    <div className="chip-row">
+                      <span
+                        className={`pill ${
+                          isLive ? 'pill-error' : isEnded ? 'pill-tertiary' : 'pill-primary'
+                        }`}
+                      >
+                        {isLive ? <span className="live-dot-pulse" /> : null}
+                        <span>
+                          {isLive
+                            ? strings.lectureStatusLive
+                            : isEnded
+                              ? strings.lectureStatusEnded
+                              : strings.lectureStatusScheduled}
+                        </span>
+                      </span>
+                      {isAttended ? (
+                        <span className="pill pill-secondary">
+                          <CheckCircle2 size={13} />
+                          <span>{strings.liveLectureAttendedBadge}</span>
+                        </span>
+                      ) : null}
+                      {scheduledMs > 0 ? (
+                        <span className="muted" style={{ fontSize: '0.82rem' }}>
+                          {new Date(scheduledMs).toLocaleString()} ({lec.durationMinutes || 60} {strings.minutesShort})
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {canControl ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ color: 'var(--error)' }}
+                        title={strings.deleteLabel}
+                        onClick={() =>
+                          deleteLecture(db, auth, lec.id).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not delete lecture.'))
+                          )
+                        }
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div style={{ fontWeight: 700, fontSize: '1.08rem' }}>{lec.title}</div>
+                  <div className="muted" style={{ fontSize: '0.84rem' }}>
+                    {[
+                      lec.courseName,
+                      lec.doctorName,
+                      lec.departmentName,
+                      lec.year && lec.year !== 'ALL' ? lec.year : null,
+                      lec.section && lec.section !== 'ALL' ? lec.section : null
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </div>
+
+                  <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                    {userRole === 'STUDENT' ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!isLive}
+                        onClick={() => onJoinLecture?.(lec)}
+                      >
+                        <Video size={15} />
+                        <span>{strings.joinLectureAction}</span>
+                      </button>
+                    ) : (
+                      <>
+                        {!isLive ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={!canControl}
+                            onClick={() =>
+                              updateLectureStatus(db, auth, lec, 'live').catch((e) =>
+                                onShowToast(safeUserErrorMessage(e, 'Could not start live lecture.'))
+                              )
+                            }
+                          >
+                            <Play size={15} />
+                            <span>{strings.startLiveAction}</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => onJoinLecture?.(lec)}
+                            >
+                              <Video size={15} />
+                              <span>{strings.joinLectureAction}</span>
+                            </button>
+                            {canControl ? (
+                              <button
+                                type="button"
+                                className="btn btn-danger-outlined"
+                                onClick={() =>
+                                  updateLectureStatus(db, auth, lec, 'ended').catch((e) =>
+                                    onShowToast(safeUserErrorMessage(e, 'Could not end lecture.'))
+                                  )
+                                }
+                              >
+                                <Square size={14} />
+                                <span>{strings.endLectureAction}</span>
+                              </button>
+                            ) : null}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : null}
+
+      {/* 2. PER-SECTION WEEKLY SCHEDULE */}
       {subTab === 'SCHEDULE' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div className="row-between">
@@ -334,88 +526,6 @@ export default function CampusHubView({
         </div>
       ) : null}
 
-      {/* 2. LIVE ZOOM LECTURES */}
-      {subTab === 'ZOOM' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div className="row-between">
-            <h3 style={{ margin: 0 }}>{strings.campusZoomTab}</h3>
-            {canManage ? (
-              <button type="button" className="btn btn-primary" onClick={() => setShowAddZoom(true)}>
-                <Plus size={16} />
-                <span>{strings.addZoomAction}</span>
-              </button>
-            ) : null}
-          </div>
-
-          {scopedZoom.length === 0 ? (
-            <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px' }}>
-              <Video size={38} style={{ color: 'var(--primary)' }} />
-              <div style={{ fontWeight: 700 }}>{strings.noZoomTitle}</div>
-            </div>
-          ) : (
-            scopedZoom.map((sess) => {
-              const start = Number(sess.scheduledAtMillis) || 0;
-              const end = start + (Number(sess.durationMinutes) || 60) * 60_000;
-              const isLive = nowMs >= start - 10 * 60_000 && nowMs <= end;
-              const isEnded = nowMs > end;
-              return (
-                <div key={sess.id} className={`m3-card ${isLive ? 'accent-secondary' : ''}`}>
-                  <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                    <div className="chip-row">
-                      <span
-                        className={`pill ${
-                          isLive ? 'pill-error' : isEnded ? 'pill-tertiary' : 'pill-primary'
-                        }`}
-                      >
-                        {isLive
-                          ? strings.zoomLiveBadge
-                          : isEnded
-                            ? strings.zoomEndedBadge
-                            : strings.zoomUpcomingBadge}
-                      </span>
-                      <span className="muted" style={{ fontSize: '0.82rem' }}>
-                        {new Date(start).toLocaleString()} ({sess.durationMinutes} {strings.minutesShort})
-                      </span>
-                    </div>
-                    {canManageAcademicItem(userProfile, userRole, sess) ? (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ color: 'var(--error)' }}
-                        onClick={() =>
-                          deleteZoomSession(db, sess.id).catch((e) =>
-                            onShowToast(safeUserErrorMessage(e, 'Could not delete Zoom session.'))
-                          )
-                        }
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    ) : null}
-                  </div>
-                  <div style={{ fontWeight: 700, fontSize: '1.08rem' }}>{sess.title}</div>
-                  {sess.topic ? <div className="muted">{sess.topic}</div> : null}
-                  <div className="muted" style={{ fontSize: '0.8rem' }}>
-                    {[sess.hostName, sess.departmentName, sess.academicYear, sess.sectionName]
-                      .filter(Boolean)
-                      .join(' • ')}
-                  </div>
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => openExternal(sess.zoomUrl)}
-                    >
-                      <ExternalLink size={15} />
-                      <span>{strings.joinZoomAction}</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      ) : null}
-
       {/* 3. INSTRUCTIONS FOR EVERYONE ("تعليمات للكل") */}
       {subTab === 'INSTRUCTIONS' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -495,7 +605,18 @@ export default function CampusHubView({
       ) : null}
 
       {/* 5. FOR FUN: POMODORO TIMER + 12h ROTATING ACADEMIC/TECH TRIVIA */}
-      {subTab === 'FUN' ? <ForFunZone strings={strings} isArabic={isArabic} /> : null}
+      {subTab === 'FUN' ? (
+        <ForFunZone
+          strings={strings}
+          isArabic={isArabic}
+          userRole={userRole}
+          systemSettings={systemSettings}
+          pomodoroState={pomodoroState}
+          onStartPomodoro={onStartPomodoro}
+          onPausePomodoro={onPausePomodoro}
+          onResetPomodoro={onResetPomodoro}
+        />
+      ) : null}
 
       {showAddSchedule ? (
         <AddScheduleModal
@@ -516,19 +637,20 @@ export default function CampusHubView({
         />
       ) : null}
 
-      {showAddZoom ? (
-        <AddZoomModal
+      {showAddLecture ? (
+        <CreateLectureModal
           strings={strings}
           departments={scopedDepartmentsForDoctor}
+          courses={scopedCoursesForManage}
           defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
-          onClose={() => setShowAddZoom(false)}
+          onClose={() => setShowAddLecture(false)}
           onSubmit={async (payload) => {
             try {
-              await createZoomSession(db, auth, payload);
-              setShowAddZoom(false);
-              onShowToast(strings.addZoomAction);
+              await createLecture(db, auth, payload);
+              setShowAddLecture(false);
+              onShowToast(strings.addLectureAction);
             } catch (err) {
-              onShowToast(safeUserErrorMessage(err, 'Could not add Zoom session.'));
+              onShowToast(safeUserErrorMessage(err, 'Could not create live lecture.'));
             }
           }}
         />
@@ -576,10 +698,54 @@ function initializeOrRefreshFunRound(prevState, nowMs) {
   return nextState;
 }
 
-export function ForFunZone({ strings, isArabic }) {
-  const [focusMode, setFocusMode] = useState(true);
-  const [secondsLeft, setSecondsLeft] = useState(25 * 60);
-  const [running, setRunning] = useState(false);
+export function ForFunZone({
+  strings,
+  isArabic,
+  userRole = 'STUDENT',
+  systemSettings,
+  pomodoroState,
+  onStartPomodoro,
+  onPausePomodoro,
+  onResetPomodoro
+}) {
+  const focusSecDefault = Math.max(60, (Number(systemSettings?.pomodoroFocusMinutes) || 25) * 60);
+  const breakSecDefault = Math.max(60, (Number(systemSettings?.pomodoroBreakMinutes) || 5) * 60);
+
+  const [localFocusMode, setLocalFocusMode] = useState(true);
+  const [localSecondsLeft, setLocalSecondsLeft] = useState(focusSecDefault);
+  const [localRunning, setLocalRunning] = useState(false);
+
+  const usesLiftedPomodoro = Boolean(pomodoroState && onStartPomodoro && onPausePomodoro && onResetPomodoro);
+
+  useEffect(() => {
+    if (usesLiftedPomodoro || localRunning) return undefined;
+    setLocalSecondsLeft(localFocusMode ? focusSecDefault : breakSecDefault);
+  }, [usesLiftedPomodoro, localRunning, localFocusMode, focusSecDefault, breakSecDefault]);
+
+  useEffect(() => {
+    if (usesLiftedPomodoro || !localRunning) return undefined;
+    const id = setInterval(() => {
+      setLocalSecondsLeft((prev) => {
+        if (prev <= 1) {
+          const nextFocus = !localFocusMode;
+          setLocalFocusMode(nextFocus);
+          setLocalRunning(false);
+          return nextFocus ? focusSecDefault : breakSecDefault;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [usesLiftedPomodoro, localRunning, localFocusMode, focusSecDefault, breakSecDefault]);
+
+  const effectiveFocus = usesLiftedPomodoro ? pomodoroState.phase !== 'BREAK' : localFocusMode;
+  const effectiveRunning = usesLiftedPomodoro ? Boolean(pomodoroState.running) : localRunning;
+  const effectiveSecondsLeft = usesLiftedPomodoro
+    ? Math.max(0, Number(pomodoroState.remainingSeconds) || 0)
+    : localSecondsLeft;
+
+  const mins = String(Math.floor(effectiveSecondsLeft / 60)).padStart(2, '0');
+  const secs = String(effectiveSecondsLeft % 60).padStart(2, '0');
 
   const [funNowMs, setFunNowMs] = useState(() => Date.now());
   const [funState, setFunState] = useState(() => initializeOrRefreshFunRound(loadFunState(), Date.now()));
@@ -594,25 +760,6 @@ export function ForFunZone({ strings, isArabic }) {
     return () => clearInterval(id);
   }, []);
 
-  useEffect(() => {
-    if (!running) return undefined;
-    const id = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          const nextFocus = !focusMode;
-          setFocusMode(nextFocus);
-          setRunning(false);
-          return nextFocus ? 25 * 60 : 5 * 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [running, focusMode]);
-
-  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secs = String(secondsLeft % 60).padStart(2, '0');
-
   const roundId = currentRoundId(funNowMs);
   const remainingMs = Math.max(0, nextRefreshMillis(roundId) - funNowMs);
   const countdownText = formatCountdown(remainingMs);
@@ -622,7 +769,14 @@ export function ForFunZone({ strings, isArabic }) {
   );
   const isRoundFinished = roundQuestions.length > 0 && funState.activeCursor >= roundQuestions.length;
   const isNewRoundReady = roundId > funState.lastCompletedRoundId;
-  const currentQ = !isRoundFinished ? roundQuestions[funState.activeCursor] || null : null;
+  const rawCurrentQ = !isRoundFinished ? roundQuestions[funState.activeCursor] || null : null;
+  const currentQ = useMemo(
+    () =>
+      rawCurrentQ
+        ? shuffleQuestionOptions(rawCurrentQ, `${funState.activeRoundId}_${funState.roundsCompleted}`)
+        : null,
+    [rawCurrentQ, funState.activeRoundId, funState.roundsCompleted]
+  );
 
   const commitFunState = (updater) => {
     setFunState((prev) => {
@@ -659,6 +813,7 @@ export function ForFunZone({ strings, isArabic }) {
   };
 
   const handleStartBonusRound = () => {
+    if (userRole === 'STUDENT') return;
     const nextCount = targetQuestionCount(funState.roundsCompleted);
     const { questions, resetSeen } = selectRoundQuestions(roundId + funState.roundsCompleted, nextCount, funState.seenQuestionIds);
     const ids = questions.map((q) => q.id);
@@ -683,7 +838,7 @@ export function ForFunZone({ strings, isArabic }) {
             <h3 style={{ margin: 0 }}>{strings.pomodoroTitle}</h3>
           </div>
           <span className="pill pill-primary">
-            {focusMode ? strings.pomodoroFocusPhase : strings.pomodoroBreakPhase}
+            {effectiveFocus ? strings.pomodoroFocusPhase : strings.pomodoroBreakPhase}
           </span>
         </div>
 
@@ -692,17 +847,32 @@ export function ForFunZone({ strings, isArabic }) {
         </div>
 
         <div className="row-gap" style={{ justifyContent: 'center' }}>
-          <button type="button" className="btn btn-primary" onClick={() => setRunning(!running)}>
-            {running ? <Pause size={16} /> : <Play size={16} />}
-            <span>{running ? strings.pauseTimerAction : strings.startTimerAction}</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              if (usesLiftedPomodoro) {
+                if (effectiveRunning) onPausePomodoro();
+                else onStartPomodoro();
+              } else {
+                setLocalRunning(!localRunning);
+              }
+            }}
+          >
+            {effectiveRunning ? <Pause size={16} /> : <Play size={16} />}
+            <span>{effectiveRunning ? strings.pauseTimerAction : strings.startTimerAction}</span>
           </button>
           <button
             type="button"
             className="btn btn-outlined"
             onClick={() => {
-              setRunning(false);
-              setFocusMode(true);
-              setSecondsLeft(25 * 60);
+              if (usesLiftedPomodoro) {
+                onResetPomodoro();
+              } else {
+                setLocalRunning(false);
+                setLocalFocusMode(true);
+                setLocalSecondsLeft(focusSecDefault);
+              }
             }}
           >
             <RotateCcw size={16} />
@@ -743,10 +913,17 @@ export function ForFunZone({ strings, isArabic }) {
             <div className="muted">
               {strings.triviaScoreLabel}: {funState.activeRoundCorrect} / {roundQuestions.length} • +20 XP
             </div>
-            <button type="button" className="btn btn-primary" onClick={handleStartBonusRound}>
-              <RotateCcw size={15} />
-              <span>{strings.triviaStartRoundAction}</span>
-            </button>
+            {userRole !== 'STUDENT' ? (
+              <button type="button" className="btn btn-primary" onClick={handleStartBonusRound}>
+                <RotateCcw size={15} />
+                <span>{strings.triviaStartRoundAction}</span>
+              </button>
+            ) : (
+              <div className="pill pill-tertiary" style={{ padding: '8px 12px', borderRadius: '10px', fontSize: '0.84rem' }}>
+                <Clock size={14} />
+                <span>{strings.nextRoundTimerOnlyHint} ({countdownText})</span>
+              </div>
+            )}
           </div>
         ) : currentQ ? (
           <>
@@ -914,15 +1091,18 @@ function AddScheduleModal({ strings, language, departments, defaultYear = '', on
   );
 }
 
-function AddZoomModal({ strings, departments, defaultYear = '', onClose, onSubmit }) {
+function CreateLectureModal({ strings, departments, courses = [], defaultYear = '', onClose, onSubmit }) {
   const [title, setTitle] = useState('');
-  const [topic, setTopic] = useState('');
-  const [zoomUrl, setZoomUrl] = useState('');
+  const [courseId, setCourseId] = useState('');
+  const [courseName, setCourseName] = useState(courses[0]?.title || '');
   const [scheduledStr, setScheduledStr] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(60);
+  const [startLiveImmediately, setStartLiveImmediately] = useState(false);
   const [deptId, setDeptId] = useState(departments[0]?.id || '');
   const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
+  const [saving, setSaving] = useState(false);
+
   const chosenDept = departments.find((d) => d.id === deptId) || null;
 
   return (
@@ -930,46 +1110,101 @@ function AddZoomModal({ strings, departments, defaultYear = '', onClose, onSubmi
       <form
         className="modal-panel"
         onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
+          setSaving(true);
           const whenMs = scheduledStr ? new Date(scheduledStr).getTime() : Date.now();
-          onSubmit({
+          await onSubmit({
             title,
-            topic,
-            zoomUrl,
-            scheduledAtMillis: Number.isNaN(whenMs) ? Date.now() : whenMs,
+            courseName,
+            courseId,
+            scheduledAt: Number.isNaN(whenMs) ? Date.now() : whenMs,
             durationMinutes,
+            startLiveImmediately,
             departmentId: chosenDept?.id || null,
             departmentName: chosenDept?.name || null,
             academicYear: year || null,
             sectionName: sectionName || null
           });
+          setSaving(false);
         }}
       >
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>{strings.addZoomAction}</h3>
+          <h3 style={{ margin: 0 }}>{strings.addLectureAction}</h3>
           <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
-        <input className="m3-input" placeholder={strings.courseTitleLabel} value={title} onChange={(e) => setTitle(e.target.value)} required />
-        <input className="m3-input" placeholder={strings.zoomTopicLabel} value={topic} onChange={(e) => setTopic(e.target.value)} />
-        <input className="m3-input" placeholder={strings.zoomUrlLabel} value={zoomUrl} onChange={(e) => setZoomUrl(e.target.value)} required />
-        <div className="row-gap">
-          <input type="datetime-local" className="m3-input" value={scheduledStr} onChange={(e) => setScheduledStr(e.target.value)} />
-          <input type="number" min={10} max={360} className="m3-input" value={durationMinutes} onChange={(e) => setDurationMinutes(e.target.value)} />
+
+        <div className="field-group">
+          <label className="field-label">{strings.lectureTitleLabel}</label>
+          <input className="m3-input" value={title} onChange={(e) => setTitle(e.target.value)} required />
         </div>
+
+        {courses.length > 0 ? (
+          <div className="field-group">
+            <label className="field-label">{strings.selectCourseLabel}</label>
+            <select
+              className="m3-input"
+              value={courseId}
+              onChange={(e) => {
+                const c = courses.find((x) => x.id === e.target.value);
+                setCourseId(e.target.value);
+                if (c) {
+                  setCourseName(c.title || '');
+                  if (c.departmentId) setDeptId(c.departmentId);
+                  if (c.academicYear && c.academicYear !== 'ALL') setYear(c.academicYear);
+                  if (c.sectionName) setSectionName(c.sectionName);
+                }
+              }}
+            >
+              <option value="">—</option>
+              {courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+            </select>
+          </div>
+        ) : null}
+
+        <div className="field-group">
+          <label className="field-label">{strings.lectureCourseLabel}</label>
+          <input className="m3-input" value={courseName} onChange={(e) => setCourseName(e.target.value)} required />
+        </div>
+
+        <div className="row-gap">
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.lectureScheduledAtLabel}</label>
+            <input type="datetime-local" className="m3-input" value={scheduledStr} onChange={(e) => setScheduledStr(e.target.value)} />
+          </div>
+          <div className="field-group" style={{ width: '130px' }}>
+            <label className="field-label">{strings.lectureDurationLabel}</label>
+            <input type="number" min={10} max={360} className="m3-input" value={durationMinutes} onChange={(e) => setDurationMinutes(e.target.value)} />
+          </div>
+        </div>
+
         {departments.length > 0 ? (
           <select className="m3-input" value={deptId} onChange={(e) => setDeptId(e.target.value)}>
             <option value="">{strings.allDepartments}</option>
             {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         ) : null}
+
         <div className="row-gap">
           <input className="m3-input" placeholder={strings.allYears} value={year} onChange={(e) => setYear(e.target.value)} />
           <input className="m3-input" placeholder={strings.allSectionsOption} value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
         </div>
+
+        <label className="row-gap" style={{ cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={startLiveImmediately}
+            onChange={(e) => setStartLiveImmediately(e.target.checked)}
+            style={{ width: '18px', height: '18px' }}
+          />
+          <span>{strings.lectureStartLiveNowLabel}</span>
+        </label>
+
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
-          <button type="submit" className="btn btn-primary">{strings.publishAction}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? <span className="spinner" /> : strings.publishAction}
+          </button>
         </div>
       </form>
     </div>

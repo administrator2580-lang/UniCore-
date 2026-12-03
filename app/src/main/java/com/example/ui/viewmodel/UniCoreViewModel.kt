@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,16 +11,22 @@ import com.example.BuildConfig
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AdminRecord
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AssignmentSubmission
 import com.example.data.model.AuditLog
 import com.example.data.model.AuditSeverity
 import com.example.data.model.Course
 import com.example.data.model.DriveFolderLink
 import com.example.data.model.DriveSyncedFile
+import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
+import com.example.data.model.Lecture
+import com.example.data.model.LectureAttendance
+import com.example.data.model.LectureStatus
 import com.example.data.model.MaterialType
 import com.example.data.model.NotificationCategory
 import com.example.data.model.Quiz
+import com.example.data.model.QuizAnswerKey
 import com.example.data.model.QuizAttempt
 import com.example.data.model.RoleInvite
 import com.example.data.model.ScheduleItem
@@ -34,13 +41,14 @@ import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
-import com.example.data.model.ZoomSession
 import com.example.data.preferences.AppLanguage
+import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.AiTutorRepository
 import com.example.data.repository.GoogleDriveSyncRepository
 import com.example.data.repository.StudyMaterialMatcher
 import com.example.data.repository.UniCoreGovernanceRepository
 import com.example.data.repository.UniCoreRepository
+import com.example.notifications.UniCoreNotificationManager
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
@@ -57,6 +65,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -65,6 +74,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -95,6 +105,16 @@ data class InAppFilePreview(
     val mimeType: String
 )
 
+data class PomodoroUiState(
+    val focusMinutes: Int = 25,
+    val breakMinutes: Int = 5,
+    val remainingSeconds: Int = 25 * 60,
+    val isRunning: Boolean = false,
+    val isFocusPhase: Boolean = true,
+    val endAtMillis: Long = 0L,
+    val sessionsCompleted: Int = 0
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class UniCoreViewModel(
     private val appContext: Context,
@@ -103,7 +123,8 @@ class UniCoreViewModel(
     private val aiRepository: AiTutorRepository,
     private val driveSyncRepository: GoogleDriveSyncRepository,
     private val rateLimiter: RateLimiter,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val prefsRepository: UserPreferencesRepository = UserPreferencesRepository(appContext)
 ) : ViewModel() {
 
     private val cachedRoleInitial = UniCoreRepository.getCachedUserRole(appContext, currentUserId)
@@ -144,7 +165,14 @@ class UniCoreViewModel(
     private val _selectedChatRoomId = MutableStateFlow("general")
     val selectedChatRoomId: StateFlow<String> = _selectedChatRoomId.asStateFlow()
 
+    private val _activeLiveLecture = MutableStateFlow<Lecture?>(null)
+    val activeLiveLecture: StateFlow<Lecture?> = _activeLiveLecture.asStateFlow()
+
+    private val _pomodoroState = MutableStateFlow(PomodoroUiState())
+    val pomodoroState: StateFlow<PomodoroUiState> = _pomodoroState.asStateFlow()
+
     private var activeAiJob: Job? = null
+    private var pomodoroTickerJob: Job? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -265,6 +293,141 @@ class UniCoreViewModel(
                 if (role == UserRole.STUDENT && profile?.placementCompleted == true) {
                     _selectedChatRoomId.value = resolveStudentLockedChatRoomId(profile, depts)
                 }
+            }
+        }
+
+        // Restore persistent background Pomodoro timer + sync Super Admin duration updates
+        viewModelScope.launch {
+            val savedPrefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+            if (savedPrefs != null) {
+                val now = System.currentTimeMillis()
+                val focusMin = savedPrefs.pomodoroFocusMinutes.coerceIn(1, 180)
+                val breakMin = savedPrefs.pomodoroBreakMinutes.coerceIn(1, 60)
+                if (savedPrefs.pomodoroIsRunning && savedPrefs.pomodoroEndAtMillis > 0L) {
+                    if (now >= savedPrefs.pomodoroEndAtMillis) {
+                        val completedSessions = savedPrefs.pomodoroSessionsCompleted + if (savedPrefs.pomodoroIsFocusPhase) 1 else 0
+                        val nextFocus = !savedPrefs.pomodoroIsFocusPhase
+                        val nextRem = (if (nextFocus) focusMin else breakMin) * 60
+                        _pomodoroState.value = PomodoroUiState(
+                            focusMinutes = focusMin,
+                            breakMinutes = breakMin,
+                            remainingSeconds = nextRem,
+                            isRunning = false,
+                            isFocusPhase = nextFocus,
+                            endAtMillis = 0L,
+                            sessionsCompleted = completedSessions
+                        )
+                        prefsRepository.savePomodoroState(
+                            focusMinutes = focusMin,
+                            breakMinutes = breakMin,
+                            remainingSeconds = nextRem,
+                            isRunning = false,
+                            isFocusPhase = nextFocus,
+                            endAtMillis = 0L,
+                            sessionsCompleted = completedSessions
+                        )
+                        notifyPomodoroFinished(wasFocusPhase = savedPrefs.pomodoroIsFocusPhase, prefs = savedPrefs)
+                    } else {
+                        val remSec = ((savedPrefs.pomodoroEndAtMillis - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+                        _pomodoroState.value = PomodoroUiState(
+                            focusMinutes = focusMin,
+                            breakMinutes = breakMin,
+                            remainingSeconds = remSec,
+                            isRunning = true,
+                            isFocusPhase = savedPrefs.pomodoroIsFocusPhase,
+                            endAtMillis = savedPrefs.pomodoroEndAtMillis,
+                            sessionsCompleted = savedPrefs.pomodoroSessionsCompleted
+                        )
+                        startPomodoroTicker()
+                    }
+                } else {
+                    _pomodoroState.value = PomodoroUiState(
+                        focusMinutes = focusMin,
+                        breakMinutes = breakMin,
+                        remainingSeconds = savedPrefs.pomodoroRemainingSeconds.coerceAtLeast(1),
+                        isRunning = false,
+                        isFocusPhase = savedPrefs.pomodoroIsFocusPhase,
+                        endAtMillis = 0L,
+                        sessionsCompleted = savedPrefs.pomodoroSessionsCompleted
+                    )
+                }
+            }
+
+            systemSettings.collect { settings ->
+                val newFocus = settings.pomodoroFocusMinutes.toInt().coerceIn(1, 180)
+                val newBreak = settings.pomodoroBreakMinutes.toInt().coerceIn(1, 60)
+                val cur = _pomodoroState.value
+                if (newFocus != cur.focusMinutes || newBreak != cur.breakMinutes) {
+                    val wasAtFullPhaseDuration = !cur.isRunning && (
+                        (cur.isFocusPhase && cur.remainingSeconds == cur.focusMinutes * 60) ||
+                            (!cur.isFocusPhase && cur.remainingSeconds == cur.breakMinutes * 60)
+                        )
+                    val updatedRem = if (wasAtFullPhaseDuration) {
+                        (if (cur.isFocusPhase) newFocus else newBreak) * 60
+                    } else {
+                        cur.remainingSeconds
+                    }
+                    _pomodoroState.value = cur.copy(
+                        focusMinutes = newFocus,
+                        breakMinutes = newBreak,
+                        remainingSeconds = updatedRem
+                    )
+                    prefsRepository.savePomodoroState(
+                        focusMinutes = newFocus,
+                        breakMinutes = newBreak,
+                        remainingSeconds = updatedRem,
+                        isRunning = cur.isRunning,
+                        isFocusPhase = cur.isFocusPhase,
+                        endAtMillis = cur.endAtMillis,
+                        sessionsCompleted = cur.sessionsCompleted
+                    )
+                }
+            }
+        }
+
+        // 12-hour Challenge Cycle rollover watcher + scheduled background alarm
+        viewModelScope.launch {
+            var knownRoundId = FunTriviaEngine.currentRoundId(System.currentTimeMillis())
+            while (true) {
+                val now = System.currentTimeMillis()
+                val roundId = FunTriviaEngine.currentRoundId(now)
+                val nextAt = FunTriviaEngine.nextRefreshMillis(roundId)
+                val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+                if (prefs != null) {
+                    val isAr = prefs.language == AppLanguage.ARABIC
+                    val title = if (isAr) "جولة تحدي جديدة جاهزة! 🔥" else "New 12h Challenge Round Ready!"
+                    val body = if (isAr) "أسئلة جديدة متاحة الآن في قسم التحديات. ادخل وجرب مستواك!" else "Fresh 12-hour challenge questions are now unlocked in UniCore!"
+                    if (prefs.systemNotificationsEnabled) {
+                        UniCoreNotificationManager.scheduleChallengeCycleAlarm(
+                            context = appContext,
+                            nextCycleAtMillis = nextAt,
+                            nextRoundId = roundId + 1L,
+                            title = title,
+                            body = body
+                        )
+                    }
+                    if (prefs.lastNotifiedFunRoundId != -1L && roundId > prefs.lastNotifiedFunRoundId && roundId >= knownRoundId) {
+                        if (prefs.systemNotificationsEnabled) {
+                            if (prefs.notificationSoundEnabled) {
+                                UniCoreNotificationManager.playChimePreview(appContext)
+                            }
+                            UniCoreNotificationManager.showSystemNotification(
+                                context = appContext,
+                                notificationIdKey = "fun_round_$roundId",
+                                title = title,
+                                body = body,
+                                soundEnabled = prefs.notificationSoundEnabled,
+                                targetRoute = "CHALLENGES",
+                                targetEntityId = roundId.toString()
+                            )
+                        }
+                        prefsRepository.markFunRoundNotified(roundId)
+                    } else if (prefs.lastNotifiedFunRoundId == -1L) {
+                        prefsRepository.markFunRoundNotified(roundId)
+                    }
+                }
+                knownRoundId = roundId
+                delay(30_000L)
             }
         }
     }
@@ -441,6 +604,16 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
+    val assignmentSubmissionsState: StateFlow<UiState<List<AssignmentSubmission>>> =
+        combine(isActiveSessionFlow, _userRole) { active, role ->
+            active to (role != UserRole.STUDENT)
+        }
+            .flatMapLatest { (active, isStaff) ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeAssignmentSubmissions(isStaff).asUiState("assignment_submissions")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
     val scheduleItemsState: StateFlow<UiState<List<ScheduleItem>>> =
         combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
             Triple(active, role != UserRole.STUDENT, year)
@@ -451,15 +624,25 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
-    val zoomSessionsState: StateFlow<UiState<List<ZoomSession>>> =
+    val lecturesState: StateFlow<UiState<List<Lecture>>> =
         combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
             Triple(active, role != UserRole.STUDENT, year)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
+            .flatMapLatest { (active, isStaff, year) ->
                 if (!active) flowOf(UiState.Loading)
-                else repository.observeZoomSessions(isAdmin, year).asUiState("zoom_sessions")
+                else repository.observeLectures(isStaff, year).asUiState("lectures")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    val lectureAttendancesState: StateFlow<UiState<List<LectureAttendance>>> =
+        combine(isActiveSessionFlow, _userRole) { active, role ->
+            active to (role != UserRole.STUDENT)
+        }
+            .flatMapLatest { (active, isStaff) ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeLectureAttendances(isStaff).asUiState("lecture_attendances")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val instructionsState: StateFlow<UiState<List<InstructionNotice>>> =
         combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
@@ -480,6 +663,25 @@ class UniCoreViewModel(
                 else repository.observeSectionMessages(isAdmin, year).asUiState("section_messages")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    init {
+        // Auto-exit active Jitsi room if doctor/admin/super_admin ends or removes the lecture
+        viewModelScope.launch {
+            lecturesState.collect { state ->
+                val active = _activeLiveLecture.value ?: return@collect
+                if (state is UiState.Success) {
+                    val fresh = state.data.firstOrNull { it.id == active.id }
+                    if (fresh == null || fresh.lectureStatus == LectureStatus.ENDED) {
+                        _activeLiveLecture.value = null
+                        val isAr = runCatching { prefsRepository.preferencesFlow.first().language == AppLanguage.ARABIC }.getOrDefault(false)
+                        _statusBanner.value = if (isAr) "تم إنهاء المحاضرة المباشرة." else "Live lecture has ended."
+                    } else {
+                        _activeLiveLecture.value = fresh
+                    }
+                }
+            }
+        }
+    }
 
     fun selectChatRoom(
         departmentId: String?,
@@ -1097,7 +1299,9 @@ class UniCoreViewModel(
                 quizId = quiz.id,
                 quizTitle = quiz.title,
                 selectedIndices = selectedIndices,
-                governance = governance
+                governance = governance,
+                archiveMonthKey = quiz.archiveMonthKey,
+                archiveMonthLabel = quiz.archiveMonthLabel
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Quiz submitted for grading." },
@@ -1158,6 +1362,13 @@ class UniCoreViewModel(
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Unable to finalize grade.") }
             )
         }
+    }
+
+    suspend fun fetchQuizAnswerKeyForReview(quizId: String): Result<QuizAnswerKey> {
+        if (_userRole.value == UserRole.STUDENT) {
+            return Result.failure(IllegalAccessException("Staff privileges required."))
+        }
+        return repository.fetchQuizAnswerKeyForReview(quizId)
     }
 
     fun validateAndStoreFile(context: Context, uri: Uri) {
@@ -1878,9 +2089,27 @@ class UniCoreViewModel(
         }
     }
 
-    fun setClassroomConnected(connected: Boolean) {
+    fun deleteUserAccount(targetUser: UserProfile) {
         viewModelScope.launch {
-            repository.setClassroomConnected(connected)
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_SUPER_ADMIN_ATTEMPT",
+                    AuditSeverity.CRITICAL,
+                    "users/${targetUser.userId}",
+                    "Non-SuperAdmin attempted to delete user account."
+                )
+                _statusBanner.value = "Only Super Admin can delete user accounts."
+                return@launch
+            }
+            if (targetUser.userId == currentUserId) {
+                _statusBanner.value = "You cannot delete your own Super Admin account."
+                return@launch
+            }
+            val res = governance.deleteUserAccountAsSuperAdmin(targetUser)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Deleted user ${targetUser.displayName}." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete user.") }
+            )
         }
     }
 
@@ -1888,102 +2117,126 @@ class UniCoreViewModel(
         title: String,
         description: String,
         dueAtMillis: Long,
+        maxPoints: Int = 100,
         courseId: String? = null,
         courseTitle: String? = null,
         departmentId: String? = null,
         departmentName: String? = null,
         academicYear: String? = null,
         sectionName: String? = null,
-        classroomLink: String? = null,
-        videoUrl: String? = null,
-        sourceType: String = "APP"
+        attachmentUri: Uri? = null,
+        videoUrl: String? = null
     ) {
         viewModelScope.launch {
-            val isPersonalClassroom = sourceType == "CLASSROOM"
-            if (!isPersonalClassroom && _userRole.value == UserRole.STUDENT) {
-                _statusBanner.value = "Access denied: Admin privileges required."
+            if (_userRole.value == UserRole.STUDENT) {
+                _statusBanner.value = "Access denied: Staff privileges required."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
+            val encodedAttachment = if (attachmentUri != null) {
+                encodeAttachmentUri(attachmentUri).getOrElse { err ->
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Invalid assignment attachment.")
+                    return@launch
+                }
+            } else {
+                null
+            }
             val res = repository.createAssignment(
                 title = title,
                 description = description,
                 dueAtMillis = dueAtMillis,
+                maxPoints = maxPoints,
                 courseId = courseId,
                 courseTitle = courseTitle,
                 departmentId = departmentId,
                 departmentName = departmentName,
                 academicYear = academicYear,
                 sectionName = sectionName,
-                classroomLink = classroomLink,
+                attachmentName = encodedAttachment?.first,
+                attachmentMimeType = encodedAttachment?.second,
+                attachmentBase64 = encodedAttachment?.third,
                 videoUrl = videoUrl,
-                sourceType = sourceType,
                 governance = governance
             )
             _statusBanner.value = res.fold(
-                onSuccess = { if (isPersonalClassroom) "Imported from Google Classroom." else "Assignment published." },
+                onSuccess = { "Assignment published." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save assignment.") }
             )
         }
     }
 
-    fun importClassroomAssignments(
-        items: List<Triple<String, String, Long>>,
-        classroomLinks: List<String?> = emptyList(),
-        courseTitles: List<String?> = emptyList()
+    fun submitAssignmentWork(
+        assignment: AssignmentItem,
+        answerText: String,
+        attachmentUri: Uri?
     ) {
         viewModelScope.launch {
             if (!checkWriteQuota()) return@launch
-            val profile = userProfile.value
-            var count = 0
-            items.forEachIndexed { idx, (title, desc, dueMs) ->
-                val res = repository.createAssignment(
-                    title = title,
-                    description = desc,
-                    dueAtMillis = dueMs,
-                    courseTitle = courseTitles.getOrNull(idx),
-                    departmentId = profile?.departmentId,
-                    departmentName = profile?.departmentName,
-                    academicYear = profile?.academicYear,
-                    sectionName = profile?.sectionName,
-                    classroomLink = classroomLinks.getOrNull(idx),
-                    sourceType = "CLASSROOM",
-                    governance = governance
-                )
-                if (res.isSuccess) count++
-            }
-            if (count > 0) {
-                repository.setClassroomConnected(true)
-                _statusBanner.value = "Synced $count assignments from Google Classroom."
+            val encodedAttachment = if (attachmentUri != null) {
+                encodeAttachmentUri(attachmentUri).getOrElse { err ->
+                    _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Invalid submission file.")
+                    return@launch
+                }
             } else {
-                _statusBanner.value = "No assignments imported."
+                null
             }
+            val res = repository.submitAssignmentWork(
+                assignment = assignment,
+                rawAnswerText = answerText,
+                attachmentName = encodedAttachment?.first,
+                attachmentMimeType = encodedAttachment?.second,
+                attachmentBase64 = encodedAttachment?.third,
+                currentCompleted = userProfile.value?.completedAssignmentIds.orEmpty(),
+                governance = governance
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "Assignment submitted." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not submit assignment.") }
+            )
         }
     }
 
-    fun syncGoogleClassroomTasks(tasks: List<com.example.data.repository.GoogleClassroomTask>) {
+    fun gradeAssignmentSubmission(
+        submission: AssignmentSubmission,
+        score: Int,
+        feedback: String
+    ) {
         viewModelScope.launch {
-            if (tasks.isEmpty()) {
-                repository.setClassroomConnected(true)
-                _statusBanner.value = "Google Classroom connected (no upcoming coursework)."
+            if (_userRole.value == UserRole.STUDENT) {
+                _statusBanner.value = "Access denied: Staff privileges required."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
-            val profile = userProfile.value
-            val res = repository.upsertClassroomAssignments(
-                tasks = tasks,
-                studentDepartmentId = profile?.departmentId,
-                studentDepartmentName = profile?.departmentName,
-                studentYear = profile?.academicYear,
-                studentSection = profile?.sectionName
+            val res = repository.gradeAssignmentSubmission(
+                submission = submission,
+                score = score,
+                feedback = feedback,
+                governance = governance
             )
             _statusBanner.value = res.fold(
-                onSuccess = { count ->
-                    viewModelScope.launch { repository.setClassroomConnected(true) }
-                    "Synced $count tasks from Google Classroom."
-                },
-                onFailure = { InputValidator.safeUserErrorMessage(it, "Google Classroom sync failed.") }
+                onSuccess = { "Assignment graded." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save grade.") }
             )
+        }
+    }
+
+    private suspend fun encodeAttachmentUri(uri: Uri): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+        val validation = SecureFileValidator.validateAndStoreInSandbox(appContext, uri, maxBytes = 500_000)
+        when (validation) {
+            is SecureFileValidator.FileValidationResult.Rejected -> {
+                Result.failure(IllegalArgumentException(validation.reason))
+            }
+            is SecureFileValidator.FileValidationResult.Success -> {
+                val file = File(validation.file.sandboxPath)
+                val bytes = runCatching { file.readBytes() }.also { runCatching { file.delete() } }.getOrElse {
+                    return@withContext Result.failure(it)
+                }
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                if (b64.length > 700_000) {
+                    return@withContext Result.failure(IllegalArgumentException("Attachment exceeds 500 KB limit."))
+                }
+                Result.success(Triple(validation.file.originalName, validation.file.mimeType, b64))
+            }
         }
     }
 
@@ -2054,51 +2307,114 @@ class UniCoreViewModel(
         }
     }
 
-    fun createZoomSession(
+    fun createLecture(
         title: String,
-        topic: String,
-        zoomUrl: String,
-        scheduledAtMillis: Long,
-        durationMinutes: Int,
+        courseName: String,
+        courseId: String?,
         departmentId: String?,
         departmentName: String?,
-        academicYear: String?,
-        sectionName: String?,
-        courseId: String? = null
+        year: String?,
+        section: String?,
+        scheduledAtMillis: Long,
+        durationMinutes: Int,
+        goLiveNow: Boolean = false
     ) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) {
-                _statusBanner.value = "Access denied: Admin privileges required."
+                _statusBanner.value = "Access denied: Staff privileges required."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
-            val res = repository.createZoomSession(
+            val profile = userProfile.value
+            val res = repository.createLecture(
                 title = title,
-                topic = topic,
-                zoomUrl = zoomUrl,
-                scheduledAtMillis = scheduledAtMillis,
-                durationMinutes = durationMinutes,
+                courseName = courseName,
+                courseId = courseId,
+                doctorId = currentUserId,
+                doctorName = profile?.displayName,
                 departmentId = departmentId,
                 departmentName = departmentName,
-                academicYear = academicYear,
-                sectionName = sectionName,
-                courseId = courseId,
+                year = year,
+                section = section,
+                scheduledAtMillis = scheduledAtMillis,
+                durationMinutes = durationMinutes,
+                goLiveNow = goLiveNow,
                 governance = governance
             )
             _statusBanner.value = res.fold(
-                onSuccess = { "Live Zoom session published." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not publish Zoom session.") }
+                onSuccess = { if (goLiveNow) "Live lecture is now LIVE!" else "Live lecture scheduled." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not create lecture.") }
             )
         }
     }
 
-    fun deleteZoomSession(sessionId: String) {
+    fun updateLectureStatus(lecture: Lecture, newStatus: LectureStatus) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            val allowed = role == UserRole.SUPER_ADMIN ||
+                role == UserRole.ADMIN ||
+                (role == UserRole.DOCTOR && (lecture.doctorId == currentUserId ||
+                    com.example.data.model.AcademicScopeFilter.canManageAcademicItem(
+                        userProfile = userProfile.value,
+                        userRole = role,
+                        itemCourseId = lecture.courseId,
+                        itemDeptId = lecture.departmentId,
+                        itemYear = lecture.effectiveYear
+                    )))
+            if (!allowed) {
+                _statusBanner.value = "Access denied: Cannot control this lecture."
+                return@launch
+            }
+            val res = repository.updateLectureStatus(lecture, newStatus, governance)
+            if (res.isSuccess && newStatus == LectureStatus.ENDED && _activeLiveLecture.value?.id == lecture.id) {
+                _activeLiveLecture.value = null
+            }
+            _statusBanner.value = res.fold(
+                onSuccess = {
+                    when (newStatus) {
+                        LectureStatus.LIVE -> "Lecture is now LIVE!"
+                        LectureStatus.ENDED -> "Lecture ended."
+                        LectureStatus.SCHEDULED -> "Lecture scheduled."
+                    }
+                },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not update lecture status.") }
+            )
+        }
+    }
+
+    fun joinLiveLecture(lecture: Lecture) {
+        val role = _userRole.value
+        if (role == UserRole.STUDENT && lecture.lectureStatus != LectureStatus.LIVE) {
+            _statusBanner.value = "This lecture is not live yet."
+            return
+        }
+        if (lecture.roomName.isBlank()) {
+            _statusBanner.value = "Lecture room is unavailable."
+            return
+        }
+        _activeLiveLecture.value = lecture
+        viewModelScope.launch {
+            repository.recordLectureAttendance(
+                lecture = lecture,
+                currentWatched = userProfile.value?.watchedLectureIds.orEmpty()
+            )
+        }
+    }
+
+    fun leaveLiveLecture() {
+        _activeLiveLecture.value = null
+    }
+
+    fun deleteLecture(lectureId: String) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) return@launch
-            val res = repository.deleteZoomSession(sessionId)
+            val res = repository.deleteLecture(lectureId)
+            if (res.isSuccess && _activeLiveLecture.value?.id == lectureId) {
+                _activeLiveLecture.value = null
+            }
             _statusBanner.value = res.fold(
-                onSuccess = { "Zoom session deleted." },
-                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete Zoom session.") }
+                onSuccess = { "Lecture deleted." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete lecture.") }
             )
         }
     }
@@ -2243,13 +2559,233 @@ class UniCoreViewModel(
         }
     }
 
+    fun togglePomodoroRun() {
+        viewModelScope.launch {
+            val cur = _pomodoroState.value
+            val settings = systemSettings.value
+            val focusMin = settings.pomodoroFocusMinutes.toInt().coerceIn(1, 180)
+            val breakMin = settings.pomodoroBreakMinutes.toInt().coerceIn(1, 60)
+            val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+            val isAr = prefs?.language == AppLanguage.ARABIC
+
+            if (cur.isRunning) {
+                pomodoroTickerJob?.cancel()
+                UniCoreNotificationManager.cancelPomodoroEndAlarm(appContext)
+                val now = System.currentTimeMillis()
+                val rem = if (cur.endAtMillis > now) {
+                    ((cur.endAtMillis - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    cur.remainingSeconds.coerceAtLeast(1)
+                }
+                val paused = cur.copy(
+                    focusMinutes = focusMin,
+                    breakMinutes = breakMin,
+                    remainingSeconds = rem,
+                    isRunning = false,
+                    endAtMillis = 0L
+                )
+                _pomodoroState.value = paused
+                prefsRepository.savePomodoroState(
+                    focusMinutes = focusMin,
+                    breakMinutes = breakMin,
+                    remainingSeconds = rem,
+                    isRunning = false,
+                    isFocusPhase = paused.isFocusPhase,
+                    endAtMillis = 0L,
+                    sessionsCompleted = paused.sessionsCompleted
+                )
+            } else {
+                val defaultRem = (if (cur.isFocusPhase) focusMin else breakMin) * 60
+                val rem = cur.remainingSeconds.takeIf { it > 0 } ?: defaultRem
+                val endAtMs = System.currentTimeMillis() + rem * 1000L
+                val started = cur.copy(
+                    focusMinutes = focusMin,
+                    breakMinutes = breakMin,
+                    remainingSeconds = rem,
+                    isRunning = true,
+                    endAtMillis = endAtMs
+                )
+                _pomodoroState.value = started
+                prefsRepository.savePomodoroState(
+                    focusMinutes = focusMin,
+                    breakMinutes = breakMin,
+                    remainingSeconds = rem,
+                    isRunning = true,
+                    isFocusPhase = started.isFocusPhase,
+                    endAtMillis = endAtMs,
+                    sessionsCompleted = started.sessionsCompleted
+                )
+                if (prefs?.systemNotificationsEnabled != false) {
+                    val title = if (isAr) {
+                        if (started.isFocusPhase) "انتهى وقت التركيز! 🎯" else "انتهت الاستراحة! ⚡"
+                    } else {
+                        if (started.isFocusPhase) "Focus Session Complete!" else "Break Complete!"
+                    }
+                    val body = if (isAr) {
+                        if (started.isFocusPhase) "أحسنت! حان وقت الاستراحة القصيرة." else "عد إلى المذاكرة والتركيز الآن."
+                    } else {
+                        if (started.isFocusPhase) "Great focus! Time for a short break." else "Break finished — ready for the next focus session!"
+                    }
+                    UniCoreNotificationManager.schedulePomodoroEndAlarm(
+                        context = appContext,
+                        endAtMillis = endAtMs,
+                        isFocusPhase = started.isFocusPhase,
+                        title = title,
+                        body = body
+                    )
+                }
+                startPomodoroTicker()
+            }
+        }
+    }
+
+    fun resetPomodoro() {
+        viewModelScope.launch {
+            pomodoroTickerJob?.cancel()
+            UniCoreNotificationManager.cancelPomodoroEndAlarm(appContext)
+            val settings = systemSettings.value
+            val focusMin = settings.pomodoroFocusMinutes.toInt().coerceIn(1, 180)
+            val breakMin = settings.pomodoroBreakMinutes.toInt().coerceIn(1, 60)
+            val cur = _pomodoroState.value
+            val resetRem = (if (cur.isFocusPhase) focusMin else breakMin) * 60
+            val next = cur.copy(
+                focusMinutes = focusMin,
+                breakMinutes = breakMin,
+                remainingSeconds = resetRem,
+                isRunning = false,
+                endAtMillis = 0L
+            )
+            _pomodoroState.value = next
+            prefsRepository.savePomodoroState(
+                focusMinutes = focusMin,
+                breakMinutes = breakMin,
+                remainingSeconds = resetRem,
+                isRunning = false,
+                isFocusPhase = next.isFocusPhase,
+                endAtMillis = 0L,
+                sessionsCompleted = next.sessionsCompleted
+            )
+        }
+    }
+
+    fun switchPomodoroPhase(focusPhase: Boolean) {
+        viewModelScope.launch {
+            pomodoroTickerJob?.cancel()
+            UniCoreNotificationManager.cancelPomodoroEndAlarm(appContext)
+            val settings = systemSettings.value
+            val focusMin = settings.pomodoroFocusMinutes.toInt().coerceIn(1, 180)
+            val breakMin = settings.pomodoroBreakMinutes.toInt().coerceIn(1, 60)
+            val resetRem = (if (focusPhase) focusMin else breakMin) * 60
+            val cur = _pomodoroState.value
+            val next = cur.copy(
+                focusMinutes = focusMin,
+                breakMinutes = breakMin,
+                remainingSeconds = resetRem,
+                isRunning = false,
+                isFocusPhase = focusPhase,
+                endAtMillis = 0L
+            )
+            _pomodoroState.value = next
+            prefsRepository.savePomodoroState(
+                focusMinutes = focusMin,
+                breakMinutes = breakMin,
+                remainingSeconds = resetRem,
+                isRunning = false,
+                isFocusPhase = focusPhase,
+                endAtMillis = 0L,
+                sessionsCompleted = next.sessionsCompleted
+            )
+        }
+    }
+
+    private fun startPomodoroTicker() {
+        pomodoroTickerJob?.cancel()
+        pomodoroTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(500L)
+                val cur = _pomodoroState.value
+                if (!cur.isRunning || cur.endAtMillis <= 0L) break
+                val now = System.currentTimeMillis()
+                val remSec = ((cur.endAtMillis - now + 999L) / 1000L).toInt()
+                if (remSec <= 0) {
+                    val settings = systemSettings.value
+                    val focusMin = settings.pomodoroFocusMinutes.toInt().coerceIn(1, 180)
+                    val breakMin = settings.pomodoroBreakMinutes.toInt().coerceIn(1, 60)
+                    val completedSessions = cur.sessionsCompleted + if (cur.isFocusPhase) 1 else 0
+                    val nextIsFocus = !cur.isFocusPhase
+                    val nextRem = (if (nextIsFocus) focusMin else breakMin) * 60
+                    _pomodoroState.value = cur.copy(
+                        focusMinutes = focusMin,
+                        breakMinutes = breakMin,
+                        remainingSeconds = nextRem,
+                        isRunning = false,
+                        isFocusPhase = nextIsFocus,
+                        endAtMillis = 0L,
+                        sessionsCompleted = completedSessions
+                    )
+                    UniCoreNotificationManager.cancelPomodoroEndAlarm(appContext)
+                    prefsRepository.savePomodoroState(
+                        focusMinutes = focusMin,
+                        breakMinutes = breakMin,
+                        remainingSeconds = nextRem,
+                        isRunning = false,
+                        isFocusPhase = nextIsFocus,
+                        endAtMillis = 0L,
+                        sessionsCompleted = completedSessions
+                    )
+                    val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+                    notifyPomodoroFinished(wasFocusPhase = cur.isFocusPhase, prefs = prefs)
+                    break
+                } else if (remSec != cur.remainingSeconds) {
+                    _pomodoroState.value = cur.copy(remainingSeconds = remSec)
+                }
+            }
+        }
+    }
+
+    private fun notifyPomodoroFinished(
+        wasFocusPhase: Boolean,
+        prefs: com.example.data.preferences.UserPreferences?
+    ) {
+        val isAr = prefs?.language == AppLanguage.ARABIC
+        val title = if (isAr) {
+            if (wasFocusPhase) "انتهى وقت التركيز! 🎯" else "انتهت الاستراحة! ⚡"
+        } else {
+            if (wasFocusPhase) "Focus Session Complete!" else "Break Complete!"
+        }
+        val body = if (isAr) {
+            if (wasFocusPhase) "أحسنت! حان وقت الاستراحة القصيرة." else "عد إلى المذاكرة والتركيز الآن."
+        } else {
+            if (wasFocusPhase) "Great focus! Time for a short break." else "Break finished — ready for the next focus session!"
+        }
+        _statusBanner.value = "$title $body"
+        if (prefs?.notificationSoundEnabled != false) {
+            UniCoreNotificationManager.playChimePreview(appContext)
+        }
+        if (prefs?.systemNotificationsEnabled != false) {
+            UniCoreNotificationManager.showSystemNotification(
+                context = appContext,
+                notificationIdKey = "pomodoro_${System.currentTimeMillis() / 1000L}",
+                title = title,
+                body = body,
+                soundEnabled = prefs?.notificationSoundEnabled != false,
+                targetRoute = "CHALLENGES",
+                targetEntityId = if (wasFocusPhase) "focus" else "break"
+            )
+        }
+    }
+
     fun updateSystemSettings(
         dailyAiLimit: Long,
         dailyWriteLimit: Long,
         aiEnabled: Boolean,
         zeroCostLockActive: Boolean,
         tutorialVideoUrl: String? = null,
-        tutorialVideoTitle: String? = null
+        tutorialVideoTitle: String? = null,
+        pomodoroFocusMinutes: Long = 25L,
+        pomodoroBreakMinutes: Long = 5L,
+        footerPoweredBy: String? = null,
+        footerDirectedBy: String? = null
     ) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -2268,7 +2804,11 @@ class UniCoreViewModel(
                 aiEnabled = aiEnabled,
                 zeroCostLockActive = zeroCostLockActive,
                 tutorialVideoUrl = tutorialVideoUrl,
-                tutorialVideoTitle = tutorialVideoTitle
+                tutorialVideoTitle = tutorialVideoTitle,
+                pomodoroFocusMinutes = pomodoroFocusMinutes,
+                pomodoroBreakMinutes = pomodoroBreakMinutes,
+                footerPoweredBy = footerPoweredBy,
+                footerDirectedBy = footerDirectedBy
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Settings saved." },

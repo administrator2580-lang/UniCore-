@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,14 +17,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
@@ -40,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,13 +61,23 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.preferences.AppLanguage
 import com.example.data.repository.StudyMaterialMatcher
 import com.example.security.ZeroCostQuotaManager
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.GoldGlow
 import com.example.ui.viewmodel.AiUiState
+
+private data class AiCourseFolderGroup(
+    val key: String,
+    val title: String,
+    val isCourse: Boolean,
+    val sources: List<StudyMaterialMatcher.Candidate>
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,9 +90,48 @@ fun AiTutorScreen(
     onClearTutor: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     val clipboard = LocalClipboardManager.current
     var prompt by remember { mutableStateOf("") }
     var selectedSourceId by remember { mutableStateOf(StudyMaterialMatcher.SOURCE_AUTO) }
+    var selectedFolderKey by remember { mutableStateOf<String?>(null) }
+
+    val courseFolders = remember(availableSources, isAr) {
+        val grouped = linkedMapOf<String, MutableList<StudyMaterialMatcher.Candidate>>()
+        val folderMeta = linkedMapOf<String, Pair<String, Boolean>>()
+        availableSources.forEach { candidate ->
+            val (key, title, isCourse) = when (candidate) {
+                is StudyMaterialMatcher.Candidate.CourseMaterial -> {
+                    val name = candidate.course.title.ifBlank { candidate.displayTitle }
+                    Triple("course_${name.lowercase()}", name, true)
+                }
+                is StudyMaterialMatcher.Candidate.DriveMaterial -> {
+                    val name = candidate.file.rootFolderTitle.ifBlank {
+                        candidate.file.folderTitle.ifBlank { if (isAr) "ملفات المقررات" else "Course Library" }
+                    }
+                    Triple("drive_${name.lowercase()}", name, false)
+                }
+                is StudyMaterialMatcher.Candidate.VaultMaterial -> {
+                    val name = if (isAr) "ملفاتي المحفوظة" else "My Files Vault"
+                    Triple("vault_files", name, false)
+                }
+            }
+            grouped.getOrPut(key) { mutableListOf() }.add(candidate)
+            folderMeta.putIfAbsent(key, title to isCourse)
+        }
+        grouped.entries.map { (key, list) ->
+            val meta = folderMeta[key] ?: (key to false)
+            AiCourseFolderGroup(
+                key = key,
+                title = meta.first,
+                isCourse = meta.second,
+                sources = list
+            )
+        }
+    }
+    val activeFolder = remember(courseFolders, selectedFolderKey) {
+        courseFolders.firstOrNull { it.key == selectedFolderKey }
+    }
 
     Column(
         modifier = Modifier
@@ -156,7 +211,7 @@ fun AiTutorScreen(
         }
 
         if (availableSources.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = strings.aiSourcesPickerTitle,
                     style = MaterialTheme.typography.labelLarge,
@@ -168,7 +223,10 @@ fun AiTutorScreen(
                 ) {
                     FilterChip(
                         selected = selectedSourceId == StudyMaterialMatcher.SOURCE_AUTO,
-                        onClick = { selectedSourceId = StudyMaterialMatcher.SOURCE_AUTO },
+                        onClick = {
+                            selectedSourceId = StudyMaterialMatcher.SOURCE_AUTO
+                            selectedFolderKey = null
+                        },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.AutoAwesome,
@@ -179,34 +237,164 @@ fun AiTutorScreen(
                         label = { Text(strings.aiSourceAuto, maxLines = 1) },
                         modifier = Modifier.testTag("ai_source_auto_chip")
                     )
-
-                    availableSources.take(20).forEach { source ->
-                        val chipTitle = source.fileName.ifBlank { source.displayTitle }
-                        FilterChip(
-                            selected = selectedSourceId == source.sourceId,
-                            onClick = { selectedSourceId = source.sourceId },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Description,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = chipTitle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        )
-                    }
-
                     FilterChip(
                         selected = selectedSourceId == StudyMaterialMatcher.SOURCE_NONE,
-                        onClick = { selectedSourceId = StudyMaterialMatcher.SOURCE_NONE },
+                        onClick = {
+                            selectedSourceId = StudyMaterialMatcher.SOURCE_NONE
+                            selectedFolderKey = null
+                        },
                         label = { Text(strings.aiSourceNone, maxLines = 1) }
                     )
+                }
+
+                if (activeFolder == null) {
+                    Text(
+                        text = strings.aiCoursesFoldersTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GoldGlow
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        courseFolders.forEach { folder ->
+                            val hasSelectedFile = folder.sources.any { it.sourceId == selectedSourceId }
+                            Card(
+                                modifier = Modifier
+                                    .widthIn(min = 148.dp, max = 210.dp)
+                                    .clickable {
+                                        selectedFolderKey = folder.key
+                                        if (folder.sources.size == 1) {
+                                            selectedSourceId = folder.sources.first().sourceId
+                                        }
+                                    }
+                                    .testTag("ai_course_folder_${folder.key}"),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (hasSelectedFile) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasSelectedFile) GoldGlow else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        color = GoldGlow.copy(alpha = 0.16f),
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Icon(
+                                            imageVector = if (folder.isCourse) Icons.Default.MenuBook else Icons.Default.Folder,
+                                            contentDescription = folder.title,
+                                            tint = GoldGlow,
+                                            modifier = Modifier.padding(8.dp).size(20.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = folder.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isAr) "${folder.sources.size} ملف" else "${folder.sources.size} file(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        ),
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.5f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    IconButton(
+                                        onClick = { selectedFolderKey = null },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("ai_back_to_folders")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = strings.aiBackToCourses,
+                                            tint = GoldGlow
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = activeFolder.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = strings.aiFilesInCourseTitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { selectedFolderKey = null }) {
+                                    Text(strings.aiBackToCourses)
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                activeFolder.sources.forEach { source ->
+                                    val chipTitle = source.fileName.ifBlank { source.displayTitle }
+                                    FilterChip(
+                                        selected = selectedSourceId == source.sourceId,
+                                        onClick = { selectedSourceId = source.sourceId },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Description,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = chipTitle,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

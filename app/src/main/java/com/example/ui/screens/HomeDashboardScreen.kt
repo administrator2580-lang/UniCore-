@@ -61,13 +61,14 @@ import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
+import com.example.data.model.Lecture
+import com.example.data.model.LectureStatus
 import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
 import com.example.data.model.ScheduleItem
 import com.example.data.model.StudentProgressCalculator
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
-import com.example.data.model.ZoomSession
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.UserPreferences
 import com.example.ui.components.CircularProgressWithTrendCard
@@ -110,7 +111,8 @@ fun HomeDashboardScreen(
     quizzesState: UiState<List<Quiz>>,
     attemptsState: UiState<List<QuizAttempt>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
-    zoomSessionsState: UiState<List<ZoomSession>>,
+    lecturesState: UiState<List<Lecture>>,
+    onJoinLiveLecture: (Lecture) -> Unit = {},
     onOpenCourses: () -> Unit,
     onOpenChallenges: () -> Unit,
     onOpenDue: () -> Unit,
@@ -119,7 +121,6 @@ fun HomeDashboardScreen(
     onOpenTutor: () -> Unit,
     onOpenStudents: () -> Unit
 ) {
-    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
 
@@ -136,7 +137,7 @@ fun HomeDashboardScreen(
     val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
     val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
     val scheduleItems = (scheduleItemsState as? UiState.Success)?.data.orEmpty()
-    val zoomSessions = (zoomSessionsState as? UiState.Success)?.data.orEmpty()
+    val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
 
     val summary = remember(userProfile, courses, assignments, quizzes, attempts) {
         val profile = userProfile
@@ -163,36 +164,39 @@ fun HomeDashboardScreen(
         }
     }
 
-    val lectureRows = remember(zoomSessions, scheduleItems, courses, userProfile, userRole, nowMillis) {
+    val lectureRows = remember(lectures, scheduleItems, courses, userProfile, userRole) {
         val rows = mutableListOf<HomeLectureRow>()
-        zoomSessions
-            .filter { z ->
-                AcademicScopeFilter.matchesStudentScope(
-                    userProfile, userRole, z.departmentId, z.departmentName, z.academicYear, z.sectionName
+        lectures
+            .filter { lec ->
+                lec.lectureStatus != LectureStatus.ENDED && AcademicScopeFilter.matchesStudentScope(
+                    userProfile = userProfile,
+                    userRole = userRole,
+                    itemDeptId = lec.departmentId,
+                    itemDeptName = lec.departmentName,
+                    itemYear = lec.effectiveYear,
+                    itemSection = lec.effectiveSection,
+                    itemCourseId = lec.courseId
                 )
             }
-            .forEach { z ->
-                val end = z.scheduledAtMillis + z.durationMinutes * 60_000L
-                val isLive = z.scheduledAtMillis <= nowMillis && nowMillis <= end
-                if (nowMillis <= end + 30 * 60_000L) {
-                    rows += HomeLectureRow(
-                        id = "zoom_${z.id}",
-                        title = z.title,
-                        subtitle = z.hostName.ifBlank { z.topic ?: strings.zoomTitle },
-                        isLive = isLive,
-                        sortPriority = if (isLive) 0 else 1,
-                        onOpen = {
-                            val url = z.zoomUrl.trim()
-                            if (url.startsWith("https://")) {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }.onFailure { onOpenCampus() }
-                            } else {
-                                onOpenCampus()
-                            }
+            .forEach { lec ->
+                val isLive = lec.lectureStatus == LectureStatus.LIVE
+                rows += HomeLectureRow(
+                    id = "lec_${lec.id}",
+                    title = lec.title,
+                    subtitle = listOfNotNull(
+                        lec.courseName.takeIf { it.isNotBlank() },
+                        lec.doctorName.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ").ifBlank { strings.liveLecturesTitle },
+                    isLive = isLive,
+                    sortPriority = if (isLive) 0 else 1,
+                    onOpen = {
+                        if (isLive || userRole != UserRole.STUDENT) {
+                            onJoinLiveLecture(lec)
+                        } else {
+                            onOpenCampus()
                         }
-                    )
-                }
+                    }
+                )
             }
 
         scheduleItems

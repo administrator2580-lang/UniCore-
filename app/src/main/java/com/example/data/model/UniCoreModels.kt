@@ -127,6 +127,10 @@ data class SystemSettings(
     val zeroCostLockActive: Boolean = false,
     val tutorialVideoUrl: String? = null,
     val tutorialVideoTitle: String? = null,
+    val pomodoroFocusMinutes: Long = 25L,
+    val pomodoroBreakMinutes: Long = 5L,
+    val footerPoweredBy: String? = null,
+    val footerDirectedBy: String? = null,
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -238,6 +242,10 @@ data class AssignmentItem(
     val academicYear: String? = null,
     val sectionName: String? = null,
     val dueAtMillis: Long = 0L,
+    val maxPoints: Long = 100L,
+    val attachmentName: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentBase64: String? = null,
     val classroomLink: String? = null,
     val videoUrl: String? = null,
     val sourceType: String = "APP",
@@ -254,6 +262,31 @@ data class AssignmentItem(
     fun isDueSoon(nowMillis: Long = System.currentTimeMillis()): Boolean =
         dueAtMillis > 0L && dueAtMillis >= nowMillis && (dueAtMillis - nowMillis) <= 24L * 60L * 60L * 1000L
 }
+
+@Keep
+@IgnoreExtraProperties
+data class AssignmentSubmission(
+    @DocumentId val id: String = "",
+    val assignmentId: String = "",
+    val assignmentTitle: String = "",
+    val userId: String = "",
+    val studentName: String = "",
+    val courseId: String? = null,
+    val courseTitle: String? = null,
+    val academicYear: String? = null,
+    val sectionName: String? = null,
+    val answerText: String = "",
+    val attachmentBase64: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentName: String? = null,
+    val maxPoints: Long = 100L,
+    val score: Long? = null,
+    val feedback: String? = null,
+    val gradedBy: String? = null,
+    val status: String = "SUBMITTED",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -279,25 +312,64 @@ data class ScheduleItem(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+enum class LectureStatus(val raw: String) {
+    SCHEDULED("scheduled"),
+    LIVE("live"),
+    ENDED("ended");
+
+    companion object {
+        fun fromRaw(raw: String?): LectureStatus = when (raw?.trim()?.lowercase()) {
+            "live" -> LIVE
+            "ended" -> ENDED
+            else -> SCHEDULED
+        }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
-data class ZoomSession(
+data class Lecture(
     @DocumentId val id: String = "",
     val title: String = "",
-    val topic: String? = null,
-    val zoomUrl: String = "",
-    val scheduledAtMillis: Long = 0L,
-    val durationMinutes: Long = 60L,
-    val hostName: String = "",
+    val courseName: String = "",
+    val courseId: String? = null,
+    val doctorId: String = "",
+    val doctorName: String = "",
+    val year: String = "ALL",
+    val academicYear: String? = null,
+    val section: String = "ALL",
+    val sectionName: String? = null,
     val departmentId: String? = null,
     val departmentName: String? = null,
-    val academicYear: String? = null,
-    val sectionName: String? = null,
-    val courseId: String? = null,
+    val scheduledAt: Long = 0L,
+    val durationMinutes: Long = 60L,
+    val status: String = LectureStatus.SCHEDULED.raw,
+    val roomName: String = "",
     val published: Boolean = true,
-    val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val effectiveYear: String
+        get() = academicYear?.takeIf { it.isNotBlank() } ?: year
+    val effectiveSection: String
+        get() = sectionName?.takeIf { it.isNotBlank() } ?: section
+    val lectureStatus: LectureStatus
+        get() = LectureStatus.fromRaw(status)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class LectureAttendance(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val lectureId: String = "",
+    val studentName: String = "",
+    val courseId: String? = null,
+    val courseName: String? = null,
+    val doctorId: String? = null,
+    val year: String? = null,
+    val section: String? = null,
+    val joinedAtMillis: Long = 0L
 )
 
 @Keep
@@ -343,10 +415,13 @@ data class SectionMessage(
 data class Quiz(
     @DocumentId val id: String = "",
     val courseId: String = "",
+    val courseTitle: String? = null,
     val departmentId: String? = null,
     val departmentName: String? = null,
     val academicYear: String? = null,
     val sectionName: String? = null,
+    val archiveMonthKey: String? = null,
+    val archiveMonthLabel: String? = null,
     val title: String = "",
     val durationMinutes: Long = 15L,
     val startAtMillis: Long = 0L,
@@ -383,6 +458,8 @@ data class QuizAttempt(
     val studentName: String = "",
     val quizId: String = "",
     val quizTitle: String = "",
+    val archiveMonthKey: String? = null,
+    val archiveMonthLabel: String? = null,
     val selectedIndices: List<Long> = emptyList(),
     val status: String = "SUBMITTED",
     val score: Long = 0L,
@@ -440,11 +517,14 @@ enum class NotificationCategory {
     SECURITY,
     ANNOUNCEMENT,
     ASSIGNMENT,
-    ZOOM;
+    LECTURE,
+    CHALLENGE;
 
     companion object {
-        fun fromRaw(raw: String?): NotificationCategory {
-            return entries.firstOrNull { it.name == raw } ?: ANNOUNCEMENT
+        fun fromRaw(raw: String?): NotificationCategory = when (raw?.trim()?.uppercase()) {
+            "ZOOM", "LECTURE" -> LECTURE
+            "CHALLENGE" -> CHALLENGE
+            else -> entries.firstOrNull { it.name == raw?.trim()?.uppercase() } ?: ANNOUNCEMENT
         }
     }
 }
@@ -479,6 +559,8 @@ data class UniNotification(
     val targetDepartmentName: String? = null,
     val targetYear: String? = null,
     val targetSection: String? = null,
+    val targetRoute: String? = null,
+    val targetEntityId: String? = null,
     val senderUid: String = "",
     val senderName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -670,3 +752,12 @@ fun formatAssignmentCountdown(
         if (isArabic) "متأخر منذ $durationText" else "Overdue by $durationText"
     }
 }
+
+fun archiveMonthPair(epochMillis: Long = System.currentTimeMillis(), isArabic: Boolean = false): Pair<String, String> {
+    val safeMs = if (epochMillis > 0L) epochMillis else System.currentTimeMillis()
+    val key = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date(safeMs))
+    val locale = if (isArabic) java.util.Locale("ar") else java.util.Locale.ENGLISH
+    val label = java.text.SimpleDateFormat("LLLL yyyy", locale).format(java.util.Date(safeMs))
+    return key to label
+}
+

@@ -804,6 +804,37 @@ class UniCoreGovernanceRepository(
         }
     }
 
+    suspend fun deleteUserAccountAsSuperAdmin(targetUser: UserProfile): Result<Unit> {
+        val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val docPath = "users/$cleanUid"
+        return try {
+            val actorUid = requireUserId()
+            if (cleanUid == actorUid) {
+                return Result.failure(UserValidationException("You cannot delete your own Super Admin account."))
+            }
+            runCatching { db.collection("users").document(cleanUid).collection("private").document("pii").delete().await() }
+            runCatching { db.collection("admins").document(cleanUid).delete().await() }
+            runCatching { db.collection("doctors").document(cleanUid).delete().await() }
+            db.collection("users").document(cleanUid).delete().await()
+
+            logAuditEvent(
+                action = "USER_DELETED",
+                severity = AuditSeverity.HIGH,
+                targetPath = docPath,
+                details = "Super Admin deleted user account ${targetUser.displayName}."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveDepartment(
         existingDeptId: String?,
         rawName: String,
@@ -1371,7 +1402,9 @@ class UniCoreGovernanceRepository(
         targetDepartmentId: String? = null,
         targetDepartmentName: String? = null,
         targetYear: String? = null,
-        targetSection: String? = null
+        targetSection: String? = null,
+        targetRoute: String? = null,
+        targetEntityId: String? = null
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Notification title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -1400,6 +1433,19 @@ class UniCoreGovernanceRepository(
                 .ifBlank { "UniCore Admin" }
                 .let { if (it.length < 2) "Admin" else it }
 
+            val defaultRoute = when (category) {
+                NotificationCategory.COURSE -> "COURSES"
+                NotificationCategory.QUIZ -> "QUIZZES"
+                NotificationCategory.GRADE -> "QUIZZES"
+                NotificationCategory.ASSIGNMENT -> "ASSIGNMENTS"
+                NotificationCategory.LECTURE -> "LIVE_LECTURES"
+                NotificationCategory.CHALLENGE -> "CHALLENGES"
+                NotificationCategory.ROLE, NotificationCategory.SECURITY -> "ACCOUNT"
+                NotificationCategory.ANNOUNCEMENT -> "CAMPUS_NOTICES"
+            }
+            val cleanRoute = InputValidator.sanitizeText(targetRoute ?: defaultRoute).take(40)
+            val cleanEntityId = targetEntityId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
                 "body" to cleanBody,
@@ -1410,6 +1456,9 @@ class UniCoreGovernanceRepository(
                 "senderName" to senderName,
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            if (cleanRoute.isNotBlank()) payload["targetRoute"] = cleanRoute
+            if (cleanEntityId != null) payload["targetEntityId"] = cleanEntityId
+
             if (safeTarget == "ALL") {
                 if (!targetDepartmentId.isNullOrBlank()) {
                     payload["targetDepartmentId"] = targetDepartmentId.trim().take(128)
@@ -1447,7 +1496,11 @@ class UniCoreGovernanceRepository(
         aiEnabled: Boolean,
         zeroCostLockActive: Boolean,
         tutorialVideoUrl: String? = null,
-        tutorialVideoTitle: String? = null
+        tutorialVideoTitle: String? = null,
+        pomodoroFocusMinutes: Long = 25L,
+        pomodoroBreakMinutes: Long = 5L,
+        footerPoweredBy: String? = null,
+        footerDirectedBy: String? = null
     ): Result<Unit> {
         val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -1456,7 +1509,17 @@ class UniCoreGovernanceRepository(
         if (!tutorialVideoTitle.isNullOrBlank() && InputValidator.containsInjectionPayload(tutorialVideoTitle)) {
             return Result.failure(UserValidationException("Tutorial title contains disallowed characters."))
         }
+        if (!footerPoweredBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerPoweredBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
+        if (!footerDirectedBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerDirectedBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
         val cleanTutorialTitle = tutorialVideoTitle?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanPoweredBy = footerPoweredBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanDirectedBy = footerDirectedBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val safeFocusMins = pomodoroFocusMinutes.coerceIn(1L, 180L)
+        val safeBreakMins = pomodoroBreakMinutes.coerceIn(1L, 60L)
 
         val docPath = "system_settings/global"
         return try {
@@ -1466,11 +1529,15 @@ class UniCoreGovernanceRepository(
                 "dailyWriteLimitPerUser" to dailyWriteLimit.coerceIn(10L, 500L),
                 "aiEnabled" to aiEnabled,
                 "zeroCostLockActive" to zeroCostLockActive,
+                "pomodoroFocusMinutes" to safeFocusMins,
+                "pomodoroBreakMinutes" to safeBreakMins,
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             updates["tutorialVideoUrl"] = cleanTutorialUrl ?: FieldValue.delete()
             updates["tutorialVideoTitle"] = cleanTutorialTitle ?: FieldValue.delete()
+            updates["footerPoweredBy"] = cleanPoweredBy ?: FieldValue.delete()
+            updates["footerDirectedBy"] = cleanDirectedBy ?: FieldValue.delete()
 
             db.collection("system_settings").document("global").update(updates).await()
 
@@ -1478,7 +1545,7 @@ class UniCoreGovernanceRepository(
                 action = if (cleanTutorialUrl != null) "TUTORIAL_UPDATED" else "SETTINGS_CHANGED",
                 severity = AuditSeverity.HIGH,
                 targetPath = docPath,
-                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, aiEnabled=$aiEnabled, lock=$zeroCostLockActive, hasTutorial=${cleanTutorialUrl != null}"
+                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, lock=$zeroCostLockActive"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

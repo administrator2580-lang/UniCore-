@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Quiz
@@ -94,6 +95,7 @@ fun NotificationsSheet(
         targetSection: String?
     ) -> Unit,
     onDeleteNotification: (String) -> Unit = {},
+    onSelectNotification: (UniNotification) -> Unit = { onMarkRead(it.id) },
     onPermissionResult: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -330,7 +332,10 @@ fun NotificationsSheet(
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onMarkRead(item.id) },
+                                        .clickable {
+                                            onMarkRead(item.id)
+                                            onSelectNotification(item)
+                                        },
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isUnread) {
                                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -364,7 +369,8 @@ fun NotificationsSheet(
                                                     NotificationCategory.SECURITY -> Icons.Default.Security
                                                     NotificationCategory.ANNOUNCEMENT -> Icons.Default.Campaign
                                                     NotificationCategory.ASSIGNMENT -> Icons.Default.Assignment
-                                                    NotificationCategory.ZOOM -> Icons.Default.Videocam
+                                                    NotificationCategory.LECTURE -> Icons.Default.Videocam
+                                                    NotificationCategory.CHALLENGE -> Icons.Default.EmojiEvents
                                                 },
                                                 contentDescription = cat.name,
                                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,

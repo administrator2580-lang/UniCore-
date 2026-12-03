@@ -303,6 +303,42 @@ export async function compressImageFileToBase64(file, maxBase64Chars = 640_000, 
   }
 }
 
+export async function readFileAsBoundedBase64Attachment(file, maxRawBytes = 500 * 1024) {
+  if (!file) throw new UserValidationError('No file selected.');
+  if (file.size <= 0) throw new UserValidationError('Selected file is empty.');
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const detected = detectMagicMimeType(bytes, file.name);
+  if (!detected) {
+    throw new UserValidationError('Only verified PDF, PNG, or JPEG files are allowed.');
+  }
+
+  if (bytes.length > maxRawBytes) {
+    if (detected.mimeType.startsWith('image/')) {
+      const compressed = await compressImageFileToBase64(file, 650_000, 1280);
+      return {
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+        fileName: compressed.fileName,
+        sizeBytes: Math.round((compressed.base64.length * 3) / 4)
+      };
+    }
+    throw new UserValidationError('PDF attachment must be 500 KB or smaller.');
+  }
+
+  const base64 = uint8ToBase64(bytes);
+  if (base64.length > 700_000) {
+    throw new UserValidationError('Encoded attachment exceeds 700 KB security limit.');
+  }
+
+  return {
+    base64,
+    mimeType: detected.mimeType,
+    fileName: sanitizeText(file.name).slice(0, 140) || `attachment.${detected.ext}`,
+    sizeBytes: bytes.length
+  };
+}
+
 export function safeUserErrorMessage(err, fallback = 'Operation could not be completed.') {
   if (err instanceof UserValidationError) {
     return err.message || fallback;

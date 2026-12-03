@@ -34,10 +34,12 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,9 +84,12 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.Course
 import com.example.data.model.Quiz
+import com.example.data.model.QuizAnswerKey
 import com.example.data.model.QuizAttempt
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.model.archiveMonthPair
+import com.example.data.preferences.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
@@ -130,10 +135,14 @@ fun QuizzesScreen(
     onResetCancelledAttempt: (QuizAttempt) -> Unit,
     onGradeAttempt: (QuizAttempt) -> Unit,
     onLoadQuizImage: suspend (Quiz) -> ByteArray?,
+    onFetchAnswerKey: suspend (String) -> Result<QuizAnswerKey> = { Result.failure(IllegalStateException()) },
     onQuizActiveChanged: (Boolean) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     var activeQuizToTake by remember { mutableStateOf<Quiz?>(null) }
+    var reviewAttemptTarget by remember { mutableStateOf<QuizAttempt?>(null) }
+    var selectedArchiveMonthKey by remember { mutableStateOf<String?>(null) }
     var showCreateQuizDialog by remember { mutableStateOf(false) }
     var violationNoticeReason by remember { mutableStateOf<String?>(null) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -192,6 +201,36 @@ fun QuizzesScreen(
             rawAttempts
         }
     }
+    val archiveMonthFolders = remember(allQuizzes, attempts, isAr) {
+        val entries = LinkedHashMap<String, String>()
+        allQuizzes.forEach { q ->
+            val fallback = archiveMonthPair(q.createdAt?.toDate()?.time ?: System.currentTimeMillis(), isAr)
+            val key = q.archiveMonthKey?.takeIf { it.isNotBlank() } ?: fallback.first
+            val label = q.archiveMonthLabel?.takeIf { it.isNotBlank() } ?: archiveMonthPair(
+                q.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                isAr
+            ).second
+            entries.putIfAbsent(key, label)
+        }
+        attempts.forEach { a ->
+            val fallback = archiveMonthPair(a.createdAt?.toDate()?.time ?: System.currentTimeMillis(), isAr)
+            val key = a.archiveMonthKey?.takeIf { it.isNotBlank() } ?: fallback.first
+            val label = a.archiveMonthLabel?.takeIf { it.isNotBlank() } ?: archiveMonthPair(
+                a.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                isAr
+            ).second
+            entries.putIfAbsent(key, label)
+        }
+        entries.entries.sortedByDescending { it.key }.map { it.key to it.value }
+    }
+    val displayedAttempts = remember(attempts, selectedArchiveMonthKey, isAr) {
+        if (selectedArchiveMonthKey == null) attempts
+        else attempts.filter { a ->
+            val monthKey = a.archiveMonthKey?.takeIf { it.isNotBlank() }
+                ?: archiveMonthPair(a.createdAt?.toDate()?.time ?: System.currentTimeMillis(), isAr).first
+            monthKey == selectedArchiveMonthKey
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (userRole != UserRole.STUDENT) {
@@ -228,6 +267,48 @@ fun QuizzesScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (archiveMonthFolders.isNotEmpty()) {
+                    Spacer(Modifier.size(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.FolderCopy,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = strings.quizMonthArchiveTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedArchiveMonthKey == null,
+                            onClick = { selectedArchiveMonthKey = null },
+                            label = { Text(strings.allTypes) }
+                        )
+                        archiveMonthFolders.forEach { (monthKey, monthLabel) ->
+                            FilterChip(
+                                selected = selectedArchiveMonthKey == monthKey,
+                                onClick = {
+                                    selectedArchiveMonthKey = if (selectedArchiveMonthKey == monthKey) null else monthKey
+                                },
+                                label = { Text(monthLabel) }
+                            )
+                        }
+                    }
+                }
             }
 
             when (quizzesState) {
@@ -235,6 +316,8 @@ fun QuizzesScreen(
                 is UiState.Error -> item { ErrorBannerCard(quizzesState.message) }
                 is UiState.Success -> {
                     val scopedQuizzes = quizzesState.data.filter { quiz ->
+                        val monthKey = quiz.archiveMonthKey?.takeIf { it.isNotBlank() }
+                            ?: archiveMonthPair(quiz.createdAt?.toDate()?.time ?: System.currentTimeMillis(), isAr).first
                         AcademicScopeFilter.matchesStudentScope(
                             userProfile = userProfile,
                             userRole = userRole,
@@ -242,7 +325,7 @@ fun QuizzesScreen(
                             itemDeptName = quiz.departmentName,
                             itemYear = quiz.academicYear,
                             itemSection = quiz.sectionName
-                        )
+                        ) && (selectedArchiveMonthKey == null || monthKey == selectedArchiveMonthKey)
                     }
                     if (scopedQuizzes.isEmpty()) {
                         item {
@@ -434,7 +517,7 @@ fun QuizzesScreen(
                 )
             }
 
-            if (attempts.isEmpty()) {
+            if (displayedAttempts.isEmpty()) {
                 item {
                     Text(
                         text = strings.noAttemptsYet,
@@ -443,8 +526,10 @@ fun QuizzesScreen(
                     )
                 }
             } else {
-                items(attempts, key = { it.id }) { attempt ->
+                items(displayedAttempts, key = { it.id }) { attempt ->
                     val isCancelled = attempt.status == "CANCELLED_VIOLATION"
+                    val attemptMonthLabel = attempt.archiveMonthLabel?.takeIf { it.isNotBlank() }
+                        ?: archiveMonthPair(attempt.createdAt?.toDate()?.time ?: System.currentTimeMillis(), isAr).second
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
@@ -456,45 +541,50 @@ fun QuizzesScreen(
                         ),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(text = attempt.quizTitle, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "${attempt.studentName} • ${attempt.status}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (isCancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (isCancelled && attempt.cancellationReason.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(text = attempt.quizTitle, style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        text = attempt.cancellationReason,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.error
+                                        text = "${attempt.studentName} • ${attempt.status} • $attemptMonthLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isCancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                } else if (attempt.graded) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.CheckCircle,
-                                            contentDescription = strings.verifiedScoreLabel,
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                    if (isCancelled && attempt.cancellationReason.isNotBlank()) {
                                         Text(
-                                            text = "${strings.verifiedScoreLabel}: ${attempt.score}%",
+                                            text = attempt.cancellationReason,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.secondary
+                                            color = MaterialTheme.colorScheme.error
                                         )
+                                    } else if (attempt.graded) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CheckCircle,
+                                                contentDescription = strings.verifiedScoreLabel,
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "${strings.verifiedScoreLabel}: ${attempt.score}%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -510,27 +600,57 @@ fun QuizzesScreen(
                                         itemDeptId = attemptQuiz.departmentId,
                                         itemYear = attemptQuiz.academicYear
                                     ))
-                            if (isCancelled && userRole == UserRole.SUPER_ADMIN) {
-                                OutlinedButton(
-                                    onClick = { onResetCancelledAttempt(attempt) },
-                                    modifier = Modifier.testTag("reset_attempt_${attempt.id}")
-                                ) {
-                                    Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text(strings.resetCancelledAttemptAction)
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (canGradeAttempt && attemptQuiz != null) {
+                                    OutlinedButton(
+                                        onClick = { reviewAttemptTarget = attempt },
+                                        modifier = Modifier.testTag("review_attempt_${attempt.id}")
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(strings.reviewAnswersAction)
+                                    }
                                 }
-                            } else if (!isCancelled && canGradeAttempt && !attempt.graded) {
-                                OutlinedButton(
-                                    onClick = { onGradeAttempt(attempt) },
-                                    modifier = Modifier.testTag("grade_attempt_${attempt.id}")
-                                ) {
-                                    Text(strings.autoGradeAction)
+                                if (isCancelled && userRole == UserRole.SUPER_ADMIN) {
+                                    OutlinedButton(
+                                        onClick = { onResetCancelledAttempt(attempt) },
+                                        modifier = Modifier.testTag("reset_attempt_${attempt.id}")
+                                    ) {
+                                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(strings.resetCancelledAttemptAction)
+                                    }
+                                } else if (!isCancelled && canGradeAttempt && !attempt.graded) {
+                                    Button(
+                                        onClick = { onGradeAttempt(attempt) },
+                                        modifier = Modifier.testTag("grade_attempt_${attempt.id}")
+                                    ) {
+                                        Text(strings.autoGradeAction)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    reviewAttemptTarget?.let { targetAttempt ->
+        val matchingQuiz = allQuizzes.firstOrNull { it.id == targetAttempt.quizId }
+        if (matchingQuiz != null) {
+            QuizAttemptReviewDialog(
+                quiz = matchingQuiz,
+                attempt = targetAttempt,
+                onFetchAnswerKey = onFetchAnswerKey,
+                onDismiss = { reviewAttemptTarget = null }
+            )
+        } else {
+            reviewAttemptTarget = null
         }
     }
 
@@ -1150,6 +1270,111 @@ private fun CreateQuizDialog(
             }
         },
         dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+
+@Composable
+private fun QuizAttemptReviewDialog(
+    quiz: Quiz,
+    attempt: QuizAttempt,
+    onFetchAnswerKey: suspend (String) -> Result<QuizAnswerKey>,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var loading by remember(quiz.id) { mutableStateOf(true) }
+    var answerKey by remember(quiz.id) { mutableStateOf<QuizAnswerKey?>(null) }
+    var loadError by remember(quiz.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(quiz.id) {
+        loading = true
+        loadError = null
+        val res = onFetchAnswerKey(quiz.id)
+        res.onSuccess { answerKey = it }
+            .onFailure { loadError = it.localizedMessage ?: "Could not load answer key." }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(text = strings.reviewAnswersAction, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "${attempt.studentName} • ${quiz.title}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
+        text = {
+            when {
+                loading -> CircularProgressIndicator()
+                loadError != null -> Text(loadError.orEmpty(), color = MaterialTheme.colorScheme.error)
+                else -> {
+                    val correctIndices = answerKey?.correctIndices.orEmpty()
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        quiz.questionPrompts.forEachIndexed { idx, prompt ->
+                            val opts = quiz.optionBlocks.getOrNull(idx)?.split("|").orEmpty()
+                            val chosen = attempt.selectedIndices.getOrNull(idx)?.toInt()
+                            val correct = correctIndices.getOrNull(idx)?.toInt()
+                            val isRight = chosen != null && correct != null && chosen == correct
+                            Surface(
+                                color = if (isRight) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isRight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. $prompt",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    opts.forEachIndexed { optIdx, optText ->
+                                        val isStudentPick = chosen == optIdx
+                                        val isCorrectOpt = correct == optIdx
+                                        val marker = buildString {
+                                            if (isCorrectOpt) append("✓ ")
+                                            if (isStudentPick && !isCorrectOpt) append("✗ ")
+                                        }
+                                        val suffix = buildString {
+                                            if (isStudentPick) append(" (${strings.studentAnswerLabel})")
+                                            if (isCorrectOpt) append(" (${strings.correctAnswerLabel})")
+                                        }
+                                        Text(
+                                            text = "$marker${('A' + optIdx)}. $optText$suffix",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isCorrectOpt || isStudentPick) FontWeight.Bold else FontWeight.Normal,
+                                            color = when {
+                                                isCorrectOpt -> MaterialTheme.colorScheme.secondary
+                                                isStudentPick -> MaterialTheme.colorScheme.error
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
             TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
         }
     )

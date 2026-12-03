@@ -27,10 +27,13 @@ export default function HomeDashboardView({
   userProfile,
   courses = [],
   assignments = [],
+  submissions = [],
   quizzes = [],
   attempts = [],
   scheduleItems = [],
-  zoomSessions = [],
+  lectures = [],
+  lectureAttendances = [],
+  onJoinLecture,
   onNavigateTab
 }) {
   const isArabic = language !== 'ENGLISH';
@@ -48,11 +51,14 @@ export default function HomeDashboardView({
         studentProfile: userProfile,
         allCourses: courses,
         allAssignments: assignments,
+        allSubmissions: submissions,
         allQuizzes: quizzes,
         allAttempts: attempts,
+        allLectures: lectures,
+        allLectureAttendances: lectureAttendances,
         nowMs
       }),
-    [userProfile, courses, assignments, quizzes, attempts, nowMs]
+    [userProfile, courses, assignments, submissions, quizzes, attempts, lectures, lectureAttendances, nowMs]
   );
 
   // Build trend points from graded quiz scores + overall percentage
@@ -66,31 +72,32 @@ export default function HomeDashboardView({
     return [base * 0.45, base * 0.72, base * 0.62, base];
   }, [progress.studentAttempts, progress.overallPct]);
 
-  // Combined lecture schedule: active Zoom live/upcoming first, then published schedule items, then recent courses
+  // Combined lecture schedule: embedded live lectures first, then published schedule items, then recent courses
   const lectureEntries = useMemo(() => {
     const items = [];
-    zoomSessions
-      .filter((z) => matchesStudentScope(userProfile, userRole, z))
-      .forEach((z) => {
-        const start = Number(z.scheduledAtMillis) || 0;
-        const end = start + (Number(z.durationMinutes) || 60) * 60_000;
-        const isLive = start <= nowMs && nowMs <= end;
-        if (nowMs <= end + 30 * 60_000) {
-          items.push({
-            id: `zoom-${z.id}`,
-            title: z.title,
-            speaker: z.hostName || z.topic || strings.roleDoctor,
-            isLive,
-            sortOrder: isLive ? 0 : 1,
-            onClick: () => {
-              if (z.zoomUrl && z.zoomUrl.startsWith('https://')) {
-                window.open(z.zoomUrl, '_blank', 'noopener,noreferrer');
-              } else {
-                onNavigateTab('CAMPUS');
-              }
+    lectures
+      .filter((l) => l.status !== 'ended' && matchesStudentScope(userProfile, userRole, {
+        departmentId: l.departmentId,
+        departmentName: l.departmentName,
+        academicYear: l.academicYear || l.year,
+        sectionName: l.sectionName || l.section
+      }))
+      .forEach((l) => {
+        const isLive = l.status === 'live';
+        items.push({
+          id: `lec-${l.id}`,
+          title: l.title,
+          speaker: [l.courseName, l.doctorName].filter(Boolean).join(' • '),
+          isLive,
+          sortOrder: isLive ? 0 : 1,
+          onClick: () => {
+            if (isLive && onJoinLecture) {
+              onJoinLecture(l);
+            } else {
+              onNavigateTab('CAMPUS');
             }
-          });
-        }
+          }
+        });
       });
 
     scheduleItems
@@ -123,7 +130,7 @@ export default function HomeDashboardView({
     }
 
     return items.sort((a, b) => a.sortOrder - b.sortOrder).slice(0, 4);
-  }, [zoomSessions, scheduleItems, courses, userProfile, userRole, nowMs, strings, onNavigateTab]);
+  }, [lectures, scheduleItems, courses, userProfile, userRole, strings, onJoinLecture, onNavigateTab]);
 
   const roundId = currentRoundId(nowMs);
   const countdownText = formatCountdown(Math.max(0, nextRefreshMillis(roundId) - nowMs));

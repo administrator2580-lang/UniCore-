@@ -230,7 +230,7 @@ interface UniCoreStrings {
     val allAssignmentsFilter: String
     val pendingAssignmentsFilter: String
     val doneAssignmentsFilter: String
-    val classroomFilter: String
+    val gradedAssignmentsFilter: String
     val dueInPrefix: String
     val overdueBadge: String
     val completedBadge: String
@@ -239,15 +239,9 @@ interface UniCoreStrings {
     val markPendingAction: String
     val noAssignmentsTitle: String
     val noAssignmentsSub: String
-    val connectClassroomAction: String
-    val classroomConnectedBadge: String
-    val importClassroomAction: String
-    val classroomImportHint: String
-    val classroomCourseNameLabel: String
     val dueHoursFromNowLabel: String
-    val openInClassroom: String
     val campusScheduleTab: String
-    val campusZoomTab: String
+    val campusLecturesTab: String
     val campusInstructionsTab: String
     val campusTutorialTab: String
     val campusFunTab: String
@@ -262,16 +256,20 @@ interface UniCoreStrings {
     val locationHallLabel: String
     val noScheduleTitle: String
     val noScheduleSub: String
-    val zoomTitle: String
-    val createZoomAction: String
-    val joinZoomAction: String
+    val liveLecturesTitle: String
+    val createLectureAction: String
+    val joinLectureAction: String
+    val leaveClassAction: String
+    val startLiveAction: String
+    val endLiveAction: String
+    val startLiveImmediatelyLabel: String
+    val lectureCourseNameLabel: String
+    val cameraMicPermissionRequired: String
     val liveNowBadge: String
     val upcomingBadge: String
     val endedBadge: String
-    val noZoomTitle: String
-    val noZoomSub: String
-    val zoomTopicLabel: String
-    val zoomUrlLabel: String
+    val noLecturesTitle: String
+    val noLecturesSub: String
     val instructionsTitle: String
     val addInstructionAction: String
     val priorityNormal: String
@@ -304,9 +302,33 @@ interface UniCoreStrings {
     val testSoundAction: String
     val promoteToSuperAdmin: String
     val demoteToAdmin: String
-    val syncClassroomAuto: String
-    val syncingClassroom: String
-    val manualImportOption: String
+    val deleteAccountAction: String
+    val deleteAccountConfirmTitle: String
+    val deleteAccountConfirmBody: String
+    val aiCoursesFoldersTitle: String
+    val aiFilesInCourseTitle: String
+    val aiBackToCourses: String
+    val quizMonthArchiveTitle: String
+    val reviewAnswersAction: String
+    val correctAnswerLabel: String
+    val studentAnswerLabel: String
+    val submitAssignmentAction: String
+    val resubmitAssignmentAction: String
+    val viewSubmissionsAction: String
+    val maxPointsLabel: String
+    val attachFileOptional: String
+    val answerTextLabel: String
+    val scoreLabel: String
+    val feedbackLabel: String
+    val saveGradeAction: String
+    val gradedStatusLabel: String
+    val submittedStatusLabel: String
+    val pomodoroFocusMinutesLabel: String
+    val pomodoroBreakMinutesLabel: String
+    val pomodoroFocusPhase: String
+    val pomodoroBreakPhase: String
+    val footerPoweredByLabel: String
+    val footerDirectedByLabel: String
     val scheduleAssignmentsSection: String
     val targetAudienceLabel: String
     val allYearsOption: String
@@ -544,12 +566,12 @@ object EnglishStrings : UniCoreStrings {
     override val editPlacementAction = "Change Year / Section"
     override val myAcademicInfoLabel = "Academic Group"
     override val assignmentsTitle = "My Assignments"
-    override val assignmentsSubtitle = "App coursework & Google Classroom deadlines in one organized place."
+    override val assignmentsSubtitle = "Course assignments, file submissions, and instructor grading in one place."
     override val addAssignmentAction = "Add Assignment"
     override val allAssignmentsFilter = "All"
     override val pendingAssignmentsFilter = "Pending"
     override val doneAssignmentsFilter = "Done"
-    override val classroomFilter = "Classroom"
+    override val gradedAssignmentsFilter = "Graded"
     override val dueInPrefix = "Due"
     override val overdueBadge = "Overdue"
     override val completedBadge = "Completed"
@@ -557,16 +579,10 @@ object EnglishStrings : UniCoreStrings {
     override val markDoneAction = "Mark Done"
     override val markPendingAction = "Reopen"
     override val noAssignmentsTitle = "No Assignments Due"
-    override val noAssignmentsSub = "You're caught up! New assignments or Google Classroom syncs appear here."
-    override val connectClassroomAction = "Sync Classroom"
-    override val classroomConnectedBadge = "Classroom Synced"
-    override val importClassroomAction = "Import Classroom Task"
-    override val classroomImportHint = "Connect your Google Classroom coursework or log a Classroom task into My Assignments with 24h auto-reminders."
-    override val classroomCourseNameLabel = "Classroom Course Name"
+    override val noAssignmentsSub = "You're caught up! New course assignments will appear here."
     override val dueHoursFromNowLabel = "Deadline (hours from now)"
-    override val openInClassroom = "Open in Classroom"
     override val campusScheduleTab = "Schedule"
-    override val campusZoomTab = "Zoom Live"
+    override val campusLecturesTab = "Live Classes"
     override val campusInstructionsTab = "Notices"
     override val campusTutorialTab = "How-To"
     override val campusFunTab = "For Fun"
@@ -581,16 +597,20 @@ object EnglishStrings : UniCoreStrings {
     override val locationHallLabel = "Hall / Room / Online"
     override val noScheduleTitle = "No Schedule Slots Yet"
     override val noScheduleSub = "Weekly lectures and section timetables appear here once published."
-    override val zoomTitle = "Live Zoom Lectures"
-    override val createZoomAction = "Host Zoom"
-    override val joinZoomAction = "Join Live"
+    override val liveLecturesTitle = "Embedded Live Classrooms"
+    override val createLectureAction = "Schedule Live"
+    override val joinLectureAction = "Join Lecture"
+    override val leaveClassAction = "Leave Class"
+    override val startLiveAction = "Start Live"
+    override val endLiveAction = "End Lecture"
+    override val startLiveImmediatelyLabel = "Start Live Immediately"
+    override val lectureCourseNameLabel = "Course Name"
+    override val cameraMicPermissionRequired = "Camera and Microphone access is needed to join the live classroom."
     override val liveNowBadge = "LIVE NOW"
-    override val upcomingBadge = "Upcoming"
+    override val upcomingBadge = "Scheduled"
     override val endedBadge = "Ended"
-    override val noZoomTitle = "No Live Lectures Scheduled"
-    override val noZoomSub = "Upcoming Zoom sessions for your year and section will appear here."
-    override val zoomTopicLabel = "Topic / Notes"
-    override val zoomUrlLabel = "Zoom Meeting Link (https://...)"
+    override val noLecturesTitle = "No Live Lectures Scheduled"
+    override val noLecturesSub = "Upcoming and live in-app classrooms for your year and section will appear here."
     override val instructionsTitle = "Instructions for Everyone"
     override val addInstructionAction = "New Notice"
     override val priorityNormal = "General"
@@ -623,9 +643,33 @@ object EnglishStrings : UniCoreStrings {
     override val testSoundAction = "Test Sound"
     override val promoteToSuperAdmin = "Make Super Admin"
     override val demoteToAdmin = "Set Admin"
-    override val syncClassroomAuto = "Auto Sync Classroom"
-    override val syncingClassroom = "Syncing Classroom..."
-    override val manualImportOption = "Manual Import"
+    override val deleteAccountAction = "Delete Account"
+    override val deleteAccountConfirmTitle = "Delete User Account?"
+    override val deleteAccountConfirmBody = "This permanently removes this user's profile and role records. This cannot be undone."
+    override val aiCoursesFoldersTitle = "Course Folders"
+    override val aiFilesInCourseTitle = "Course Files"
+    override val aiBackToCourses = "All Courses"
+    override val quizMonthArchiveTitle = "Monthly Quiz Archive"
+    override val reviewAnswersAction = "Review Answers"
+    override val correctAnswerLabel = "Correct Answer"
+    override val studentAnswerLabel = "Student Pick"
+    override val submitAssignmentAction = "Submit Work"
+    override val resubmitAssignmentAction = "Update Submission"
+    override val viewSubmissionsAction = "Grade Submissions"
+    override val maxPointsLabel = "Max Points"
+    override val attachFileOptional = "Attach File (PDF/Image ≤ 500 KB)"
+    override val answerTextLabel = "Your Answer / Submission Notes"
+    override val scoreLabel = "Score"
+    override val feedbackLabel = "Feedback"
+    override val saveGradeAction = "Save Grade"
+    override val gradedStatusLabel = "Graded"
+    override val submittedStatusLabel = "Submitted"
+    override val pomodoroFocusMinutesLabel = "Pomodoro Focus (min)"
+    override val pomodoroBreakMinutesLabel = "Pomodoro Break (min)"
+    override val pomodoroFocusPhase = "Focus"
+    override val pomodoroBreakPhase = "Break"
+    override val footerPoweredByLabel = "Footer: Powered By"
+    override val footerDirectedByLabel = "Footer: Directed By"
     override val scheduleAssignmentsSection = "Active Assignments & Deadlines"
     override val targetAudienceLabel = "Target Audience"
     override val allYearsOption = "All Years"
@@ -863,12 +907,12 @@ object ArabicStrings : UniCoreStrings {
     override val editPlacementAction = "تغيير الفرقة أو السكشن"
     override val myAcademicInfoLabel = "بياناتي الدراسية"
     override val assignmentsTitle = "اللي عليا (التكليفات)"
-    override val assignmentsSubtitle = "جميع أسينمنتات الكلية ومزامنة Google Classroom في مكان واحد."
+    override val assignmentsSubtitle = "جميع التكليفات والتسليمات والتصحيح والدرجات في مكان واحد داخل UniCore."
     override val addAssignmentAction = "إضافة أسينمنت"
     override val allAssignmentsFilter = "الكل"
     override val pendingAssignmentsFilter = "قيد التنفيذ"
     override val doneAssignmentsFilter = "مكتمل"
-    override val classroomFilter = "Classroom"
+    override val gradedAssignmentsFilter = "مصحح"
     override val dueInPrefix = "الموعد"
     override val overdueBadge = "متأخر"
     override val completedBadge = "تم التسليم"
@@ -876,16 +920,10 @@ object ArabicStrings : UniCoreStrings {
     override val markDoneAction = "تم الإنجاز"
     override val markPendingAction = "إعادة للعمل"
     override val noAssignmentsTitle = "لا توجد تكليفات عليك الآن"
-    override val noAssignmentsSub = "أنت منجز! الأسينمنتات الجديدة ومهام Google Classroom ستظهر هنا."
-    override val connectClassroomAction = "ربط Classroom"
-    override val classroomConnectedBadge = "Classroom متصل"
-    override val importClassroomAction = "إضافة مهمة من Classroom"
-    override val classroomImportHint = "اربط مهام Google Classroom في «اللي عليا» لتصلك تنبيهات تلقائية قبل الموعد بـ 24 ساعة."
-    override val classroomCourseNameLabel = "اسم المادة في Classroom"
+    override val noAssignmentsSub = "أنت منجز! التكليفات الجديدة ستظهر هنا فور نشرها."
     override val dueHoursFromNowLabel = "التسليم بعد (عدد الساعات)"
-    override val openInClassroom = "فتح في Classroom"
     override val campusScheduleTab = "الجدول"
-    override val campusZoomTab = "Zoom لايف"
+    override val campusLecturesTab = "البث المباشر"
     override val campusInstructionsTab = "تعليمات للكل"
     override val campusTutorialTab = "شرح التطبيق"
     override val campusFunTab = "للمتعة"
@@ -900,16 +938,20 @@ object ArabicStrings : UniCoreStrings {
     override val locationHallLabel = "المدرج / المعمل / أونلاين"
     override val noScheduleTitle = "لا توجد مواعيد مضافة بعد"
     override val noScheduleSub = "سيظهر جدول محاضرات وسكاشن فرقتك هنا فور نشره."
-    override val zoomTitle = "محاضرات Zoom المباشرة"
-    override val createZoomAction = "إضافة لايف Zoom"
-    override val joinZoomAction = "انضمام للبث"
+    override val liveLecturesTitle = "غرفة المحاضرات المباشرة"
+    override val createLectureAction = "جدولة محاضرة مباشرة"
+    override val joinLectureAction = "انضم للمحاضرة"
+    override val leaveClassAction = "مغادرة المحاضرة"
+    override val startLiveAction = "بدء البث"
+    override val endLiveAction = "إنهاء المحاضرة"
+    override val startLiveImmediatelyLabel = "بدء البث مباشرة الآن"
+    override val lectureCourseNameLabel = "اسم المادة"
+    override val cameraMicPermissionRequired = "يرجى السماح بصلاحية الكاميرا والميكروفون للدخول إلى غرفة المحاضرة."
     override val liveNowBadge = "مباشر الآن"
-    override val upcomingBadge = "قادم"
-    override val endedBadge = "انتهى"
-    override val noZoomTitle = "لا توجد محاضرات لايف حالياً"
-    override val noZoomSub = "محاضرات Zoom المجدولة لفرقتك وسكشنك ستظهر هنا."
-    override val zoomTopicLabel = "موضوع المحاضرة"
-    override val zoomUrlLabel = "رابط اجتماع Zoom (https://...)"
+    override val upcomingBadge = "مجدولة"
+    override val endedBadge = "انتهت"
+    override val noLecturesTitle = "لا توجد محاضرات مباشرة حالياً"
+    override val noLecturesSub = "المحاضرات المباشرة المدمجة لفرقتك وسكشنك ستظهر هنا."
     override val instructionsTitle = "تعليمات للكل"
     override val addInstructionAction = "نشر تعليمات"
     override val priorityNormal = "عام"
@@ -942,9 +984,33 @@ object ArabicStrings : UniCoreStrings {
     override val testSoundAction = "تجربة الصوت"
     override val promoteToSuperAdmin = "ترقية لسوبر أدمن"
     override val demoteToAdmin = "تعديل لأدمن"
-    override val syncClassroomAuto = "مزامنة Classroom تلقائياً"
-    override val syncingClassroom = "جاري مزامنة Classroom..."
-    override val manualImportOption = "إضافة يدوية"
+    override val deleteAccountAction = "حذف الحساب"
+    override val deleteAccountConfirmTitle = "تأكيد حذف الحساب"
+    override val deleteAccountConfirmBody = "سيتم حذف ملف المستخدم وبيانات دوره نهائياً ولا يمكن التراجع عن هذا الإجراء."
+    override val aiCoursesFoldersTitle = "مجلدات المواد"
+    override val aiFilesInCourseTitle = "ملفات المادة"
+    override val aiBackToCourses = "كل المواد"
+    override val quizMonthArchiveTitle = "أرشيف الكويزات الشهري"
+    override val reviewAnswersAction = "مراجعة الإجابات"
+    override val correctAnswerLabel = "الإجابة الصحيحة"
+    override val studentAnswerLabel = "إجابة الطالب"
+    override val submitAssignmentAction = "تسليم الواجب"
+    override val resubmitAssignmentAction = "تعديل التسليم"
+    override val viewSubmissionsAction = "عرض وتصحيح التسليمات"
+    override val maxPointsLabel = "الدرجة الكاملة"
+    override val attachFileOptional = "إرفاق ملف (PDF/صورة ≤ 500 ك.ب)"
+    override val answerTextLabel = "إجابتك / ملاحظات التسليم"
+    override val scoreLabel = "الدرجة"
+    override val feedbackLabel = "ملاحظات التصحيح"
+    override val saveGradeAction = "حفظ الدرجة"
+    override val gradedStatusLabel = "تم التصحيح"
+    override val submittedStatusLabel = "تم التسليم"
+    override val pomodoroFocusMinutesLabel = "مدة تركيز بومودورو (دقيقة)"
+    override val pomodoroBreakMinutesLabel = "مدة استراحة بومودورو (دقيقة)"
+    override val pomodoroFocusPhase = "تركيز"
+    override val pomodoroBreakPhase = "استراحة"
+    override val footerPoweredByLabel = "تذييل: Powered by"
+    override val footerDirectedByLabel = "تذييل: Directed by"
     override val scheduleAssignmentsSection = "المهام والواجبات النشطة"
     override val targetAudienceLabel = "الجمهور المستهدف"
     override val allYearsOption = "كل الفرق"

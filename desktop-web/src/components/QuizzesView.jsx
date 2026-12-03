@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   Image as ImageIcon,
   Plus,
   RotateCcw,
@@ -12,10 +14,12 @@ import {
   X
 } from 'lucide-react';
 import {
+  archiveMonthMeta,
   canManageAcademicItem,
   cancelQuizForViolation,
   createQuizWithAnswerKey,
   deleteQuiz,
+  fetchQuizAnswerKeyForReview,
   gradeQuizAttemptAsAdmin,
   loadQuizImageDataUrl,
   matchesStudentScope,
@@ -56,6 +60,8 @@ export default function QuizzesView({
   const [activeQuiz, setActiveQuiz] = useState(null);
   const [showCreateQuiz, setShowCreateQuiz] = useState(false);
   const [violationBanner, setViolationBanner] = useState(null);
+  const [selectedMonth, setSelectedMonth] = useState('ALL');
+  const [reviewTarget, setReviewTarget] = useState(null); // { attempt, quiz, correctIndices }
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const scopedCoursesForManage =
@@ -74,16 +80,68 @@ export default function QuizzesView({
       ? quizzes
       : quizzes.filter((q) => matchesStudentScope(userProfile, userRole, q));
 
+  const resolveMonthMeta = (item) => {
+    if (item?.archiveMonthKey) {
+      return {
+        key: item.archiveMonthKey,
+        label: item.archiveMonthLabel || item.archiveMonthKey
+      };
+    }
+    const tsMs =
+      Number(item?.startAtMillis) ||
+      (item?.createdAt?.seconds ? item.createdAt.seconds * 1000 : 0) ||
+      (item?.updatedAt?.seconds ? item.updatedAt.seconds * 1000 : 0);
+    return tsMs > 0 ? archiveMonthMeta(tsMs) : null;
+  };
+
+  const availableMonths = React.useMemo(() => {
+    const map = new Map();
+    [...scopedQuizzes, ...attempts].forEach((item) => {
+      const m = resolveMonthMeta(item);
+      if (m?.key && !map.has(m.key)) map.set(m.key, m.label);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([key, label]) => ({ key, label }));
+  }, [scopedQuizzes, attempts]);
+
+  const monthFilteredQuizzes =
+    selectedMonth === 'ALL'
+      ? scopedQuizzes
+      : scopedQuizzes.filter((q) => resolveMonthMeta(q)?.key === selectedMonth);
+
   const scopedQuizIds = new Set(scopedQuizzes.map((q) => q.id));
-  const scopedAttempts =
+  const baseScopedAttempts =
     userRole === 'DOCTOR'
       ? attempts.filter((a) => scopedQuizIds.has(a.quizId))
       : attempts;
+  const scopedAttempts =
+    selectedMonth === 'ALL'
+      ? baseScopedAttempts
+      : baseScopedAttempts.filter((a) => {
+          const attMonth = resolveMonthMeta(a)?.key;
+          if (attMonth) return attMonth === selectedMonth;
+          const q = quizzes.find((qz) => qz.id === a.quizId);
+          return resolveMonthMeta(q)?.key === selectedMonth;
+        });
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
+
+  const handleOpenReview = async (attempt, quizForAttempt) => {
+    try {
+      const keyDoc = await fetchQuizAnswerKeyForReview(db, attempt.quizId);
+      setReviewTarget({
+        attempt,
+        quiz: quizForAttempt || { id: attempt.quizId, title: attempt.quizTitle, questionPrompts: [], optionBlocks: [] },
+        correctIndices: keyDoc?.correctIndices || null
+      });
+    } catch (err) {
+      onShowToast(safeUserErrorMessage(err, strings.noQuizKeyFound));
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -105,6 +163,29 @@ export default function QuizzesView({
         ) : null}
       </div>
 
+      {availableMonths.length > 0 ? (
+        <div className="chip-scroll">
+          <button
+            type="button"
+            className={`m3-chip ${selectedMonth === 'ALL' ? 'selected' : ''}`}
+            onClick={() => setSelectedMonth('ALL')}
+          >
+            <Calendar size={14} />
+            <span>{strings.allMonthsOption}</span>
+          </button>
+          {availableMonths.map((m) => (
+            <button
+              key={m.key}
+              type="button"
+              className={`m3-chip ${selectedMonth === m.key ? 'selected' : ''}`}
+              onClick={() => setSelectedMonth(m.key)}
+            >
+              <span>{m.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {violationBanner ? (
         <div className="m3-card accent-error" style={{ color: 'var(--on-error-container)', gap: '8px' }}>
           <div className="row-between">
@@ -120,7 +201,7 @@ export default function QuizzesView({
         </div>
       ) : null}
 
-      {scopedQuizzes.length === 0 ? (
+      {monthFilteredQuizzes.length === 0 ? (
         <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px 18px' }}>
           <ClipboardCheck size={40} style={{ color: 'var(--primary)' }} />
           <div style={{ fontWeight: 700 }}>{strings.noQuizzesTitle}</div>
@@ -129,7 +210,7 @@ export default function QuizzesView({
           </div>
         </div>
       ) : (
-        scopedQuizzes.map((quiz) => {
+        monthFilteredQuizzes.map((quiz) => {
           const matchingAttempt = attempts.find((a) => a.quizId === quiz.id);
           const alreadyAttempted = Boolean(matchingAttempt);
           const isViolation = matchingAttempt?.status === 'CANCELLED_VIOLATION';
@@ -258,7 +339,17 @@ export default function QuizzesView({
                     </div>
                   ) : null}
                 </div>
-                <div className="row-gap">
+                <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                  {canGradeThisAttempt ? (
+                    <button
+                      type="button"
+                      className="btn btn-tonal"
+                      onClick={() => handleOpenReview(attempt, quizForAttempt)}
+                    >
+                      <Eye size={14} />
+                      <span>{strings.reviewAnswersAction}</span>
+                    </button>
+                  ) : null}
                   {canGradeThisAttempt && !attempt.graded ? (
                     <button
                       type="button"
@@ -352,6 +443,120 @@ export default function QuizzesView({
           }}
         />
       ) : null}
+
+      {reviewTarget ? (
+        <ReviewAttemptAnswersModal
+          strings={strings}
+          attempt={reviewTarget.attempt}
+          quiz={reviewTarget.quiz}
+          correctIndices={reviewTarget.correctIndices}
+          onClose={() => setReviewTarget(null)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ReviewAttemptAnswersModal({ strings, attempt, quiz, correctIndices, onClose }) {
+  const prompts = quiz?.questionPrompts || [];
+  const studentSelected = Array.isArray(attempt?.selectedIndices) ? attempt.selectedIndices : [];
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-panel"
+        style={{ maxWidth: '680px', maxHeight: '88vh', overflowY: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="row-between">
+          <div>
+            <h3 style={{ margin: 0 }}>{strings.reviewAnswersAction}: {attempt.studentName}</h3>
+            <div className="muted" style={{ fontSize: '0.82rem' }}>
+              {attempt.quizTitle} {attempt.graded ? `• ${attempt.score}%` : ''}
+            </div>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        {!correctIndices ? (
+          <div className="pill pill-tertiary" style={{ padding: '10px 12px', borderRadius: '10px' }}>
+            {strings.noQuizKeyFound}
+          </div>
+        ) : null}
+
+        {prompts.length === 0 ? (
+          <div className="muted">{strings.noQuizKeyFound}</div>
+        ) : (
+          prompts.map((promptText, qIdx) => {
+            const opts = String(quiz?.optionBlocks?.[qIdx] || '').split('|').filter(Boolean);
+            const chosenIdx = Number(studentSelected[qIdx] ?? -1);
+            const rightIdx = correctIndices ? Number(correctIndices[qIdx] ?? -1) : -1;
+            const isRight = rightIdx >= 0 && chosenIdx === rightIdx;
+
+            return (
+              <div key={qIdx} className="m3-subsurface" style={{ gap: '8px' }}>
+                <div className="row-between">
+                  <span style={{ fontWeight: 700, color: 'var(--primary)', fontSize: '0.84rem' }}>
+                    {strings.questionWord} {qIdx + 1}
+                  </span>
+                  {rightIdx >= 0 ? (
+                    <span className={`pill ${isRight ? 'pill-secondary' : 'pill-error'}`}>
+                      {isRight ? strings.correctAnswerLabel : strings.studentAnswerLabel}
+                    </span>
+                  ) : null}
+                </div>
+                <div style={{ fontWeight: 700 }}>{promptText}</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {opts.map((opt, optIdx) => {
+                    const isStudentChoice = optIdx === chosenIdx;
+                    const isCorrectOpt = optIdx === rightIdx;
+                    return (
+                      <div
+                        key={optIdx}
+                        className="row-between"
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '10px',
+                          border: `1px solid ${
+                            isCorrectOpt
+                              ? 'var(--secondary)'
+                              : isStudentChoice
+                                ? 'var(--error)'
+                                : 'var(--outline-variant)'
+                          }`,
+                          background: isCorrectOpt
+                            ? 'rgba(16, 185, 129, 0.14)'
+                            : isStudentChoice
+                              ? 'rgba(239, 68, 68, 0.12)'
+                              : 'transparent',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        <span>{LETTERS[optIdx] || optIdx + 1}. {opt}</span>
+                        <div className="row-gap" style={{ gap: '6px' }}>
+                          {isStudentChoice ? (
+                            <span className="pill pill-primary" style={{ fontSize: '0.72rem' }}>
+                              {strings.studentAnswerLabel}
+                            </span>
+                          ) : null}
+                          {isCorrectOpt ? (
+                            <span className="pill pill-secondary" style={{ fontSize: '0.72rem' }}>
+                              <CheckCircle2 size={12} />
+                              <span>{strings.correctAnswerLabel}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

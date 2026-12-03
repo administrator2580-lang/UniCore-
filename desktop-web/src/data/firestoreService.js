@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   deleteField,
   doc,
@@ -23,6 +24,7 @@ import {
   extractGoogleDriveFolder,
   isValidId,
   MAX_INLINE_COURSE_FILE_BYTES,
+  readFileAsBoundedBase64Attachment,
   sanitizeText,
   sha256Hex,
   uint8ToBase64,
@@ -167,6 +169,15 @@ function timestampSec(ts) {
   if (typeof ts.seconds === 'number') return ts.seconds;
   if (typeof ts.toMillis === 'function') return Math.floor(ts.toMillis() / 1000);
   return Number.MAX_SAFE_INTEGER;
+}
+
+export function archiveMonthMeta(dateMs = Date.now()) {
+  const d = new Date(Number(dateMs) || Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const key = `${y}-${m}`;
+  const label = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  return { key, label };
 }
 
 export async function logAuditEvent(db, auth, action, severity, targetPath, details) {
@@ -666,7 +677,9 @@ export async function sendNotification(
     targetDepartmentId = null,
     targetDepartmentName = null,
     targetYear = 'ALL',
-    targetSection = null
+    targetSection = null,
+    targetRoute = null,
+    targetEntityId = null
   }
 ) {
   assertCleanText(`${title} ${body}`);
@@ -701,6 +714,14 @@ export async function sendNotification(
   }
   if (targetSection && sanitizeText(targetSection)) {
     payload.targetSection = sanitizeText(targetSection).slice(0, 40);
+  }
+  if (targetRoute && typeof targetRoute === 'string') {
+    const cleanRoute = sanitizeText(targetRoute).slice(0, 40);
+    if (cleanRoute) payload.targetRoute = cleanRoute;
+  }
+  if (targetEntityId && typeof targetEntityId === 'string') {
+    const cleanEntity = String(targetEntityId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (cleanEntity) payload.targetEntityId = cleanEntity;
   }
 
   const notifId = makeShortId('notif');
@@ -818,7 +839,9 @@ export async function createCourseWithOptionalFile(
     targetDepartmentId: payload.departmentId || null,
     targetDepartmentName: payload.departmentName || null,
     targetYear: payload.academicYear,
-    targetSection: payload.sectionName || null
+    targetSection: payload.sectionName || null,
+    targetRoute: 'COURSES',
+    targetEntityId: docRef.id
   });
 }
 
@@ -1177,6 +1200,7 @@ export async function createQuizWithAnswerKey(
   const mins = Math.max(1, Math.min(180, Number(durationMinutes) || 15));
   const quizRef = doc(collection(db, 'quizzes'));
   const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+  const archiveMeta = archiveMonthMeta(startMs > 0 ? startMs : Date.now());
 
   const payload = {
     courseId,
@@ -1185,6 +1209,8 @@ export async function createQuizWithAnswerKey(
     durationMinutes: mins,
     questionPrompts: cleanPrompts,
     optionBlocks: cleanOptionBlocks,
+    archiveMonthKey: archiveMeta.key,
+    archiveMonthLabel: archiveMeta.label,
     hasImage: Boolean(imgMeta),
     published: !imgMeta,
     createdBy: uid,
@@ -1242,8 +1268,21 @@ export async function createQuizWithAnswerKey(
     targetDepartmentId: payload.departmentId || null,
     targetDepartmentName: payload.departmentName || null,
     targetYear: payload.academicYear,
-    targetSection: payload.sectionName || null
+    targetSection: payload.sectionName || null,
+    targetRoute: 'CHALLENGES',
+    targetEntityId: quizRef.id
   });
+}
+
+export async function fetchQuizAnswerKeyForReview(db, quizId) {
+  if (!isValidId(quizId)) throw new UserValidationError('Invalid quiz ID.');
+  const snap = await getDoc(doc(db, 'quizzes', quizId, 'private', 'answer_key'));
+  if (!snap.exists()) return null;
+  const data = snap.data() || {};
+  return {
+    quizId,
+    correctIndices: Array.isArray(data.correctIndices) ? data.correctIndices.map((n) => Number(n) || 0) : []
+  };
 }
 
 export async function loadQuizImageDataUrl(db, quiz) {
@@ -1292,6 +1331,15 @@ export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
   const attemptId = `${uid}_${quiz.id}`;
   let studentName = sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60);
   if (studentName.length < 2) studentName = 'Student';
+  const fallbackArchive = archiveMonthMeta(Date.now());
+  const archiveKey =
+    typeof quiz?.archiveMonthKey === 'string' && quiz.archiveMonthKey.length >= 4
+      ? quiz.archiveMonthKey.slice(0, 16)
+      : fallbackArchive.key;
+  const archiveLabel =
+    typeof quiz?.archiveMonthLabel === 'string' && quiz.archiveMonthLabel.length >= 2
+      ? quiz.archiveMonthLabel.slice(0, 40)
+      : fallbackArchive.label;
 
   await setDoc(doc(db, 'quiz_attempts', attemptId), {
     userId: uid,
@@ -1299,6 +1347,8 @@ export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
     quizId: quiz.id,
     quizTitle: sanitizeText(quiz.title || 'Quiz').slice(0, 100) || 'Quiz',
     selectedIndices: cleanSelectedIndices,
+    archiveMonthKey: archiveKey,
+    archiveMonthLabel: archiveLabel,
     status: 'SUBMITTED',
     score: 0,
     graded: false,
@@ -1405,7 +1455,9 @@ export async function gradeQuizAttemptAsAdmin(db, auth, attempt) {
     title: attempt.quizTitle,
     body: `Your quiz result is out: ${computedScore}%.`,
     category: 'GRADE',
-    targetUid: attempt.userId
+    targetUid: attempt.userId,
+    targetRoute: 'CHALLENGES',
+    targetEntityId: attempt.quizId
   });
   return computedScore;
 }
@@ -1832,6 +1884,33 @@ export async function setUserTimedBan(db, auth, targetUser, durationMinutes, rea
   );
 }
 
+export async function deleteUserAccountAsSuperAdmin(db, auth, targetUser) {
+  const actorUid = auth.currentUser?.uid;
+  if (!actorUid) throw new UserValidationError('Not authenticated.');
+  const targetUid = targetUser?.userId || targetUser?.id;
+  if (!isValidId(targetUid)) throw new UserValidationError('Invalid user ID.');
+  if (targetUid === actorUid) {
+    throw new UserValidationError('You cannot delete your own Super Admin account.');
+  }
+
+  await Promise.all([
+    deleteDoc(doc(db, 'admins', targetUid)).catch(() => {}),
+    deleteDoc(doc(db, 'doctors', targetUid)).catch(() => {}),
+    deleteDoc(doc(db, 'super_admins', targetUid)).catch(() => {}),
+    deleteDoc(doc(db, 'users', targetUid, 'private', 'pii')).catch(() => {})
+  ]);
+  await deleteDoc(doc(db, 'users', targetUid));
+
+  await logAuditEvent(
+    db,
+    auth,
+    'USER_DELETED',
+    'CRITICAL',
+    `users/${targetUid}`,
+    `Super Admin permanently deleted account ${targetUser.displayName || targetUid}.`
+  );
+}
+
 export async function sendSupportMessage(db, auth, { userRole, subject, body, imageFile = null }) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new UserValidationError('Not authenticated.');
@@ -2075,22 +2154,42 @@ export async function deleteChatMessage(db, auth, roomId, messageId) {
 export async function updateSystemSettingsAsSuperAdmin(
   db,
   auth,
-  { dailyAiLimit, dailyWriteLimit, aiEnabled, zeroCostLockActive, tutorialVideoUrl = '', tutorialVideoTitle = '' }
+  {
+    dailyAiLimit,
+    dailyWriteLimit,
+    aiEnabled,
+    zeroCostLockActive,
+    tutorialVideoUrl = '',
+    tutorialVideoTitle = '',
+    pomodoroFocusMinutes = 25,
+    pomodoroBreakMinutes = 5,
+    footerPoweredBy = '',
+    footerDirectedBy = ''
+  }
 ) {
   const uid = auth.currentUser?.uid;
   const aiCap = Math.max(1, Math.min(100, Number(dailyAiLimit) || 20));
   const writeCap = Math.max(10, Math.min(500, Number(dailyWriteLimit) || 100));
+  const focusMin = Math.max(1, Math.min(180, Math.trunc(Number(pomodoroFocusMinutes) || 25)));
+  const breakMin = Math.max(1, Math.min(60, Math.trunc(Number(pomodoroBreakMinutes) || 5)));
   const tutUrlCheck = validateOptionalHttpsUrl(tutorialVideoUrl);
   if (!tutUrlCheck.valid) throw new UserValidationError(tutUrlCheck.reason);
   const cleanTitle = sanitizeText(tutorialVideoTitle || '').slice(0, 120);
+  assertCleanText(`${footerPoweredBy || ''} ${footerDirectedBy || ''}`);
+  const cleanPoweredBy = sanitizeText(footerPoweredBy || '').slice(0, 120);
+  const cleanDirectedBy = sanitizeText(footerDirectedBy || '').slice(0, 120);
 
   await updateDoc(doc(db, 'system_settings', 'global'), {
     dailyAiLimitPerUser: aiCap,
     dailyWriteLimitPerUser: writeCap,
     aiEnabled: Boolean(aiEnabled),
     zeroCostLockActive: Boolean(zeroCostLockActive),
+    pomodoroFocusMinutes: focusMin,
+    pomodoroBreakMinutes: breakMin,
     tutorialVideoUrl: tutUrlCheck.value ? tutUrlCheck.value : deleteField(),
     tutorialVideoTitle: cleanTitle ? cleanTitle : deleteField(),
+    footerPoweredBy: cleanPoweredBy ? cleanPoweredBy : deleteField(),
+    footerDirectedBy: cleanDirectedBy ? cleanDirectedBy : deleteField(),
     updatedBy: uid,
     updatedAt: serverTimestamp()
   });
@@ -2101,7 +2200,7 @@ export async function updateSystemSettingsAsSuperAdmin(
     'SETTINGS_CHANGED',
     'HIGH',
     'system_settings/global',
-    `Super Admin updated settings: aiLimit=${aiCap}, aiEnabled=${Boolean(aiEnabled)}, lock=${Boolean(zeroCostLockActive)}`
+    `Super Admin updated settings: aiLimit=${aiCap}, pomodoro=${focusMin}/${breakMin}m, aiEnabled=${Boolean(aiEnabled)}`
   );
 }
 
@@ -2185,7 +2284,7 @@ export async function markLectureWatched(db, auth, courseId, currentWatchedIds =
   }).catch(() => {});
 }
 
-// --- Assignments & Google Classroom ("اللي عليا") ---
+// --- Built-in UniCore Assignments & Submissions ("اللي عليا") ---
 
 export function subscribeAssignments(db, uid, isAdmin, studentYear, onData, onError) {
   if (isAdmin) {
@@ -2246,15 +2345,16 @@ export async function createAssignment(
   {
     title,
     description,
+    courseId = '',
     courseTitle = '',
     departmentId = null,
     departmentName = null,
     academicYear = null,
     sectionName = null,
     dueAtMillis,
-    classroomLink = '',
+    maxPoints = 100,
+    attachmentFile = null,
     videoUrl = '',
-    sourceType = 'APP',
     ownerUid = 'ALL'
   }
 ) {
@@ -2265,12 +2365,16 @@ export async function createAssignment(
   if (!tRes.valid) throw new UserValidationError(tRes.reason);
   const dRes = validateBoundedText(description || title, 'Assignment details', 1, 600);
   if (!dRes.valid) throw new UserValidationError(dRes.reason);
-  const cRes = validateOptionalHttpsUrl(classroomLink);
-  if (!cRes.valid) throw new UserValidationError(cRes.reason);
   const vRes = validateOptionalHttpsUrl(videoUrl);
   if (!vRes.valid) throw new UserValidationError(vRes.reason);
 
+  let filePayload = null;
+  if (attachmentFile) {
+    filePayload = await readFileAsBoundedBase64Attachment(attachmentFile, 500 * 1024);
+  }
+
   const dueMs = Number(dueAtMillis) || Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const pointsCap = Math.max(1, Math.min(1000, Math.trunc(Number(maxPoints) || 100)));
   let senderName = sanitizeText(auth.currentUser?.displayName || 'UniCore User').slice(0, 60);
   if (senderName.length < 2) senderName = 'User';
 
@@ -2281,7 +2385,8 @@ export async function createAssignment(
     description: dRes.value,
     academicYear: cleanYear,
     dueAtMillis: dueMs,
-    sourceType: sourceType === 'CLASSROOM' ? 'CLASSROOM' : 'APP',
+    maxPoints: pointsCap,
+    sourceType: 'APP',
     ownerUid: ownerUid === 'ALL' ? 'ALL' : uid,
     published: true,
     createdBy: uid,
@@ -2290,9 +2395,14 @@ export async function createAssignment(
     updatedAt: serverTimestamp()
   };
 
+  if (courseId && isValidId(courseId)) payload.courseId = courseId;
   if (courseTitle && sanitizeText(courseTitle)) payload.courseTitle = sanitizeText(courseTitle).slice(0, 100);
-  if (cRes.value) payload.classroomLink = cRes.value;
   if (vRes.value) payload.videoUrl = vRes.value;
+  if (filePayload) {
+    payload.attachmentBase64 = filePayload.base64;
+    payload.attachmentMimeType = filePayload.mimeType;
+    payload.attachmentName = filePayload.fileName;
+  }
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
   if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
@@ -2312,63 +2422,141 @@ export async function createAssignment(
       targetDepartmentId: payload.departmentId || null,
       targetDepartmentName: payload.departmentName || null,
       targetYear: payload.academicYear,
-      targetSection: payload.sectionName || null
+      targetSection: payload.sectionName || null,
+      targetRoute: 'DUE',
+      targetEntityId: docRef.id
     });
   }
   return docRef.id;
 }
 
-export async function importClassroomAssignments(db, auth, items, userProfile) {
-  const uid = auth.currentUser?.uid;
-  if (!uid) throw new UserValidationError('Not authenticated.');
-  let count = 0;
-
-  for (const item of items || []) {
-    const safeExt = String(item.externalId || `${Date.now()}_${count}`)
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 80);
-    const docId = `${uid.slice(0, 24)}_${safeExt}`.slice(0, 120);
-    const cleanTitle = sanitizeText(item.title || 'Classroom Task').slice(0, 120) || 'Classroom Task';
-    const cleanDesc = sanitizeText(item.description || cleanTitle).slice(0, 600) || cleanTitle;
-    const cleanCourse = sanitizeText(item.courseTitle || 'Google Classroom').slice(0, 100);
-    const cRes = validateOptionalHttpsUrl(item.classroomLink || '');
-
-    const payload = {
-      title: cleanTitle,
-      description: cleanDesc,
-      courseTitle: cleanCourse,
-      academicYear: sanitizeText(userProfile?.academicYear || '').slice(0, 40) || 'ALL',
-      dueAtMillis: Number(item.dueAtMillis) || Date.now() + 7 * 24 * 60 * 60 * 1000,
-      sourceType: 'CLASSROOM',
-      ownerUid: uid,
-      published: true,
-      createdBy: uid,
-      createdByName: sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60) || 'Student',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    };
-    if (cRes.valid && cRes.value) payload.classroomLink = cRes.value;
-    if (userProfile?.departmentId && isValidId(userProfile.departmentId)) {
-      payload.departmentId = userProfile.departmentId;
-    }
-    if (userProfile?.departmentName) payload.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
-    if (userProfile?.sectionName) payload.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
-
-    await setDoc(doc(db, 'assignments', docId), payload, { merge: true });
-    count += 1;
-  }
-
-  await updateDoc(doc(db, 'users', uid), {
-    classroomConnected: true,
-    updatedAt: serverTimestamp()
-  }).catch(() => {});
-
-  return count;
-}
-
 export async function deleteAssignment(db, assignmentId) {
   if (!isValidId(assignmentId)) throw new UserValidationError('Invalid assignment ID.');
   await deleteDoc(doc(db, 'assignments', assignmentId));
+}
+
+export function subscribeAssignmentSubmissions(db, uid, isStaff, onData, onError) {
+  const q = isStaff
+    ? collection(db, 'assignment_submissions')
+    : query(collection(db, 'assignment_submissions'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => timestampSec(b.updatedAt) - timestampSec(a.updatedAt));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export async function submitAssignmentWork(db, auth, { assignment, answerText, attachmentFile = null }) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!isValidId(assignment?.id)) throw new UserValidationError('Invalid assignment.');
+  assertCleanText(answerText || '');
+  const cleanAnswer = sanitizeText(answerText || '').slice(0, 4000);
+
+  let filePayload = null;
+  if (attachmentFile) {
+    filePayload = await readFileAsBoundedBase64Attachment(attachmentFile, 500 * 1024);
+  }
+
+  if (!cleanAnswer && !filePayload) {
+    throw new UserValidationError('Write an answer or attach a PDF/image file before submitting.');
+  }
+
+  let studentName = sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60);
+  if (studentName.length < 2) studentName = 'Student';
+
+  const subId = `${uid}_${assignment.id}`;
+  const existing = await getDoc(doc(db, 'assignment_submissions', subId)).catch(() => null);
+  const payload = {
+    assignmentId: assignment.id,
+    assignmentTitle: sanitizeText(assignment.title || 'Assignment').slice(0, 120) || 'Assignment',
+    userId: uid,
+    studentName,
+    answerText: cleanAnswer,
+    status: 'SUBMITTED',
+    maxPoints: Math.max(1, Math.min(1000, Math.trunc(Number(assignment.maxPoints) || 100))),
+    updatedAt: serverTimestamp()
+  };
+
+  if (assignment.courseId && isValidId(assignment.courseId)) payload.courseId = assignment.courseId;
+  if (assignment.courseTitle) payload.courseTitle = sanitizeText(assignment.courseTitle).slice(0, 100);
+  if (assignment.departmentId && isValidId(assignment.departmentId)) payload.departmentId = assignment.departmentId;
+  if (assignment.academicYear) payload.academicYear = sanitizeText(assignment.academicYear).slice(0, 40);
+  if (filePayload) {
+    payload.attachmentBase64 = filePayload.base64;
+    payload.attachmentMimeType = filePayload.mimeType;
+    payload.attachmentName = filePayload.fileName;
+  }
+
+  if (existing && existing.exists()) {
+    const updatePayload = {
+      studentName,
+      answerText: cleanAnswer,
+      updatedAt: serverTimestamp()
+    };
+    if (filePayload) {
+      updatePayload.attachmentBase64 = filePayload.base64;
+      updatePayload.attachmentMimeType = filePayload.mimeType;
+      updatePayload.attachmentName = filePayload.fileName;
+    }
+    await updateDoc(doc(db, 'assignment_submissions', subId), updatePayload);
+  } else {
+    payload.createdAt = serverTimestamp();
+    await setDoc(doc(db, 'assignment_submissions', subId), payload);
+  }
+
+  await updateDoc(doc(db, 'users', uid), {
+    lastActiveAtMillis: Date.now(),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+
+export async function gradeAssignmentSubmission(
+  db,
+  auth,
+  { submission, score, maxPoints = 100, feedback = '' }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!isValidId(submission?.id)) throw new UserValidationError('Invalid submission ID.');
+  assertCleanText(feedback || '');
+  const cleanMax = Math.max(1, Math.min(1000, Math.trunc(Number(maxPoints) || Number(submission.maxPoints) || 100)));
+  const cleanScore = Math.max(0, Math.min(cleanMax, Math.trunc(Number(score) || 0)));
+  const cleanFeedback = sanitizeText(feedback || '').slice(0, 800);
+
+  const updates = {
+    status: 'GRADED',
+    score: cleanScore,
+    maxPoints: cleanMax,
+    gradedBy: uid,
+    updatedAt: serverTimestamp()
+  };
+  if (cleanFeedback) updates.feedback = cleanFeedback;
+
+  await updateDoc(doc(db, 'assignment_submissions', submission.id), updates);
+
+  await logAuditEvent(
+    db,
+    auth,
+    'GRADE_FINALIZED',
+    'INFO',
+    `assignment_submissions/${submission.id}`,
+    `Graded assignment submission '${submission.assignmentTitle}' (${cleanScore}/${cleanMax}).`
+  );
+
+  await sendNotification(db, auth, {
+    title: submission.assignmentTitle || 'Assignment Graded',
+    body: `تم تصحيح الأسينمنت: ${cleanScore} / ${cleanMax}${cleanFeedback ? ` • ${cleanFeedback}` : ''}`,
+    category: 'GRADE',
+    targetUid: submission.userId,
+    targetRoute: 'DUE',
+    targetEntityId: submission.assignmentId
+  });
 }
 
 // --- Per-Section Weekly Schedule ---
@@ -2470,37 +2658,43 @@ export async function deleteScheduleItem(db, id) {
   await deleteDoc(doc(db, 'schedule_items', id));
 }
 
-// --- Live Zoom Sessions ---
+// --- Embedded Live Lectures (Jitsi Meet) & Attendance ---
 
-export function subscribeZoomSessions(db, isAdmin, studentYear, onData, onError) {
-  const q = isAdmin
-    ? collection(db, 'zoom_sessions')
+export function subscribeLectures(db, isStaff, studentYear, onData, onError) {
+  const q = isStaff
+    ? collection(db, 'lectures')
     : query(
-        collection(db, 'zoom_sessions'),
+        collection(db, 'lectures'),
         where('published', '==', true),
         where('academicYear', 'in', allowedStudentYears(studentYear))
       );
   return onSnapshot(
     q,
     (snap) => {
+      const rank = { live: 0, scheduled: 1, ended: 2 };
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (Number(a.scheduledAtMillis) || 0) - (Number(b.scheduledAtMillis) || 0));
+        .sort(
+          (a, b) =>
+            (rank[a.status] ?? 1) - (rank[b.status] ?? 1) ||
+            (Number(a.scheduledAt) || 0) - (Number(b.scheduledAt) || 0)
+        );
       onData(list);
     },
     onError
   );
 }
 
-export async function createZoomSession(
+export async function createLecture(
   db,
   auth,
   {
     title,
-    topic = '',
-    zoomUrl,
-    scheduledAtMillis,
+    courseName,
+    courseId = '',
+    scheduledAt = Date.now(),
     durationMinutes = 60,
+    startLiveImmediately = false,
     departmentId = null,
     departmentName = null,
     academicYear = null,
@@ -2509,57 +2703,165 @@ export async function createZoomSession(
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new UserValidationError('Not authenticated.');
-  assertCleanText(`${title} ${topic}`);
-  const tRes = validateBoundedText(title, 'Session title', 2, 120);
+  assertCleanText(`${title} ${courseName}`);
+  const tRes = validateBoundedText(title, 'Lecture title', 2, 120);
   if (!tRes.valid) throw new UserValidationError(tRes.reason);
-  const urlRes = validateOptionalHttpsUrl(zoomUrl);
-  if (!urlRes.valid || !urlRes.value) throw new UserValidationError('Enter a valid HTTPS Zoom link.');
+  const cRes = validateBoundedText(courseName, 'Course name', 2, 100);
+  if (!cRes.valid) throw new UserValidationError(cRes.reason);
 
-  const whenMs = Number(scheduledAtMillis) || Date.now();
-  const dur = Math.max(10, Math.min(360, Number(durationMinutes) || 60));
-  let hostName = sanitizeText(auth.currentUser?.displayName || 'Instructor').slice(0, 60);
-  if (hostName.length < 2) hostName = 'Host';
+  const whenMs = Number(scheduledAt) || Date.now();
+  const dur = Math.max(10, Math.min(360, Math.trunc(Number(durationMinutes) || 60)));
+  let doctorName = sanitizeText(auth.currentUser?.displayName || 'Instructor').slice(0, 60);
+  if (doctorName.length < 2) doctorName = 'Instructor';
 
+  const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+  const cleanSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
+  const status = startLiveImmediately ? 'live' : 'scheduled';
+  const roomName = makeShortId('unicore_room').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+
+  const docRef = doc(collection(db, 'lectures'));
   const payload = {
     title: tRes.value,
-    zoomUrl: urlRes.value,
-    scheduledAtMillis: whenMs,
+    courseName: cRes.value,
+    doctorId: uid,
+    doctorName,
+    year: cleanYear,
+    academicYear: cleanYear,
+    section: cleanSection,
+    sectionName: cleanSection,
+    scheduledAt: whenMs,
     durationMinutes: dur,
-    hostName,
-    academicYear: sanitizeText(academicYear || '').slice(0, 40) || 'ALL',
+    status,
+    roomName,
     published: true,
-    createdBy: uid,
-    createdByName: hostName,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
-  if (topic && sanitizeText(topic)) payload.topic = sanitizeText(topic).slice(0, 300);
+
+  if (courseId && isValidId(courseId)) payload.courseId = courseId;
   if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
   if (departmentName && sanitizeText(departmentName).length >= 1) {
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   }
-  if (sectionName && sanitizeText(sectionName)) {
-    payload.sectionName = sanitizeText(sectionName).slice(0, 40);
-  }
 
-  const docRef = doc(collection(db, 'zoom_sessions'));
   await setDoc(docRef, payload);
 
+  await logAuditEvent(
+    db,
+    auth,
+    'LECTURE_CREATED',
+    'INFO',
+    `lectures/${docRef.id}`,
+    `Created live lecture '${tRes.value}' (${status}) in room ${roomName}.`
+  );
+
   await sendNotification(db, auth, {
-    title: `محاضرة Zoom: ${tRes.value}`,
-    body: `${hostName} • ${new Date(whenMs).toLocaleString()}`,
-    category: 'ZOOM',
+    title: status === 'live' ? `🔴 بث مباشر الآن: ${tRes.value}` : `محاضرة جديدة: ${tRes.value}`,
+    body: `${cRes.value} • ${doctorName}`,
+    category: 'LECTURE',
     targetUid: 'ALL',
     targetDepartmentId: payload.departmentId || null,
     targetDepartmentName: payload.departmentName || null,
-    targetYear: payload.academicYear,
-    targetSection: payload.sectionName || null
+    targetYear: cleanYear,
+    targetSection: cleanSection,
+    targetRoute: 'CAMPUS',
+    targetEntityId: docRef.id
   });
+
+  return docRef.id;
 }
 
-export async function deleteZoomSession(db, id) {
-  if (!isValidId(id)) throw new UserValidationError('Invalid Zoom session ID.');
-  await deleteDoc(doc(db, 'zoom_sessions', id));
+export async function updateLectureStatus(db, auth, lecture, nextStatus) {
+  if (!isValidId(lecture?.id)) throw new UserValidationError('Invalid lecture ID.');
+  if (!['scheduled', 'live', 'ended'].includes(nextStatus)) {
+    throw new UserValidationError('Invalid lecture status.');
+  }
+  await updateDoc(doc(db, 'lectures', lecture.id), {
+    status: nextStatus,
+    updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'LECTURE_STATUS_CHANGED',
+    'INFO',
+    `lectures/${lecture.id}`,
+    `Lecture '${lecture.title}' status changed to '${nextStatus}'.`
+  );
+
+  if (nextStatus === 'live') {
+    await sendNotification(db, auth, {
+      title: `🔴 المحاضرة بدأت الآن: ${lecture.title}`,
+      body: `${lecture.courseName} • اضغط للانضمام للغرفة المباشرة`,
+      category: 'LECTURE',
+      targetUid: 'ALL',
+      targetDepartmentId: lecture.departmentId || null,
+      targetDepartmentName: lecture.departmentName || null,
+      targetYear: lecture.academicYear || lecture.year || 'ALL',
+      targetSection: lecture.sectionName || lecture.section || null,
+      targetRoute: 'CAMPUS',
+      targetEntityId: lecture.id
+    });
+  }
+}
+
+export async function deleteLecture(db, auth, lectureId) {
+  if (!isValidId(lectureId)) throw new UserValidationError('Invalid lecture ID.');
+  await deleteDoc(doc(db, 'lectures', lectureId));
+  if (auth) {
+    await logAuditEvent(
+      db,
+      auth,
+      'LECTURE_DELETED',
+      'INFO',
+      `lectures/${lectureId}`,
+      'Deleted lecture.'
+    );
+  }
+}
+
+export async function recordLectureAttendance(db, auth, lecture) {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isValidId(lecture?.id)) return;
+  let studentName = sanitizeText(auth.currentUser?.displayName || 'Student').slice(0, 60);
+  if (studentName.length < 2) studentName = 'Student';
+
+  const payload = {
+    userId: uid,
+    lectureId: lecture.id,
+    studentName,
+    joinedAtMillis: Date.now()
+  };
+  if (lecture.courseId && isValidId(lecture.courseId)) payload.courseId = lecture.courseId;
+  if (lecture.courseName) payload.courseName = sanitizeText(lecture.courseName).slice(0, 100);
+  if (lecture.doctorId && isValidId(lecture.doctorId)) payload.doctorId = lecture.doctorId;
+  if (lecture.year || lecture.academicYear) {
+    payload.year = sanitizeText(lecture.academicYear || lecture.year).slice(0, 40);
+  }
+  if (lecture.section || lecture.sectionName) {
+    payload.section = sanitizeText(lecture.sectionName || lecture.section).slice(0, 40);
+  }
+
+  await setDoc(doc(db, 'lectures', lecture.id, 'attendance', uid), payload);
+  await updateDoc(doc(db, 'users', uid), {
+    lastActiveAtMillis: Date.now(),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+
+export function subscribeLectureAttendances(db, uid, isStaff, onData, onError) {
+  const q = isStaff
+    ? collectionGroup(db, 'attendance')
+    : query(collectionGroup(db, 'attendance'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      onData(list);
+    },
+    onError
+  );
 }
 
 // --- Instructions for Everyone ("تعليمات للكل") ---

@@ -90,6 +90,7 @@ export function buildCandidateList(courses = [], driveFiles = [], vaultFiles = [
     list.push({
       kind: 'COURSE',
       sourceId: `course_${course.id}`,
+      courseName: course.title || 'General',
       displayTitle: course.title || '',
       fileName: course.attachmentName || course.title || '',
       contextSubtitle: [course.departmentName, course.academicYear, course.description].filter(Boolean).join(' • '),
@@ -105,6 +106,7 @@ export function buildCandidateList(courses = [], driveFiles = [], vaultFiles = [
     list.push({
       kind: 'DRIVE',
       sourceId: `drive_${file.fileId}`,
+      courseName: file.rootFolderTitle || file.folderTitle || file.subFolderPath || 'Course Library',
       displayTitle: file.name || '',
       fileName: file.name || '',
       contextSubtitle: contextLabel,
@@ -116,6 +118,7 @@ export function buildCandidateList(courses = [], driveFiles = [], vaultFiles = [
     list.push({
       kind: 'VAULT',
       sourceId: `vault_${record.id}`,
+      courseName: 'Saved Files',
       displayTitle: record.originalName || '',
       fileName: record.originalName || '',
       contextSubtitle: 'My Files Vault',

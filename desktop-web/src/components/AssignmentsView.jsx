@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   ClipboardList,
   Clock,
-  ExternalLink,
-  Link2,
+  FileText,
+  Paperclip,
   PlayCircle,
   Plus,
-  RefreshCw,
+  Send,
   Trash2,
   X
 } from 'lucide-react';
@@ -16,14 +17,40 @@ import {
   canManageAcademicItem,
   createAssignment,
   deleteAssignment,
-  importClassroomAssignments,
+  gradeAssignmentSubmission,
   matchesStudentScope,
+  submitAssignmentWork,
   toggleAssignmentCompleted
 } from '../data/firestoreService';
-import { fetchGoogleClassroomAssignments, requestClassroomAccessToken } from '../firebase/config';
 import { openExternalHttpsUrl } from '../utils/externalLink';
-import { safeUserErrorMessage } from '../security/validators';
+import { base64ToUint8, safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
+
+const ALLOWED_ATTACHMENT_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg']);
+
+function openValidatedAttachment(base64, mimeType, fileName, onShowToast) {
+  try {
+    const safeMime = ALLOWED_ATTACHMENT_MIMES.has(mimeType) ? mimeType : null;
+    if (!safeMime || !base64) {
+      throw new Error('Unsupported or unavailable attachment.');
+    }
+    const bytes = base64ToUint8(base64);
+    const blob = new Blob([bytes], { type: safeMime });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!win) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || 'attachment';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (err) {
+    onShowToast?.(safeUserErrorMessage(err, 'Could not open attachment.'));
+  }
+}
 
 export default function AssignmentsView({
   strings,
@@ -31,21 +58,24 @@ export default function AssignmentsView({
   auth,
   userRole,
   userProfile,
-  departments,
-  assignments,
+  departments = [],
+  courses = [],
+  assignments = [],
+  submissions = [],
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
+  const currentUid = auth.currentUser?.uid || '';
   const completedIds = Array.isArray(userProfile?.completedAssignmentIds)
     ? userProfile.completedAssignmentIds
     : [];
 
-  const [filter, setFilter] = useState('PENDING');
+  const [filter, setFilter] = useState('PENDING'); // PENDING | ALL | DONE | GRADED
   const [selectedDeptId, setSelectedDeptId] = useState(null);
   const [selectedYear, setSelectedYear] = useState(null);
-  const [syncingClassroom, setSyncingClassroom] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createMode, setCreateMode] = useState('APP'); // 'APP' or 'CLASSROOM'
+  const [submitTarget, setSubmitTarget] = useState(null);
+  const [gradingTarget, setGradingTarget] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const isArabic = strings.language !== 'ENGLISH';
 
@@ -69,6 +99,17 @@ export default function AssignmentsView({
       });
   }, [departments, userRole, userProfile]);
 
+  const scopedCourses = useMemo(() => {
+    if (userRole !== 'DOCTOR') return courses;
+    return courses.filter((c) =>
+      canManageAcademicItem(userProfile, userRole, {
+        courseId: c.id,
+        departmentId: c.departmentId,
+        academicYear: c.academicYear
+      })
+    );
+  }, [courses, userRole, userProfile]);
+
   const scopedAssignments = useMemo(() => {
     return assignments
       .filter((a) => {
@@ -78,8 +119,8 @@ export default function AssignmentsView({
         if (userRole === 'DOCTOR') {
           const inScope =
             matchesStudentScope(userProfile, userRole, a) ||
-            a.createdBy === auth.currentUser?.uid ||
-            a.ownerUid === auth.currentUser?.uid;
+            a.createdBy === currentUid ||
+            a.ownerUid === currentUid;
           if (!inScope) return false;
         }
         const matchesDept =
@@ -90,51 +131,38 @@ export default function AssignmentsView({
         return matchesDept && matchesYear;
       })
       .map((a) => {
-        const isDone = completedIds.includes(a.id);
+        const mySubmission = submissions.find(
+          (s) => s.assignmentId === a.id && s.userId === currentUid
+        ) || null;
+        const itemSubmissions = submissions.filter((s) => s.assignmentId === a.id);
+        const isDone = completedIds.includes(a.id) || Boolean(mySubmission);
+        const isGraded = mySubmission?.status === 'GRADED' && typeof mySubmission?.score === 'number';
         const dueMs = Number(a.dueAtMillis) || 0;
         const isOverdue = !isDone && dueMs > 0 && nowMs > dueMs;
         const isDueSoon = !isDone && dueMs >= nowMs && dueMs - nowMs <= 24 * 60 * 60 * 1000;
-        return { ...a, isDone, isOverdue, isDueSoon };
+        return { ...a, isDone, isGraded, mySubmission, itemSubmissions, isOverdue, isDueSoon };
       });
-  }, [assignments, userRole, userProfile, selectedDeptId, selectedYear, completedIds, nowMs]);
+  }, [assignments, submissions, userRole, userProfile, currentUid, selectedDeptId, selectedYear, completedIds, nowMs]);
 
   const filteredList = useMemo(() => {
     return scopedAssignments.filter((a) => {
       if (filter === 'PENDING') return !a.isDone;
       if (filter === 'DONE') return a.isDone;
-      if (filter === 'CLASSROOM') return a.sourceType === 'CLASSROOM';
+      if (filter === 'GRADED') {
+        return userRole === 'STUDENT'
+          ? a.isGraded
+          : a.itemSubmissions.some((s) => s.status === 'GRADED');
+      }
       return true;
     });
-  }, [scopedAssignments, filter]);
+  }, [scopedAssignments, filter, userRole]);
 
   const selectedDept = scopedDepartments.find((d) => d.id === selectedDeptId) || null;
-
   const openExternal = (url) => openExternalHttpsUrl(url, onShowToast);
-
-  const handleSyncClassroom = async () => {
-    setSyncingClassroom(true);
-    try {
-      const token = await requestClassroomAccessToken(auth);
-      if (!token) {
-        throw new Error('Could not obtain Google Classroom permission token.');
-      }
-      const fetched = await fetchGoogleClassroomAssignments(token);
-      if (fetched.length === 0) {
-        onShowToast('Google Classroom connected — 0 active tasks found.');
-      } else {
-        const savedCount = await importClassroomAssignments(db, auth, fetched, userProfile);
-        onShowToast(`${strings.classroomSyncedToast} ${savedCount}`);
-      }
-    } catch (err) {
-      onShowToast(safeUserErrorMessage(err, 'Classroom sync failed.'));
-    } finally {
-      setSyncingClassroom(false);
-    }
-  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* Hero & Classroom Integration Bar */}
+      {/* Header Bar */}
       <div className="m3-card accent-secondary">
         <div className="row-between" style={{ flexWrap: 'wrap' }}>
           <div className="row-gap">
@@ -144,41 +172,16 @@ export default function AssignmentsView({
               <div className="muted" style={{ fontSize: '0.82rem' }}>{strings.myDueSubtitle}</div>
             </div>
           </div>
-          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+          {canManage ? (
             <button
               type="button"
-              className="btn btn-tonal"
-              disabled={syncingClassroom}
-              onClick={handleSyncClassroom}
+              className="btn btn-primary"
+              onClick={() => setShowCreateModal(true)}
             >
-              <RefreshCw size={15} className={syncingClassroom ? 'spin' : ''} />
-              <span>{syncingClassroom ? strings.syncingClassroomLabel : strings.syncClassroomAction}</span>
+              <Plus size={16} />
+              <span>{strings.addAssignmentAction}</span>
             </button>
-            <button
-              type="button"
-              className="btn btn-outlined"
-              onClick={() => {
-                setCreateMode('CLASSROOM');
-                setShowCreateModal(true);
-              }}
-            >
-              <Link2 size={15} />
-              <span>{strings.addManualClassroomTask}</span>
-            </button>
-            {canManage ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setCreateMode('APP');
-                  setShowCreateModal(true);
-                }}
-              >
-                <Plus size={16} />
-                <span>{strings.addAssignmentAction}</span>
-              </button>
-            ) : null}
-          </div>
+          ) : null}
         </div>
       </div>
 
@@ -227,7 +230,7 @@ export default function AssignmentsView({
           { id: 'PENDING', label: strings.dueFilterPending },
           { id: 'ALL', label: strings.dueFilterAll },
           { id: 'DONE', label: strings.dueFilterDone },
-          { id: 'CLASSROOM', label: strings.dueFilterClassroom }
+          { id: 'GRADED', label: strings.dueFilterGraded }
         ].map((chip) => (
           <button
             key={chip.id}
@@ -249,27 +252,32 @@ export default function AssignmentsView({
         </div>
       ) : (
         filteredList.map((item) => {
-          const canDelete =
+          const canManageThis =
             canManageAcademicItem(userProfile, userRole, item) ||
-            item.createdBy === auth.currentUser?.uid;
+            item.createdBy === currentUid;
           const dueText = item.dueAtMillis ? new Date(item.dueAtMillis).toLocaleString() : '—';
+          const maxPts = Number(item.maxPoints) || 100;
+          const mySub = item.mySubmission;
+
           return (
             <div
               key={item.id}
               className={`m3-card ${item.isOverdue ? 'accent-error' : ''}`}
-              style={item.isDone ? { opacity: 0.78 } : undefined}
+              style={item.isDone && !item.isGraded ? { opacity: 0.88 } : undefined}
             >
               <div className="row-between" style={{ flexWrap: 'wrap' }}>
                 <div className="chip-row">
                   <span
                     className={`pill ${
-                      item.isDone
+                      item.isGraded
                         ? 'pill-secondary'
-                        : item.isOverdue
-                          ? 'pill-error'
-                          : item.isDueSoon
-                            ? 'pill-tertiary'
-                            : 'pill-primary'
+                        : item.isDone
+                          ? 'pill-secondary'
+                          : item.isOverdue
+                            ? 'pill-error'
+                            : item.isDueSoon
+                              ? 'pill-tertiary'
+                              : 'pill-primary'
                     }`}
                   >
                     {item.isDone ? (
@@ -280,24 +288,27 @@ export default function AssignmentsView({
                       <Clock size={13} />
                     )}
                     <span>
-                      {item.isDone
-                        ? strings.completedBadge
-                        : item.isOverdue
-                          ? strings.overdueBadge
-                          : item.isDueSoon
-                            ? strings.dueSoonBadge
-                            : strings.upcomingBadge}
+                      {item.isGraded
+                        ? strings.gradedWorkBadge
+                        : item.isDone
+                          ? strings.completedBadge
+                          : item.isOverdue
+                            ? strings.overdueBadge
+                            : item.isDueSoon
+                              ? strings.dueSoonBadge
+                              : strings.upcomingBadge}
                     </span>
+                  </span>
+
+                  <span className="pill pill-tertiary">
+                    <Award size={13} />
+                    <span>{maxPts} pts</span>
                   </span>
 
                   {!item.isDone && item.dueAtMillis > 0 ? (
                     <span className={`pill ${item.isOverdue ? 'pill-error' : item.isDueSoon ? 'pill-tertiary' : 'pill-secondary'}`}>
                       ⏳ {formatAssignmentCountdown(item.dueAtMillis, nowMs, isArabic)}
                     </span>
-                  ) : null}
-
-                  {item.sourceType === 'CLASSROOM' ? (
-                    <span className="pill pill-tertiary">Google Classroom</span>
                   ) : null}
 
                   {item.courseTitle ? (
@@ -311,7 +322,7 @@ export default function AssignmentsView({
                   ) : null}
                 </div>
 
-                {canDelete ? (
+                {canManageThis ? (
                   <button
                     type="button"
                     className="icon-btn"
@@ -346,10 +357,48 @@ export default function AssignmentsView({
                 {strings.dueDateTimeLabel}: {dueText}
               </div>
 
+              {mySub ? (
+                <div className="m3-subsurface" style={{ gap: '6px' }}>
+                  <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                    <span className="pill pill-primary">
+                      {mySub.status === 'GRADED'
+                        ? `${strings.gradedWorkBadge}: ${mySub.score} / ${mySub.maxPoints || maxPts}`
+                        : strings.submittedWorkBadge}
+                    </span>
+                    {mySub.attachmentBase64 ? (
+                      <button
+                        type="button"
+                        className="btn btn-text"
+                        style={{ minHeight: '30px', padding: '4px 8px', fontSize: '0.82rem' }}
+                        onClick={() =>
+                          openValidatedAttachment(
+                            mySub.attachmentBase64,
+                            mySub.attachmentMimeType,
+                            mySub.attachmentName,
+                            onShowToast
+                          )
+                        }
+                      >
+                        <FileText size={14} />
+                        <span>{mySub.attachmentName || strings.openAttachmentAction}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  {mySub.answerText ? (
+                    <div style={{ fontSize: '0.88rem', whiteSpace: 'pre-wrap' }}>{mySub.answerText}</div>
+                  ) : null}
+                  {mySub.feedback ? (
+                    <div style={{ fontSize: '0.84rem', color: 'var(--secondary)', fontWeight: 600 }}>
+                      {strings.feedbackLabel}: {mySub.feedback}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="row-gap" style={{ flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className={`btn ${item.isDone ? 'btn-secondary' : 'btn-primary'}`}
+                  className={`btn ${completedIds.includes(item.id) ? 'btn-secondary' : 'btn-outlined'}`}
                   onClick={() =>
                     toggleAssignmentCompleted(db, auth, item.id, completedIds).catch((e) =>
                       onShowToast(safeUserErrorMessage(e, 'Could not update assignment.'))
@@ -357,17 +406,48 @@ export default function AssignmentsView({
                   }
                 >
                   <CheckCircle2 size={15} />
-                  <span>{item.isDone ? strings.completedBadge : strings.markDoneAction}</span>
+                  <span>{completedIds.includes(item.id) ? strings.completedBadge : strings.markDoneAction}</span>
                 </button>
 
-                {item.classroomLink ? (
+                {userRole === 'STUDENT' && mySub?.status !== 'GRADED' ? (
                   <button
                     type="button"
-                    className="btn btn-outlined"
-                    onClick={() => openExternal(item.classroomLink)}
+                    className="btn btn-primary"
+                    onClick={() => setSubmitTarget(item)}
                   >
-                    <ExternalLink size={15} />
-                    <span>{strings.openClassroomAction}</span>
+                    <Send size={15} />
+                    <span>{mySub ? strings.resubmitWorkAction : strings.submitWorkAction}</span>
+                  </button>
+                ) : null}
+
+                {canManageThis ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setGradingTarget(item)}
+                  >
+                    <Award size={15} />
+                    <span>
+                      {strings.gradeSubmissionsAction} ({item.itemSubmissions.length})
+                    </span>
+                  </button>
+                ) : null}
+
+                {item.attachmentBase64 ? (
+                  <button
+                    type="button"
+                    className="btn btn-tonal"
+                    onClick={() =>
+                      openValidatedAttachment(
+                        item.attachmentBase64,
+                        item.attachmentMimeType,
+                        item.attachmentName,
+                        onShowToast
+                      )
+                    }
+                  >
+                    <Paperclip size={15} />
+                    <span>{item.attachmentName || strings.openAttachmentAction}</span>
                   </button>
                 ) : null}
 
@@ -390,9 +470,9 @@ export default function AssignmentsView({
       {showCreateModal ? (
         <CreateAssignmentModal
           strings={strings}
-          mode={createMode}
           userRole={userRole}
           departments={scopedDepartments}
+          courses={scopedCourses}
           userProfile={userProfile}
           onClose={() => setShowCreateModal(false)}
           onSubmit={async (payload) => {
@@ -406,11 +486,258 @@ export default function AssignmentsView({
           }}
         />
       ) : null}
+
+      {submitTarget ? (
+        <SubmitWorkModal
+          strings={strings}
+          assignment={submitTarget}
+          existingSubmission={submitTarget.mySubmission}
+          onClose={() => setSubmitTarget(null)}
+          onSubmit={async ({ answerText, attachmentFile }) => {
+            try {
+              await submitAssignmentWork(db, auth, {
+                assignment: submitTarget,
+                answerText,
+                attachmentFile
+              });
+              setSubmitTarget(null);
+              onShowToast(strings.submittedWorkBadge);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not submit assignment.'));
+            }
+          }}
+        />
+      ) : null}
+
+      {gradingTarget ? (
+        <SubmissionsGradingModal
+          strings={strings}
+          db={db}
+          auth={auth}
+          assignment={gradingTarget}
+          submissions={submissions.filter((s) => s.assignmentId === gradingTarget.id)}
+          onClose={() => setGradingTarget(null)}
+          onShowToast={onShowToast}
+        />
+      ) : null}
     </div>
   );
 }
 
-function CreateAssignmentModal({ strings, mode, userRole, departments, userProfile, onClose, onSubmit }) {
+function SubmitWorkModal({ strings, assignment, existingSubmission, onClose, onSubmit }) {
+  const [answerText, setAnswerText] = useState(existingSubmission?.answerText || '');
+  const [attachmentFile, setAttachmentFile] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  const pickFile = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pdf,application/pdf,image/png,image/jpeg';
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (f) setAttachmentFile(f);
+    };
+    input.click();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-panel"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSaving(true);
+          await onSubmit({ answerText, attachmentFile });
+          setSaving(false);
+        }}
+      >
+        <div className="row-between">
+          <h3 style={{ margin: 0 }}>{assignment.title}</h3>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="field-group">
+          <label className="field-label">{strings.answerTextLabel}</label>
+          <textarea
+            className="m3-textarea"
+            rows={4}
+            value={answerText}
+            onChange={(e) => setAnswerText(e.target.value)}
+            placeholder={strings.answerTextLabel}
+          />
+        </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-outlined" onClick={pickFile}>
+            <Paperclip size={15} />
+            <span>{strings.attachAssignmentFileAction}</span>
+          </button>
+          {attachmentFile ? (
+            <div className="row-gap pill pill-secondary" style={{ padding: '6px 10px' }}>
+              <span>{attachmentFile.name}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: '22px', height: '22px' }}
+                onClick={() => setAttachmentFile(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>
+            {strings.cancelAction}
+          </button>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={saving || (!answerText.trim() && !attachmentFile)}
+          >
+            {saving ? <span className="spinner" /> : strings.submitWorkAction}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function SubmissionsGradingModal({ strings, db, auth, assignment, submissions, onClose, onShowToast }) {
+  const maxPoints = Number(assignment.maxPoints) || 100;
+  const [draftScores, setDraftScores] = useState({});
+  const [draftFeedback, setDraftFeedback] = useState({});
+  const [savingId, setSavingId] = useState(null);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-panel"
+        style={{ maxWidth: '720px', maxHeight: '88vh', overflowY: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="row-between">
+          <div>
+            <h3 style={{ margin: 0 }}>{strings.gradeSubmissionsAction}</h3>
+            <div className="muted" style={{ fontSize: '0.82rem' }}>
+              {assignment.title} • {strings.maxPointsLabel}: {maxPoints}
+            </div>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        {submissions.length === 0 ? (
+          <div className="muted" style={{ padding: '16px 0', textAlign: 'center' }}>
+            {strings.noSubmissionsYet}
+          </div>
+        ) : (
+          submissions.map((sub) => {
+            const scoreVal = draftScores[sub.id] ?? (typeof sub.score === 'number' ? String(sub.score) : '');
+            const fbVal = draftFeedback[sub.id] ?? (sub.feedback || '');
+            return (
+              <div key={sub.id} className="m3-subsurface" style={{ gap: '8px' }}>
+                <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                  <div style={{ fontWeight: 700 }}>{sub.studentName}</div>
+                  <span className={`pill ${sub.status === 'GRADED' ? 'pill-secondary' : 'pill-primary'}`}>
+                    {sub.status === 'GRADED'
+                      ? `${sub.score} / ${sub.maxPoints || maxPoints}`
+                      : strings.submittedWorkBadge}
+                  </span>
+                </div>
+
+                {sub.answerText ? (
+                  <div style={{ fontSize: '0.9rem', whiteSpace: 'pre-wrap' }}>{sub.answerText}</div>
+                ) : null}
+
+                {sub.attachmentBase64 ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-tonal"
+                      style={{ minHeight: '34px', padding: '4px 10px', fontSize: '0.82rem' }}
+                      onClick={() =>
+                        openValidatedAttachment(
+                          sub.attachmentBase64,
+                          sub.attachmentMimeType,
+                          sub.attachmentName,
+                          onShowToast
+                        )
+                      }
+                    >
+                      <Paperclip size={14} />
+                      <span>{sub.attachmentName || strings.openAttachmentAction}</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                  <div className="field-group" style={{ width: '140px' }}>
+                    <label className="field-label">{strings.scoreOutOfLabel} {maxPoints}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={maxPoints}
+                      className="m3-input"
+                      value={scoreVal}
+                      onChange={(e) => setDraftScores((p) => ({ ...p, [sub.id]: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field-group" style={{ flex: 1, minWidth: '180px' }}>
+                    <label className="field-label">{strings.feedbackLabel}</label>
+                    <input
+                      className="m3-input"
+                      value={fbVal}
+                      onChange={(e) => setDraftFeedback((p) => ({ ...p, [sub.id]: e.target.value }))}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={savingId === sub.id || scoreVal === ''}
+                    onClick={async () => {
+                      setSavingId(sub.id);
+                      try {
+                        await gradeAssignmentSubmission(db, auth, {
+                          submission: sub,
+                          score: Number(scoreVal),
+                          maxPoints,
+                          feedback: fbVal
+                        });
+                        onShowToast(`${strings.gradedWorkBadge}: ${sub.studentName}`);
+                      } catch (err) {
+                        onShowToast(safeUserErrorMessage(err, 'Could not save grade.'));
+                      } finally {
+                        setSavingId(null);
+                      }
+                    }}
+                  >
+                    {savingId === sub.id ? <span className="spinner" /> : strings.saveGradeAction}
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CreateAssignmentModal({
+  strings,
+  userRole,
+  departments,
+  courses = [],
+  userProfile,
+  onClose,
+  onSubmit
+}) {
   const defaultLocal = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
   const pad = (n) => String(n).padStart(2, '0');
   const defaultDateTime = `${defaultLocal.getFullYear()}-${pad(defaultLocal.getMonth() + 1)}-${pad(defaultLocal.getDate())}T23:59`;
@@ -424,16 +751,29 @@ function CreateAssignmentModal({ strings, mode, userRole, departments, userProfi
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [courseId, setCourseId] = useState('');
   const [courseTitle, setCourseTitle] = useState('');
   const [dueDateStr, setDueDateStr] = useState(defaultDateTime);
+  const [maxPoints, setMaxPoints] = useState(100);
   const [deptId, setDeptId] = useState(defaultDeptId);
   const [year, setYear] = useState(defaultYear);
-  const [section, setSection] = useState(userProfile?.sectionName || '');
-  const [classroomLink, setClassroomLink] = useState('');
+  const [section, setSection] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
+  const [attachmentFile, setAttachmentFile] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const chosenDept = departments.find((d) => d.id === deptId) || null;
+
+  const pickFile = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.pdf,application/pdf,image/png,image/jpeg';
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (f) setAttachmentFile(f);
+    };
+    input.click();
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -442,16 +782,17 @@ function CreateAssignmentModal({ strings, mode, userRole, departments, userProfi
     await onSubmit({
       title,
       description,
+      courseId,
       courseTitle,
-      departmentId: mode === 'CLASSROOM' ? userProfile?.departmentId || null : chosenDept?.id || null,
-      departmentName: mode === 'CLASSROOM' ? userProfile?.departmentName || null : chosenDept?.name || null,
-      academicYear: mode === 'CLASSROOM' ? userProfile?.academicYear || null : year || null,
-      sectionName: mode === 'CLASSROOM' ? userProfile?.sectionName || null : section || null,
+      departmentId: chosenDept?.id || null,
+      departmentName: chosenDept?.name || null,
+      academicYear: year || null,
+      sectionName: section || null,
       dueAtMillis: Number.isNaN(parsedDue) ? Date.now() + 86_400_000 : parsedDue,
-      classroomLink,
+      maxPoints,
+      attachmentFile,
       videoUrl,
-      sourceType: mode === 'CLASSROOM' ? 'CLASSROOM' : 'APP',
-      ownerUid: mode === 'CLASSROOM' ? 'SELF' : 'ALL'
+      ownerUid: 'ALL'
     });
     setSaving(false);
   };
@@ -460,9 +801,7 @@ function CreateAssignmentModal({ strings, mode, userRole, departments, userProfi
     <div className="modal-backdrop" onClick={onClose}>
       <form className="modal-panel" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>
-            {mode === 'CLASSROOM' ? strings.addManualClassroomTask : strings.addAssignmentAction}
-          </h3>
+          <h3 style={{ margin: 0 }}>{strings.addAssignmentAction}</h3>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={18} />
           </button>
@@ -476,12 +815,49 @@ function CreateAssignmentModal({ strings, mode, userRole, departments, userProfi
           <label className="field-label">{strings.assignmentDescLabel}</label>
           <textarea className="m3-textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} required />
         </div>
-        <div className="row-gap">
+
+        {courses.length > 0 ? (
           <div className="field-group">
             <label className="field-label">{strings.selectCourseLabel}</label>
+            <select
+              className="m3-input"
+              value={courseId}
+              onChange={(e) => {
+                const c = courses.find((item) => item.id === e.target.value);
+                setCourseId(e.target.value);
+                if (c) {
+                  setCourseTitle(c.title || '');
+                  if (c.departmentId) setDeptId(c.departmentId);
+                  if (c.academicYear && c.academicYear !== 'ALL') setYear(c.academicYear);
+                  if (c.sectionName) setSection(c.sectionName);
+                }
+              }}
+            >
+              <option value="">—</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>{c.title}</option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+          <div className="field-group" style={{ flex: '1 1 160px' }}>
+            <label className="field-label">{strings.lectureCourseLabel}</label>
             <input className="m3-input" value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} />
           </div>
-          <div className="field-group">
+          <div className="field-group" style={{ width: '120px' }}>
+            <label className="field-label">{strings.maxPointsLabel}</label>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              className="m3-input"
+              value={maxPoints}
+              onChange={(e) => setMaxPoints(e.target.value)}
+            />
+          </div>
+          <div className="field-group" style={{ flex: '1 1 180px' }}>
             <label className="field-label">{strings.dueDateTimeLabel}</label>
             <input
               type="datetime-local"
@@ -493,73 +869,80 @@ function CreateAssignmentModal({ strings, mode, userRole, departments, userProfi
           </div>
         </div>
 
-        {mode !== 'CLASSROOM' ? (
-          <>
-            {departments.length > 0 ? (
-              <div className="field-group">
-                <span className="field-label">{strings.selectDepartmentLabel}</span>
-                <div className="chip-scroll">
-                  {!isDoctor ? (
-                    <button
-                      type="button"
-                      className={`m3-chip ${!deptId ? 'selected' : ''}`}
-                      onClick={() => {
-                        setDeptId('');
-                        setYear('');
-                      }}
-                    >
-                      {strings.allDepartments}
-                    </button>
-                  ) : null}
-                  {departments.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      className={`m3-chip ${deptId === d.id ? 'selected' : ''}`}
-                      onClick={() => {
-                        setDeptId(d.id);
-                        setYear('');
-                      }}
-                    >
-                      {d.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="row-gap">
-              <div className="field-group">
-                <label className="field-label">{strings.selectYearLabel}</label>
-                <input
-                  className="m3-input"
-                  placeholder={strings.allYears}
-                  value={year}
-                  onChange={(e) => setYear(e.target.value)}
-                />
-              </div>
-              <div className="field-group">
-                <label className="field-label">{strings.sectionLabel}</label>
-                <input
-                  className="m3-input"
-                  placeholder={strings.allSectionsOption}
-                  value={section}
-                  onChange={(e) => setSection(e.target.value)}
-                />
-              </div>
+        {departments.length > 0 ? (
+          <div className="field-group">
+            <span className="field-label">{strings.selectDepartmentLabel}</span>
+            <div className="chip-scroll">
+              {!isDoctor ? (
+                <button
+                  type="button"
+                  className={`m3-chip ${!deptId ? 'selected' : ''}`}
+                  onClick={() => {
+                    setDeptId('');
+                    setYear('');
+                  }}
+                >
+                  {strings.allDepartments}
+                </button>
+              ) : null}
+              {departments.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`m3-chip ${deptId === d.id ? 'selected' : ''}`}
+                  onClick={() => {
+                    setDeptId(d.id);
+                    setYear('');
+                  }}
+                >
+                  {d.name}
+                </button>
+              ))}
             </div>
-          </>
+          </div>
         ) : null}
 
-        <div className="field-group">
-          <label className="field-label">{strings.classroomLinkLabel}</label>
-          <input
-            className="m3-input"
-            placeholder="https://classroom.google.com/..."
-            value={classroomLink}
-            onChange={(e) => setClassroomLink(e.target.value)}
-          />
+        <div className="row-gap">
+          <div className="field-group">
+            <label className="field-label">{strings.selectYearLabel}</label>
+            <input
+              className="m3-input"
+              placeholder={strings.allYears}
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label">{strings.sectionLabel}</label>
+            <input
+              className="m3-input"
+              placeholder={strings.allSectionsOption}
+              value={section}
+              onChange={(e) => setSection(e.target.value)}
+            />
+          </div>
         </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-outlined" onClick={pickFile}>
+            <Paperclip size={15} />
+            <span>{strings.attachAssignmentFileAction}</span>
+          </button>
+          {attachmentFile ? (
+            <div className="row-gap pill pill-secondary" style={{ padding: '6px 10px' }}>
+              <span>{attachmentFile.name}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: '22px', height: '22px' }}
+                onClick={() => setAttachmentFile(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+
         <div className="field-group">
           <label className="field-label">{strings.lectureVideoUrlLabel}</label>
           <input

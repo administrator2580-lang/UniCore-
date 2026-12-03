@@ -27,12 +27,16 @@ import {
   matchesNotificationScope,
   matchesStudentScope,
   normalizeUserRole,
+  recordLectureAttendance,
   subscribeAssignments,
+  subscribeAssignmentSubmissions,
   subscribeAuditLogs,
   subscribeCourses,
   subscribeDepartments,
   subscribeDriveFolders,
   subscribeInstructions,
+  subscribeLectureAttendances,
+  subscribeLectures,
   subscribeNotifications,
   subscribeQuizAttempts,
   subscribeQuizzes,
@@ -42,9 +46,9 @@ import {
   subscribeSystemSettings,
   subscribeUserProfile,
   subscribeUsersDirectory,
-  subscribeVerifiedFiles,
-  subscribeZoomSessions
+  subscribeVerifiedFiles
 } from './data/firestoreService';
+import { currentRoundId } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
 import { safeUserErrorMessage } from './security/validators';
 import { playUniCoreChime } from './utils/soundPlayer';
@@ -55,6 +59,7 @@ import AssignmentsView from './components/AssignmentsView';
 import CampusHubView from './components/CampusHubView';
 import ChallengesView from './components/ChallengesView';
 import PlacementModal from './components/PlacementModal';
+import LiveLectureModal from './components/LiveLectureModal';
 import AiTutorView from './components/AiTutorView';
 import FilesVaultView from './components/FilesVaultView';
 import AccountConsoleView from './components/AccountConsoleView';
@@ -64,6 +69,51 @@ import StudentsDirectoryView from './components/StudentsDirectoryView';
 import { UniCoreEmblem, UniCoreWordmark } from './components/UniCoreLogo';
 
 const PREFS_KEY = 'unicore_prefs_v1';
+const POMODORO_KEY = 'unicore_pomodoro_v1';
+
+function loadPomodoroState(defaultFocusSec, defaultBreakSec) {
+  try {
+    const raw = localStorage.getItem(POMODORO_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const phase = parsed.phase === 'BREAK' ? 'BREAK' : 'FOCUS';
+      const endAtMs = Number(parsed.endAtMs) || 0;
+      const running = Boolean(parsed.running);
+      if (running && endAtMs > Date.now()) {
+        return {
+          phase,
+          running: true,
+          endAtMs,
+          remainingSeconds: Math.max(1, Math.ceil((endAtMs - Date.now()) / 1000))
+        };
+      }
+      if (running && endAtMs > 0 && endAtMs <= Date.now()) {
+        const nextPhase = phase === 'FOCUS' ? 'BREAK' : 'FOCUS';
+        return {
+          phase: nextPhase,
+          running: false,
+          endAtMs: 0,
+          remainingSeconds: nextPhase === 'FOCUS' ? defaultFocusSec : defaultBreakSec
+        };
+      }
+      const rem = Number(parsed.remainingSeconds);
+      return {
+        phase,
+        running: false,
+        endAtMs: 0,
+        remainingSeconds: rem > 0 ? rem : phase === 'FOCUS' ? defaultFocusSec : defaultBreakSec
+      };
+    }
+  } catch {
+    // Default below
+  }
+  return {
+    phase: 'FOCUS',
+    running: false,
+    endAtMs: 0,
+    remainingSeconds: defaultFocusSec
+  };
+}
 
 function loadPrefs() {
   try {
@@ -219,13 +269,20 @@ function AuthenticatedShell({
     dailyAiLimitPerUser: 20,
     dailyWriteLimitPerUser: 100,
     aiEnabled: true,
-    zeroCostLockActive: false
+    zeroCostLockActive: false,
+    pomodoroFocusMinutes: 25,
+    pomodoroBreakMinutes: 5,
+    footerPoweredBy: 'Powered by UniCore',
+    footerDirectedBy: 'Faculty Engineering Team'
   });
   const [courses, setCourses] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [assignments, setAssignments] = useState([]);
+  const [submissions, setSubmissions] = useState([]);
   const [scheduleItems, setScheduleItems] = useState([]);
-  const [zoomSessions, setZoomSessions] = useState([]);
+  const [lectures, setLectures] = useState([]);
+  const [lectureAttendances, setLectureAttendances] = useState([]);
+  const [activeLecture, setActiveLecture] = useState(null);
   const [instructions, setInstructions] = useState([]);
   const [driveFolders, setDriveFolders] = useState([]);
   const [driveFoldersLoaded, setDriveFoldersLoaded] = useState(false);
@@ -251,6 +308,9 @@ function AuthenticatedShell({
   const [roleInvites, setRoleInvites] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
 
+  const [pomodoroState, setPomodoroState] = useState(() => loadPomodoroState(25 * 60, 5 * 60));
+  const prevPomodoroBoundsRef = useRef({ focusSec: 25 * 60, breakSec: 5 * 60 });
+  const lastRoundRef = useRef(currentRoundId(Date.now()));
   const seenNotifsRef = useRef({ initialized: false, ids: new Set() });
 
   useEffect(() => {
@@ -321,8 +381,10 @@ function AuthenticatedShell({
       subscribeCourses(db, isAdmin, studentYear, setCourses, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync courses.'))),
       subscribeDepartments(db, setDepartments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync departments.'))),
       subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync assignments.'))),
+      subscribeAssignmentSubmissions(db, uid, isAdmin, setSubmissions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync submissions.'))),
       subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync schedule.'))),
-      subscribeZoomSessions(db, isAdmin, studentYear, setZoomSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync live sessions.'))),
+      subscribeLectures(db, isAdmin, studentYear, setLectures, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync live lectures.'))),
+      subscribeLectureAttendances(db, uid, isAdmin, setLectureAttendances, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync lecture attendance.'))),
       subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync instructions.'))),
       subscribeDriveFolders(
         db,
@@ -579,6 +641,190 @@ function AuthenticatedShell({
     strings.dueSoonBadge
   ]);
 
+  const pomodoroFocusSec = Math.max(60, (Number(systemSettings?.pomodoroFocusMinutes) || 25) * 60);
+  const pomodoroBreakSec = Math.max(60, (Number(systemSettings?.pomodoroBreakMinutes) || 5) * 60);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(POMODORO_KEY, JSON.stringify(pomodoroState));
+    } catch {
+      // Non-fatal
+    }
+  }, [pomodoroState]);
+
+  useEffect(() => {
+    const prev = prevPomodoroBoundsRef.current;
+    if (prev.focusSec === pomodoroFocusSec && prev.breakSec === pomodoroBreakSec) return;
+    prevPomodoroBoundsRef.current = { focusSec: pomodoroFocusSec, breakSec: pomodoroBreakSec };
+    setPomodoroState((state) => {
+      if (state.running) return state;
+      const oldFull = state.phase === 'BREAK' ? prev.breakSec : prev.focusSec;
+      const newFull = state.phase === 'BREAK' ? pomodoroBreakSec : pomodoroFocusSec;
+      if (state.remainingSeconds === oldFull || state.remainingSeconds <= 0) {
+        return { ...state, remainingSeconds: newFull };
+      }
+      return state;
+    });
+  }, [pomodoroFocusSec, pomodoroBreakSec]);
+
+  useEffect(() => {
+    if (!pomodoroState.running) return undefined;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((pomodoroState.endAtMs - Date.now()) / 1000));
+      if (left <= 0) {
+        if (prefs.soundEnabled) {
+          playUniCoreChime();
+        }
+        if (
+          prefs.desktopNotificationsEnabled &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification(strings.pomodoroTitle, {
+            body: strings.pomodoroCompletedToast,
+            icon: '/assets/icon.png'
+          });
+        }
+        onShowToast(strings.pomodoroCompletedToast);
+        setPomodoroState((prev) => {
+          const nextPhase = prev.phase === 'FOCUS' ? 'BREAK' : 'FOCUS';
+          return {
+            phase: nextPhase,
+            running: false,
+            endAtMs: 0,
+            remainingSeconds: nextPhase === 'FOCUS' ? pomodoroFocusSec : pomodoroBreakSec
+          };
+        });
+      } else {
+        setPomodoroState((prev) =>
+          prev.running && prev.remainingSeconds !== left ? { ...prev, remainingSeconds: left } : prev
+        );
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [
+    pomodoroState.running,
+    pomodoroState.endAtMs,
+    pomodoroFocusSec,
+    pomodoroBreakSec,
+    prefs.soundEnabled,
+    prefs.desktopNotificationsEnabled,
+    strings.pomodoroTitle,
+    strings.pomodoroCompletedToast
+  ]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      const rid = currentRoundId(Date.now());
+      if (rid > lastRoundRef.current) {
+        lastRoundRef.current = rid;
+        if (prefs.soundEnabled) {
+          playUniCoreChime();
+        }
+        onShowToast(strings.newRoundReadyBadge);
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [prefs.soundEnabled, strings.newRoundReadyBadge]);
+
+  useEffect(() => {
+    if (!activeLecture?.id) return;
+    const updated = lectures.find((l) => l.id === activeLecture.id);
+    if (!updated || updated.status === 'ended') {
+      setActiveLecture(null);
+      onShowToast(strings.lectureEndedToast);
+    }
+  }, [lectures, activeLecture?.id, strings.lectureEndedToast]);
+
+  const handleStartPomodoro = () => {
+    setPomodoroState((prev) => {
+      const baseSec =
+        prev.remainingSeconds > 0
+          ? prev.remainingSeconds
+          : prev.phase === 'BREAK'
+            ? pomodoroBreakSec
+            : pomodoroFocusSec;
+      return {
+        ...prev,
+        running: true,
+        endAtMs: Date.now() + baseSec * 1000,
+        remainingSeconds: baseSec
+      };
+    });
+  };
+
+  const handlePausePomodoro = () => {
+    setPomodoroState((prev) => {
+      if (!prev.running) return prev;
+      const left = Math.max(0, Math.ceil((prev.endAtMs - Date.now()) / 1000));
+      return {
+        ...prev,
+        running: false,
+        endAtMs: 0,
+        remainingSeconds: left
+      };
+    });
+  };
+
+  const handleResetPomodoro = () => {
+    setPomodoroState({
+      phase: 'FOCUS',
+      running: false,
+      endAtMs: 0,
+      remainingSeconds: pomodoroFocusSec
+    });
+  };
+
+  const handleJoinLecture = (lecture) => {
+    if (!lecture) return;
+    recordLectureAttendance(db, auth, lecture).catch(() => {});
+    setActiveLecture(lecture);
+  };
+
+  const handleNavigateFromNotification = (notif) => {
+    const allowed = new Set([
+      'HOME',
+      'COURSES',
+      'CHALLENGES',
+      'DUE',
+      'CAMPUS',
+      'CHAT',
+      ...(userRole !== 'STUDENT' ? ['STUDENTS'] : []),
+      'AI_TUTOR',
+      'VAULT',
+      'ACCOUNT'
+    ]);
+    let dest = notif?.targetRoute && allowed.has(notif.targetRoute) ? notif.targetRoute : null;
+    if (!dest) {
+      switch (notif?.category) {
+        case 'LECTURE':
+        case 'ZOOM':
+          dest = 'CAMPUS';
+          break;
+        case 'ASSIGNMENT':
+        case 'GRADE':
+          dest = 'DUE';
+          break;
+        case 'QUIZ':
+        case 'CHALLENGE':
+          dest = 'CHALLENGES';
+          break;
+        case 'COURSE':
+          dest = 'COURSES';
+          break;
+        case 'CHAT':
+          dest = 'CHAT';
+          break;
+        default:
+          dest = 'HOME';
+      }
+    }
+    setTab(dest);
+    setShowNotifications(false);
+  };
+
   if (isBlockedNonSuper) {
     return (
       <div className="auth-page">
@@ -794,10 +1040,13 @@ function AuthenticatedShell({
                 userProfile={userProfile}
                 courses={courses}
                 assignments={assignments}
+                submissions={submissions}
                 quizzes={quizzes}
                 attempts={attempts}
                 scheduleItems={scheduleItems}
-                zoomSessions={zoomSessions}
+                lectures={lectures}
+                lectureAttendances={lectureAttendances}
+                onJoinLecture={handleJoinLecture}
                 onNavigateTab={setTab}
               />
             ) : null}
@@ -837,7 +1086,9 @@ function AuthenticatedShell({
                 userRole={userRole}
                 userProfile={userProfile}
                 departments={departments}
+                courses={courses}
                 assignments={assignments}
+                submissions={submissions}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -852,10 +1103,17 @@ function AuthenticatedShell({
                 userProfile={userProfile}
                 systemSettings={systemSettings}
                 departments={departments}
+                courses={courses}
                 scheduleItems={scheduleItems}
                 assignments={assignments}
-                zoomSessions={zoomSessions}
+                lectures={lectures}
+                lectureAttendances={lectureAttendances}
                 instructions={instructions}
+                pomodoroState={pomodoroState}
+                onStartPomodoro={handleStartPomodoro}
+                onPausePomodoro={handlePausePomodoro}
+                onResetPomodoro={handleResetPomodoro}
+                onJoinLecture={handleJoinLecture}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -868,10 +1126,15 @@ function AuthenticatedShell({
                 auth={auth}
                 userRole={userRole}
                 userProfile={userProfile}
+                systemSettings={systemSettings}
                 departments={departments}
                 courses={courses}
                 quizzes={quizzes}
                 attempts={attempts}
+                pomodoroState={pomodoroState}
+                onStartPomodoro={handleStartPomodoro}
+                onPausePomodoro={handlePausePomodoro}
+                onResetPomodoro={handleResetPomodoro}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -897,8 +1160,11 @@ function AuthenticatedShell({
                 usersDirectory={usersDirectory}
                 courses={courses}
                 assignments={assignments}
+                submissions={submissions}
                 quizzes={quizzes}
                 attempts={attempts}
+                lectures={lectures}
+                lectureAttendances={lectureAttendances}
               />
             ) : null}
 
@@ -959,6 +1225,14 @@ function AuthenticatedShell({
               />
             ) : null}
           </div>
+          <footer className="unicore-global-footer">
+            <span>
+              <strong>{systemSettings?.footerPoweredBy || 'Powered by UniCore'}</strong>
+            </span>
+            {systemSettings?.footerDirectedBy ? (
+              <span>• {systemSettings.footerDirectedBy}</span>
+            ) : null}
+          </footer>
         </main>
       </div>
 
@@ -1017,8 +1291,19 @@ function AuthenticatedShell({
               readNotificationIds: Array.from(new Set([...p.readNotificationIds, ...ids]))
             }))
           }
+          onNavigateFromNotification={handleNavigateFromNotification}
           onClose={() => setShowNotifications(false)}
           onShowToast={onShowToast}
+        />
+      ) : null}
+
+      {activeLecture ? (
+        <LiveLectureModal
+          lecture={activeLecture}
+          userProfile={userProfile}
+          userRole={userRole}
+          strings={strings}
+          onLeave={() => setActiveLecture(null)}
         />
       ) : null}
     </div>

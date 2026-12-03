@@ -27,6 +27,7 @@ export default function NotificationsDrawer({
   readIds,
   onMarkRead,
   onMarkAllRead,
+  onNavigateFromNotification,
   onClose,
   onShowToast
 }) {
@@ -74,8 +75,11 @@ export default function NotificationsDrawer({
         return <ShieldAlert size={18} />;
       case 'ASSIGNMENT':
         return <ClipboardList size={18} />;
+      case 'LECTURE':
       case 'ZOOM':
         return <Video size={18} />;
+      case 'CHALLENGE':
+        return <ClipboardCheck size={18} />;
       default:
         return <Megaphone size={18} />;
     }
@@ -226,7 +230,12 @@ export default function NotificationsDrawer({
                     background: unread ? 'color-mix(in srgb, var(--primary-container) 34%, var(--surface))' : undefined,
                     borderColor: unread ? 'color-mix(in srgb, var(--primary) 45%, transparent)' : undefined
                   }}
-                  onClick={() => onMarkRead(n.id)}
+                  onClick={() => {
+                    onMarkRead(n.id);
+                    if (onNavigateFromNotification) {
+                      onNavigateFromNotification(n);
+                    }
+                  }}
                 >
                   <div className="row-gap" style={{ alignItems: 'flex-start' }}>
                     <div className="pill pill-primary" style={{ padding: '8px', borderRadius: '10px' }}>

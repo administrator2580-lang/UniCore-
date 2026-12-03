@@ -55,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AssignmentSubmission
 import com.example.data.model.Course
+import com.example.data.model.Lecture
+import com.example.data.model.LectureAttendance
 import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
 import com.example.data.model.StudentProgressCalculator
@@ -271,7 +274,10 @@ fun StudentsDirectoryScreen(
     coursesState: UiState<List<Course>>,
     assignmentsState: UiState<List<AssignmentItem>>,
     quizzesState: UiState<List<Quiz>>,
-    attemptsState: UiState<List<QuizAttempt>>
+    attemptsState: UiState<List<QuizAttempt>>,
+    lecturesState: UiState<List<Lecture>> = UiState.Success(emptyList()),
+    lectureAttendancesState: UiState<List<LectureAttendance>> = UiState.Success(emptyList()),
+    assignmentSubmissionsState: UiState<List<AssignmentSubmission>> = UiState.Success(emptyList())
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -288,6 +294,9 @@ fun StudentsDirectoryScreen(
     val assignments = (assignmentsState as? UiState.Success)?.data.orEmpty()
     val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
     val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
+    val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
+    val lectureAttendances = (lectureAttendancesState as? UiState.Success)?.data.orEmpty()
+    val assignmentSubmissions = (assignmentSubmissionsState as? UiState.Success)?.data.orEmpty()
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
     val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
 
@@ -310,6 +319,9 @@ fun StudentsDirectoryScreen(
             assignments = assignments,
             quizzes = quizzes,
             attempts = attempts,
+            lectures = lectures,
+            lectureAttendances = lectureAttendances,
+            assignmentSubmissions = assignmentSubmissions,
             isAr = isAr,
             onBack = { selectedStudentId = null }
         )
@@ -615,6 +627,9 @@ private fun StudentProfileDetailScreen(
     assignments: List<AssignmentItem>,
     quizzes: List<Quiz>,
     attempts: List<QuizAttempt>,
+    lectures: List<Lecture>,
+    lectureAttendances: List<LectureAttendance>,
+    assignmentSubmissions: List<AssignmentSubmission>,
     isAr: Boolean,
     onBack: () -> Unit
 ) {
@@ -622,8 +637,40 @@ private fun StudentProfileDetailScreen(
 
     var selectedCourseId by remember(student.userId) { mutableStateOf<String?>(null) }
 
-    val studentCourses = remember(student, courses, userRole, doctorProfile) {
-        courses.filter { c ->
+    val doctorScopedCourses = remember(courses, userRole, doctorProfile) {
+        if (userRole != UserRole.DOCTOR) courses
+        else courses.filter { c ->
+            AcademicScopeFilter.canManageAcademicItem(doctorProfile, userRole, c.id, c.departmentId, c.academicYear)
+        }
+    }
+    val doctorScopedAssignments = remember(assignments, userRole, doctorProfile) {
+        if (userRole != UserRole.DOCTOR) assignments
+        else assignments.filter { a ->
+            AcademicScopeFilter.canManageAcademicItem(doctorProfile, userRole, a.courseId, a.departmentId, a.academicYear)
+        }
+    }
+    val doctorScopedQuizzes = remember(quizzes, userRole, doctorProfile) {
+        if (userRole != UserRole.DOCTOR) quizzes
+        else quizzes.filter { q ->
+            AcademicScopeFilter.canManageAcademicItem(doctorProfile, userRole, q.courseId, q.departmentId, q.academicYear)
+        }
+    }
+    val doctorScopedLectures = remember(lectures, userRole, doctorProfile) {
+        if (userRole != UserRole.DOCTOR) lectures
+        else lectures.filter { lec ->
+            lec.doctorId == doctorProfile?.userId ||
+                AcademicScopeFilter.canManageAcademicItem(
+                    userProfile = doctorProfile,
+                    userRole = userRole,
+                    itemCourseId = lec.courseId,
+                    itemDeptId = lec.departmentId,
+                    itemYear = lec.effectiveYear
+                )
+        }
+    }
+
+    val studentCourses = remember(student, doctorScopedCourses) {
+        doctorScopedCourses.filter { c ->
             AcademicScopeFilter.matchesStudentScope(
                 userProfile = student,
                 userRole = UserRole.STUDENT,
@@ -631,29 +678,23 @@ private fun StudentProfileDetailScreen(
                 itemDeptName = c.departmentName,
                 itemYear = c.academicYear,
                 itemSection = c.sectionName
-            ) && (userRole != UserRole.DOCTOR || AcademicScopeFilter.canManageAcademicItem(
-                userProfile = doctorProfile,
-                userRole = userRole,
-                itemCourseId = c.id,
-                itemDeptId = c.departmentId,
-                itemYear = c.academicYear
-            ))
+            )
         }
     }
 
-    val summary = remember(student, courses, assignments, quizzes, attempts, selectedCourseId) {
+    val summary = remember(student, doctorScopedCourses, doctorScopedAssignments, doctorScopedQuizzes, attempts, selectedCourseId) {
         StudentProgressCalculator.compute(
             studentProfile = student,
-            allCourses = courses,
-            allAssignments = assignments,
-            allQuizzes = quizzes,
+            allCourses = doctorScopedCourses,
+            allAssignments = doctorScopedAssignments,
+            allQuizzes = doctorScopedQuizzes,
             allAttempts = attempts,
             filterCourseId = selectedCourseId
         )
     }
 
-    val scopedAssignments = remember(student, assignments, selectedCourseId) {
-        assignments.filter { item ->
+    val scopedAssignments = remember(student, doctorScopedAssignments, selectedCourseId) {
+        doctorScopedAssignments.filter { item ->
             (item.ownerUid == "ALL" || item.ownerUid == student.userId) &&
                 AcademicScopeFilter.matchesStudentScope(
                     userProfile = student,
@@ -666,8 +707,15 @@ private fun StudentProfileDetailScreen(
         }
     }
 
-    val scopedQuizIds = remember(student, quizzes, selectedCourseId) {
-        quizzes.filter { q ->
+    val scopedSubmissionsByAssignment = remember(assignmentSubmissions, student.userId, scopedAssignments) {
+        val allowedAssignmentIds = scopedAssignments.map { it.id }.toSet()
+        assignmentSubmissions
+            .filter { it.userId == student.userId && it.assignmentId in allowedAssignmentIds }
+            .associateBy { it.assignmentId }
+    }
+
+    val scopedQuizIds = remember(student, doctorScopedQuizzes, selectedCourseId) {
+        doctorScopedQuizzes.filter { q ->
             AcademicScopeFilter.matchesStudentScope(
                 userProfile = student,
                 userRole = UserRole.STUDENT,
@@ -679,10 +727,26 @@ private fun StudentProfileDetailScreen(
         }.map { it.id }.toSet()
     }
 
-    val studentAttempts = remember(attempts, student.userId, scopedQuizIds, selectedCourseId) {
+    val studentAttempts = remember(attempts, student.userId, scopedQuizIds) {
         attempts.filter {
-            it.userId == student.userId && (selectedCourseId == null || it.quizId in scopedQuizIds)
+            it.userId == student.userId && it.quizId in scopedQuizIds
         }
+    }
+
+    val scopedLectures = remember(student, doctorScopedLectures, selectedCourseId) {
+        doctorScopedLectures.filter { lec ->
+            AcademicScopeFilter.matchesStudentScope(
+                userProfile = student,
+                userRole = UserRole.STUDENT,
+                itemDeptId = lec.departmentId,
+                itemDeptName = lec.departmentName,
+                itemYear = lec.effectiveYear,
+                itemSection = lec.effectiveSection
+            ) && (selectedCourseId == null || lec.courseId == selectedCourseId)
+        }
+    }
+    val attendedLectureIds = remember(lectureAttendances, student.userId) {
+        lectureAttendances.filter { it.userId == student.userId }.map { it.lectureId }.toSet()
     }
 
     val displayedCourses = remember(studentCourses, selectedCourseId) {
@@ -904,7 +968,8 @@ private fun StudentProfileDetailScreen(
             )
         }
         items(scopedAssignments, key = { "stu_assign_${it.id}" }) { item ->
-            val isDone = item.id in completedSet
+            val sub = scopedSubmissionsByAssignment[item.id]
+            val isDone = item.id in completedSet || sub != null
             val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMs
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -921,10 +986,18 @@ private fun StudentProfileDetailScreen(
                         if (!item.courseTitle.isNullOrBlank()) {
                             Text(item.courseTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (sub?.status == "GRADED" && sub.score != null) {
+                            Text(
+                                text = if (isAr) "الدرجة: ${sub.score}/${item.maxPoints}" else "Score: ${sub.score}/${item.maxPoints}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                     Surface(
                         color = when {
-                            isDone -> MaterialTheme.colorScheme.secondaryContainer
+                            sub?.status == "GRADED" || isDone -> MaterialTheme.colorScheme.secondaryContainer
                             isOverdue -> MaterialTheme.colorScheme.errorContainer
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         },
@@ -932,6 +1005,8 @@ private fun StudentProfileDetailScreen(
                     ) {
                         Text(
                             text = when {
+                                sub?.status == "GRADED" -> if (isAr) "مصحح" else "Graded"
+                                sub != null -> if (isAr) "تم التسليم" else "Submitted"
                                 isDone -> if (isAr) "منجز" else "Done"
                                 isOverdue -> if (isAr) "متأخر" else "Overdue"
                                 else -> if (isAr) "قيد التنفيذ" else "Pending"
@@ -940,6 +1015,47 @@ private fun StudentProfileDetailScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        if (scopedLectures.isNotEmpty()) {
+            item {
+                val attendedCount = scopedLectures.count { it.id in attendedLectureIds }
+                Text(
+                    text = if (isAr) "حضور المحاضرات المباشرة ($attendedCount/${scopedLectures.size})" else "Live Lecture Attendance ($attendedCount/${scopedLectures.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(scopedLectures, key = { "stu_live_${it.id}" }) { lec ->
+                val attended = lec.id in attendedLectureIds
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(lec.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(lec.courseName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Surface(
+                            color = if (attended) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = if (attended) (if (isAr) "حضر" else "Attended") else (if (isAr) "لم يحضر" else "Absent"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

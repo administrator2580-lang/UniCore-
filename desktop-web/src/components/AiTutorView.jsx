@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Copy, FileText, PauseCircle, Send, Sparkles, Square, X } from 'lucide-react';
+import { ArrowLeft, Copy, FileText, FolderOpen, PauseCircle, Send, Sparkles, Square, X } from 'lucide-react';
 import { askAiTutorStream } from '../data/aiTutorService';
 import { incrementDailyCounter } from '../data/firestoreService';
 import {
@@ -24,6 +24,7 @@ export default function AiTutorView({
 }) {
   const [prompt, setPrompt] = useState('');
   const [selectedSourceId, setSelectedSourceId] = useState(SOURCE_AUTO);
+  const [activeFolderName, setActiveFolderName] = useState(null);
   const [status, setStatus] = useState('IDLE'); // IDLE | LOADING | STREAMING | SUCCESS | ERROR | PAUSED
   const [loadingDetail, setLoadingDetail] = useState('');
   const [answerText, setAnswerText] = useState('');
@@ -36,6 +37,21 @@ export default function AiTutorView({
     () => buildCandidateList(courses, driveFiles, vaultFiles),
     [courses, driveFiles, vaultFiles]
   );
+
+  const courseFolders = useMemo(() => {
+    const map = new Map();
+    for (const c of candidates) {
+      const folder = String(c.courseName || 'General').trim() || 'General';
+      if (!map.has(folder)) map.set(folder, []);
+      map.get(folder).push(c);
+    }
+    return Array.from(map.entries()).map(([courseName, items]) => ({ courseName, items }));
+  }, [candidates]);
+
+  const activeFolderFiles = useMemo(() => {
+    if (!activeFolderName) return [];
+    return courseFolders.find((f) => f.courseName === activeFolderName)?.items || [];
+  }, [courseFolders, activeFolderName]);
 
   const aiUsedToday = Number(userProfile?.aiCallsToday || 0);
   const aiCap = Math.max(1, Number(systemSettings?.dailyAiLimitPerUser || 20));
@@ -172,37 +188,94 @@ export default function AiTutorView({
       </div>
 
       {candidates.length > 0 ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <div className="field-label">{strings.aiSourcesPickerTitle}</div>
-          <div className="chip-scroll">
-            <button
-              type="button"
-              className={`m3-chip ${selectedSourceId === SOURCE_AUTO ? 'selected' : ''}`}
-              onClick={() => setSelectedSourceId(SOURCE_AUTO)}
-            >
-              <Sparkles size={14} />
-              <span>{strings.aiSourceAuto}</span>
-            </button>
-            {candidates.slice(0, 20).map((c) => (
+        <div className="m3-card" style={{ gap: '10px' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <div className="field-label">
+              {activeFolderName ? `${strings.aiCourseFoldersTitle}: ${activeFolderName}` : strings.aiCourseFoldersTitle}
+            </div>
+            <div className="row-gap" style={{ flexWrap: 'wrap' }}>
               <button
-                key={c.sourceId}
                 type="button"
-                className={`m3-chip ${selectedSourceId === c.sourceId ? 'selected' : ''}`}
-                onClick={() => setSelectedSourceId(c.sourceId)}
-                title={c.contextSubtitle}
+                className={`m3-chip ${selectedSourceId === SOURCE_AUTO ? 'selected' : ''}`}
+                onClick={() => {
+                  setSelectedSourceId(SOURCE_AUTO);
+                  setActiveFolderName(null);
+                }}
               >
-                <FileText size={14} />
-                <span>{c.fileName || c.displayTitle}</span>
+                <Sparkles size={14} />
+                <span>{strings.aiSourceAuto}</span>
               </button>
-            ))}
-            <button
-              type="button"
-              className={`m3-chip ${selectedSourceId === SOURCE_NONE ? 'selected' : ''}`}
-              onClick={() => setSelectedSourceId(SOURCE_NONE)}
-            >
-              <span>{strings.aiSourceNone}</span>
-            </button>
+              <button
+                type="button"
+                className={`m3-chip ${selectedSourceId === SOURCE_NONE ? 'selected' : ''}`}
+                onClick={() => {
+                  setSelectedSourceId(SOURCE_NONE);
+                  setActiveFolderName(null);
+                }}
+              >
+                <span>{strings.aiSourceNone}</span>
+              </button>
+            </div>
           </div>
+
+          {!activeFolderName ? (
+            <div className="ai-folders-grid">
+              {courseFolders.map((folder) => {
+                const hasSelectedInside = folder.items.some((it) => it.sourceId === selectedSourceId);
+                return (
+                  <button
+                    key={folder.courseName}
+                    type="button"
+                    className={`ai-folder-card ${hasSelectedInside ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveFolderName(folder.courseName);
+                      if (folder.items.length === 1) {
+                        setSelectedSourceId(folder.items[0].sourceId);
+                      }
+                    }}
+                  >
+                    <div className="row-between" style={{ width: '100%' }}>
+                      <div className="ai-folder-icon">
+                        <FolderOpen size={18} />
+                      </div>
+                      <span className="pill pill-primary" style={{ fontSize: '0.72rem' }}>
+                        {folder.items.length} {strings.aiFilesCountSuffix}
+                      </span>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: '0.9rem', lineHeight: 1.3 }}>
+                      {folder.courseName}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-outlined"
+                style={{ alignSelf: 'flex-start', minHeight: '36px', padding: '6px 12px' }}
+                onClick={() => setActiveFolderName(null)}
+              >
+                <ArrowLeft size={15} />
+                <span>{strings.backToCoursesAction}</span>
+              </button>
+              <div className="chip-scroll">
+                {activeFolderFiles.map((c) => (
+                  <button
+                    key={c.sourceId}
+                    type="button"
+                    className={`m3-chip ${selectedSourceId === c.sourceId ? 'selected' : ''}`}
+                    onClick={() => setSelectedSourceId(c.sourceId)}
+                    title={c.contextSubtitle}
+                  >
+                    <FileText size={14} />
+                    <span>{c.fileName || c.displayTitle}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : null}
 

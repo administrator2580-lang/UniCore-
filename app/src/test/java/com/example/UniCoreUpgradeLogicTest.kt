@@ -2,11 +2,17 @@ package com.example
 
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.Course
+import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionPriority
+import com.example.data.model.NotificationScopeFilter
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SectionMessageType
+import com.example.data.model.StudentProgressCalculator
+import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.model.archiveMonthPair
 import com.example.security.InputValidator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -141,11 +147,101 @@ class UniCoreUpgradeLogicTest {
     }
 
     @Test
-    fun httpsUrlValidation_acceptsYoutubeAndZoomLinksWhileBlockingUnsafeUrls() {
+    fun httpsUrlValidation_acceptsYoutubeAndJitsiLinksWhileBlockingUnsafeUrls() {
         assertTrue(InputValidator.validateOptionalHttpsUrl("https://youtu.be/dQw4w9WgXcQ") is InputValidator.ValidationResult.Valid)
-        assertTrue(InputValidator.validateOptionalHttpsUrl("https://zoom.us/j/123456789") is InputValidator.ValidationResult.Valid)
-        assertTrue(InputValidator.validateOptionalHttpsUrl("https://classroom.google.com/c/abc") is InputValidator.ValidationResult.Valid)
-        assertTrue(InputValidator.validateOptionalHttpsUrl("http://zoom.us/j/123456789") is InputValidator.ValidationResult.Invalid)
+        assertTrue(InputValidator.validateOptionalHttpsUrl("https://meet.jit.si/unicore_test_room") is InputValidator.ValidationResult.Valid)
+        assertTrue(InputValidator.validateOptionalHttpsUrl("http://meet.jit.si/unicore_test_room") is InputValidator.ValidationResult.Invalid)
         assertTrue(InputValidator.validateOptionalHttpsUrl("javascript:alert(1)") is InputValidator.ValidationResult.Invalid)
+    }
+
+    @Test
+    fun funTriviaShuffleOptions_preservesCorrectAnswerAcrossSeeds() {
+        val sample = FunTriviaEngine.BANK.first()
+        val expectedEn = sample.optionsEn[sample.correctIdx]
+        val expectedAr = sample.optionsAr[sample.correctIdx]
+
+        val seenIndices = mutableSetOf<Int>()
+        for (seed in 1L..25L) {
+            val shuffled = FunTriviaEngine.shuffleOptions(sample, seed)
+            assertEquals(expectedEn, shuffled.optionsEn[shuffled.correctIdx])
+            assertEquals(expectedAr, shuffled.optionsAr[shuffled.correctIdx])
+            assertEquals(sample.optionsEn.toSet(), shuffled.optionsEn.toSet())
+            seenIndices.add(shuffled.correctIdx)
+        }
+        assertTrue(seenIndices.size > 1)
+    }
+
+    @Test
+    fun archiveMonthPair_formatsDeterministicMonthKeyAndLabel() {
+        val sampleEpoch = 1_735_689_600_000L // 2025-01-01T00:00:00Z
+        val (keyEn, labelEn) = archiveMonthPair(sampleEpoch, isArabic = false)
+        assertTrue(keyEn.matches(Regex("\\d{4}-\\d{2}")))
+        assertTrue(labelEn.isNotBlank())
+    }
+
+    @Test
+    fun matchesDoctorStudent_scopesByAssignedCourseYearAndDepartment() {
+        val doctor = UserProfile(
+            userId = "doc1",
+            role = "DOCTOR",
+            assignedDepartmentIds = listOf("dept_cs"),
+            assignedYears = listOf("Year 2"),
+            assignedCourseIds = listOf("course_algo")
+        )
+        val matchingYearStudent = UserProfile(
+            userId = "stu_match",
+            role = "STUDENT",
+            departmentId = "dept_other",
+            academicYear = "Year 2",
+            placementCompleted = true
+        )
+        val nonMatchingStudent = UserProfile(
+            userId = "stu_other",
+            role = "STUDENT",
+            departmentId = "dept_ee",
+            academicYear = "Year 4",
+            placementCompleted = true
+        )
+        val courses = listOf(
+            Course(
+                id = "course_algo",
+                title = "Algorithms",
+                departmentId = "dept_cs",
+                academicYear = "Year 2"
+            )
+        )
+
+        assertTrue(StudentProgressCalculator.matchesDoctorStudent(doctor, matchingYearStudent, courses))
+        assertFalse(StudentProgressCalculator.matchesDoctorStudent(doctor, nonMatchingStudent, courses))
+    }
+
+    @Test
+    fun notificationScopeFilter_enforcesTargetAudienceForStudents() {
+        val student = UserProfile(
+            userId = "stu1",
+            role = "STUDENT",
+            departmentId = "dept_cs",
+            academicYear = "Year 2",
+            sectionName = "A",
+            placementCompleted = true
+        )
+        val matchingBroadcast = UniNotification(
+            id = "n1",
+            targetUid = "ALL",
+            targetDepartmentId = "dept_cs",
+            targetYear = "Year 2",
+            targetSection = "A",
+            targetRoute = "LIVE_LECTURES"
+        )
+        val wrongSectionBroadcast = matchingBroadcast.copy(id = "n2", targetSection = "B")
+        val directToStudent = UniNotification(
+            id = "n3",
+            targetUid = "stu1",
+            targetRoute = "ASSIGNMENTS"
+        )
+
+        assertTrue(NotificationScopeFilter.matches(matchingBroadcast, "stu1", student, UserRole.STUDENT))
+        assertFalse(NotificationScopeFilter.matches(wrongSectionBroadcast, "stu1", student, UserRole.STUDENT))
+        assertTrue(NotificationScopeFilter.matches(directToStudent, "stu1", student, UserRole.STUDENT))
     }
 }

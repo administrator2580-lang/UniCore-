@@ -2375,6 +2375,476 @@ test("25. Students cannot submit quiz_attempts for unpublished draft quizzes", a
   );
 });
 
+test("26. Live Lectures (Jitsi rooms) & attendance enforce super_admin, admin, doctor, and student live-join gates", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_omar";
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const doctorDb = testEnv.authenticatedContext(DOCTOR_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate(15000);
+    await db.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. Omar",
+      role: "DOCTOR",
+      academicYear: "الفرقة الأولى",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-11-22",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: "omar@unicore.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Doctor CAN create Year 1 scheduled lecture with valid Jitsi roomName
+  await assertSucceeds(
+    doctorDb.collection("lectures").doc("lec_y1_1").set({
+      title: "Thermodynamics Live",
+      courseName: "Solar Thermal Lab",
+      courseId: "course_y1_doc",
+      doctorId: DOCTOR_UID,
+      doctorName: "Dr. Omar",
+      year: "الفرقة الأولى",
+      academicYear: "الفرقة الأولى",
+      section: "سيكشن 1",
+      sectionName: "سيكشن 1",
+      departmentId: "dept_re",
+      scheduledAt: Date.now() + 3600000,
+      durationMinutes: 60,
+      status: "scheduled",
+      roomName: "unicore-lec-y1-1",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CANNOT create a lecture outside their assigned year
+  await assertFails(
+    doctorDb.collection("lectures").doc("lec_y2_forbidden").set({
+      title: "Year 2 Lecture",
+      courseName: "Advanced Bio",
+      doctorId: DOCTOR_UID,
+      doctorName: "Dr. Omar",
+      year: "الفرقة الثانية",
+      academicYear: "الفرقة الثانية",
+      section: "سيكشن 2",
+      scheduledAt: Date.now() + 3600000,
+      status: "scheduled",
+      roomName: "unicore-lec-y2-bad",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT create/delete lectures or log attendance before status == 'live'
+  await assertFails(
+    aliceDb.collection("lectures").doc("lec_student_bad").set({
+      title: "Fake Live",
+      courseName: "Hack",
+      doctorId: STUDENT_A,
+      doctorName: "Alice Student",
+      year: "الفرقة الأولى",
+      section: "سيكشن 1",
+      scheduledAt: Date.now(),
+      status: "live",
+      roomName: "unicore-fake-room",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("lectures").doc("lec_y1_1").collection("attendance").doc(STUDENT_A).set({
+      userId: STUDENT_A,
+      lectureId: "lec_y1_1",
+      studentName: "Alice Student",
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      doctorId: DOCTOR_UID,
+      year: "الفرقة الأولى",
+      section: "سيكشن 1",
+      joinedAtMillis: Date.now(),
+    })
+  );
+
+  // Doctor starts lecture -> 'live'
+  await assertSucceeds(
+    doctorDb.collection("lectures").doc("lec_y1_1").update({
+      status: "live",
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Alice (Year 1) CAN read & join attendance while 'live'; Bob (Year 2) CANNOT read or join
+  await assertSucceeds(aliceDb.collection("lectures").doc("lec_y1_1").get());
+  await assertFails(bobDb.collection("lectures").doc("lec_y1_1").get());
+  await assertSucceeds(
+    aliceDb.collection("lectures").doc("lec_y1_1").collection("attendance").doc(STUDENT_A).set({
+      userId: STUDENT_A,
+      lectureId: "lec_y1_1",
+      studentName: "Alice Student",
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      doctorId: DOCTOR_UID,
+      year: "الفرقة الأولى",
+      section: "سيكشن 1",
+      joinedAtMillis: Date.now(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("lectures").doc("lec_y1_1").collection("attendance").doc(STUDENT_B).set({
+      userId: STUDENT_B,
+      lectureId: "lec_y1_1",
+      studentName: "Bob Student",
+      joinedAtMillis: Date.now(),
+    })
+  );
+
+  // Admin can end any lecture; Super Admin has unrestricted control (reassign doctor, restart, delete)
+  await assertSucceeds(
+    adminDb.collection("lectures").doc("lec_y1_1").update({
+      status: "ended",
+      updatedAt: pastDate(20),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("lectures").doc("lec_y1_1").update({
+      status: "live",
+      updatedAt: pastDate(10),
+    })
+  );
+  await assertSucceeds(superDb.collection("lectures").doc("lec_y1_1").delete());
+});
+
+test("27. Built-in Assignments & Submissions enforce student submission + doctor-scoped grading", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_omar";
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const doctorDb = testEnv.authenticatedContext(DOCTOR_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate(15000);
+    await db.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. Omar",
+      role: "DOCTOR",
+      academicYear: "الفرقة الأولى",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-11-22",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: "omar@unicore.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("assignments").doc("assign_y1_builtin").set({
+      title: "Circuit Analysis Report",
+      description: "Upload summary and notes.",
+      courseId: "course_y1_doc",
+      courseTitle: "Solar Thermal Lab",
+      departmentId: "dept_re",
+      academicYear: "الفرقة الأولى",
+      dueAtMillis: Date.now() + 86400000,
+      maxPoints: 20,
+      attachmentName: "template.pdf",
+      attachmentMimeType: "application/pdf",
+      attachmentBase64: "JVBERi0xLjQK",
+      sourceType: "APP",
+      ownerUid: "ALL",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdByName: "Dr. Omar",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("assignments").doc("assign_y2_other").set({
+      title: "Year 2 Paper",
+      description: "Out of Dr Omar scope",
+      academicYear: "الفرقة الثانية",
+      dueAtMillis: Date.now() + 86400000,
+      maxPoints: 100,
+      sourceType: "APP",
+      ownerUid: "ALL",
+      published: true,
+      createdBy: ADMIN_UID,
+      createdByName: "Admin Carol",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Alice CAN submit Year 1 assignment; Bob (Year 2) CANNOT submit Year 1 assignment
+  await assertSucceeds(
+    aliceDb.collection("assignment_submissions").doc(`${STUDENT_A}_assign_y1_builtin`).set({
+      assignmentId: "assign_y1_builtin",
+      assignmentTitle: "Circuit Analysis Report",
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      courseId: "course_y1_doc",
+      courseTitle: "Solar Thermal Lab",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      answerText: "Here is my completed analysis.",
+      maxPoints: 20,
+      status: "SUBMITTED",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("assignment_submissions").doc(`${STUDENT_B}_assign_y1_builtin`).set({
+      assignmentId: "assign_y1_builtin",
+      assignmentTitle: "Circuit Analysis Report",
+      userId: STUDENT_B,
+      studentName: "Bob Student",
+      answerText: "Trying to submit Y1",
+      status: "SUBMITTED",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT self-grade
+  await assertFails(
+    aliceDb.collection("assignment_submissions").doc(`${STUDENT_A}_assign_y1_builtin`).update({
+      status: "GRADED",
+      score: 20,
+      gradedBy: STUDENT_A,
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Doctor CAN grade Alice's Year 1 submission
+  await assertSucceeds(
+    doctorDb.collection("assignment_submissions").doc(`${STUDENT_A}_assign_y1_builtin`).update({
+      status: "GRADED",
+      score: 18,
+      maxPoints: 20,
+      feedback: "Great calculations",
+      gradedBy: DOCTOR_UID,
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Bob submits Year 2 assignment; Doctor Omar CANNOT grade Year 2 submission, Admin CAN
+  await assertSucceeds(
+    bobDb.collection("assignment_submissions").doc(`${STUDENT_B}_assign_y2_other`).set({
+      assignmentId: "assign_y2_other",
+      assignmentTitle: "Year 2 Paper",
+      userId: STUDENT_B,
+      studentName: "Bob Student",
+      academicYear: "الفرقة الثانية",
+      answerText: "Year 2 submission",
+      maxPoints: 100,
+      status: "SUBMITTED",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    doctorDb.collection("assignment_submissions").doc(`${STUDENT_B}_assign_y2_other`).update({
+      status: "GRADED",
+      score: 90,
+      gradedBy: DOCTOR_UID,
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("assignment_submissions").doc(`${STUDENT_B}_assign_y2_other`).update({
+      status: "GRADED",
+      score: 92,
+      feedback: "Well written",
+      gradedBy: ADMIN_UID,
+      updatedAt: pastDate(5),
+    })
+  );
+});
+
+test("28. Only Super Admin can delete non-self user accounts and log USER_DELETED", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+
+  // Student and Admin CANNOT delete user docs or private PII
+  await assertFails(aliceDb.collection("users").doc(STUDENT_B).delete());
+  await assertFails(adminDb.collection("users").doc(STUDENT_B).delete());
+  await assertFails(adminDb.collection("users").doc(STUDENT_B).collection("private").doc("pii").delete());
+
+  // Super Admin CANNOT delete own /users doc
+  await assertFails(superDb.collection("users").doc(SUPER_ADMIN_UID).delete());
+
+  // Super Admin CAN delete Bob's user + private PII + write USER_DELETED audit log
+  await assertSucceeds(superDb.collection("users").doc(STUDENT_B).collection("private").doc("pii").delete());
+  await assertSucceeds(superDb.collection("users").doc(STUDENT_B).delete());
+  await assertSucceeds(
+    superDb.collection("audit_logs").doc("log_user_del_1").set({
+      actorUid: SUPER_ADMIN_UID,
+      actorLabel: "Super Dave",
+      action: "USER_DELETED",
+      severity: "HIGH",
+      targetPath: `users/${STUDENT_B}`,
+      details: "Deleted user account",
+      createdAt: pastDate(),
+    })
+  );
+});
+
+test("29. Super Admin exclusively controls Pomodoro timer durations and global Footer Credits", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+
+  // Super Admin CAN set Pomodoro focus/break + Footer credits on global settings
+  await assertSucceeds(
+    superDb.collection("system_settings").doc("global").update({
+      pomodoroFocusMinutes: 45,
+      pomodoroBreakMinutes: 10,
+      footerPoweredBy: "Powered by UniCore Engineering",
+      footerDirectedBy: "Directed by Academic Board",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Regular Admin and Student CANNOT modify system_settings
+  await assertFails(
+    adminDb.collection("system_settings").doc("global").update({
+      pomodoroFocusMinutes: 15,
+      updatedBy: ADMIN_UID,
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("system_settings").doc("global").update({
+      footerPoweredBy: "Hacked",
+      updatedBy: STUDENT_A,
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // Out-of-range Pomodoro values rejected even for Super Admin
+  await assertFails(
+    superDb.collection("system_settings").doc("global").update({
+      pomodoroFocusMinutes: 500,
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(3),
+    })
+  );
+  await assertFails(
+    superDb.collection("system_settings").doc("global").update({
+      pomodoroBreakMinutes: 0,
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(3),
+    })
+  );
+
+  // All authenticated active users can read footer/Pomodoro global settings
+  await assertSucceeds(aliceDb.collection("system_settings").doc("global").get());
+});
+
+test("30. Monthly quiz archive metadata and LECTURE/CHALLENGE deep-link notifications succeed", async () => {
+  await seedRolesAndBaseData();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+
+  await assertSucceeds(
+    adminDb.collection("quizzes").doc("quiz_arch_1").set({
+      courseId: "course_cs101",
+      courseTitle: "Intro CS",
+      academicYear: "الفرقة الأولى",
+      archiveMonthKey: "2026-12",
+      archiveMonthLabel: "ديسمبر 2026",
+      title: "December Archive Quiz",
+      durationMinutes: 15,
+      questionPrompts: ["Q1?"],
+      optionBlocks: ["A|B"],
+      published: true,
+      createdBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("quiz_attempts").doc(`${STUDENT_A}_quiz_arch_1`).set({
+      userId: STUDENT_A,
+      studentName: "Alice Student",
+      quizId: "quiz_arch_1",
+      quizTitle: "December Archive Quiz",
+      archiveMonthKey: "2026-12",
+      archiveMonthLabel: "ديسمبر 2026",
+      selectedIndices: [0],
+      status: "SUBMITTED",
+      score: 0,
+      graded: false,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_lecture_1").set({
+      title: "Live Lecture Started",
+      body: "Join Solar Thermal Lab now",
+      category: "LECTURE",
+      targetUid: "ALL",
+      targetYear: "الفرقة الأولى",
+      targetRoute: "LIVE_LECTURES",
+      targetEntityId: "lec_y1_1",
+      senderUid: ADMIN_UID,
+      senderName: "Admin Carol",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_challenge_1").set({
+      title: "New 12h Challenge",
+      body: "Fresh challenge cycle is unlocked",
+      category: "CHALLENGE",
+      targetUid: "ALL",
+      targetYear: "ALL",
+      targetRoute: "CHALLENGES",
+      senderUid: ADMIN_UID,
+      senderName: "Admin Carol",
+      createdAt: pastDate(),
+    })
+  );
+});
+
+
 
 
 

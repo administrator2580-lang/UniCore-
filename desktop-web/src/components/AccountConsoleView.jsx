@@ -35,6 +35,7 @@ import {
 } from '../firebase/config';
 import {
   deleteSupportMessage,
+  deleteUserAccountAsSuperAdmin,
   demoteAdminToStudent,
   demoteDoctorToStudent,
   demoteSuperAdminToAdmin,
@@ -88,6 +89,7 @@ export default function AccountConsoleView({
   const [replyingTo, setReplyingTo] = useState(null);
   const [banTargetUser, setBanTargetUser] = useState(null);
   const [doctorScopeTarget, setDoctorScopeTarget] = useState(null); // { user, mode: 'PROMOTE' | 'EDIT' }
+  const [deleteTargetUser, setDeleteTargetUser] = useState(null);
   const [zoomImageUrl, setZoomImageUrl] = useState(null);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [userSearch, setUserSearch] = useState('');
@@ -98,6 +100,14 @@ export default function AccountConsoleView({
   const [writeCap, setWriteCap] = useState(String(systemSettings?.dailyWriteLimitPerUser || 100));
   const [tutorialVideoTitle, setTutorialVideoTitle] = useState(systemSettings?.tutorialVideoTitle || '');
   const [tutorialVideoUrl, setTutorialVideoUrl] = useState(systemSettings?.tutorialVideoUrl || '');
+  const [pomodoroFocusMinutes, setPomodoroFocusMinutes] = useState(
+    String(systemSettings?.pomodoroFocusMinutes || 25)
+  );
+  const [pomodoroBreakMinutes, setPomodoroBreakMinutes] = useState(
+    String(systemSettings?.pomodoroBreakMinutes || 5)
+  );
+  const [footerPoweredBy, setFooterPoweredBy] = useState(systemSettings?.footerPoweredBy || '');
+  const [footerDirectedBy, setFooterDirectedBy] = useState(systemSettings?.footerDirectedBy || '');
 
   useEffect(() => {
     setAiEnabled(Boolean(systemSettings?.aiEnabled ?? true));
@@ -106,6 +116,10 @@ export default function AccountConsoleView({
     setWriteCap(String(systemSettings?.dailyWriteLimitPerUser || 100));
     setTutorialVideoTitle(systemSettings?.tutorialVideoTitle || '');
     setTutorialVideoUrl(systemSettings?.tutorialVideoUrl || '');
+    setPomodoroFocusMinutes(String(systemSettings?.pomodoroFocusMinutes || 25));
+    setPomodoroBreakMinutes(String(systemSettings?.pomodoroBreakMinutes || 5));
+    setFooterPoweredBy(systemSettings?.footerPoweredBy || '');
+    setFooterDirectedBy(systemSettings?.footerDirectedBy || '');
   }, [systemSettings]);
 
   const writesUsed = Number(userProfile?.writesToday || 0);
@@ -583,6 +597,15 @@ export default function AccountConsoleView({
                             <span>{disabled ? strings.enableAccountAction : strings.disableAccountAction}</span>
                           </button>
                         ) : null}
+
+                        <button
+                          type="button"
+                          className="btn btn-danger-outlined"
+                          onClick={() => setDeleteTargetUser(u)}
+                        >
+                          <Trash2 size={15} />
+                          <span>{strings.deleteAccountAction}</span>
+                        </button>
                       </>
                     ) : null}
                   </div>
@@ -656,6 +679,31 @@ export default function AccountConsoleView({
             </div>
           </div>
 
+          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">{strings.pomodoroFocusMinLabel}</label>
+              <input
+                className="m3-input"
+                type="number"
+                min={1}
+                max={180}
+                value={pomodoroFocusMinutes}
+                onChange={(e) => setPomodoroFocusMinutes(e.target.value)}
+              />
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">{strings.pomodoroBreakMinLabel}</label>
+              <input
+                className="m3-input"
+                type="number"
+                min={1}
+                max={60}
+                value={pomodoroBreakMinutes}
+                onChange={(e) => setPomodoroBreakMinutes(e.target.value)}
+              />
+            </div>
+          </div>
+
           <div className="field-group">
             <label className="field-label">{strings.tutorialTitleLabel}</label>
             <input
@@ -674,6 +722,27 @@ export default function AccountConsoleView({
             />
           </div>
 
+          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">{strings.footerPoweredByLabel}</label>
+              <input
+                className="m3-input"
+                placeholder="Powered by ..."
+                value={footerPoweredBy}
+                onChange={(e) => setFooterPoweredBy(e.target.value)}
+              />
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">{strings.footerDirectedByLabel}</label>
+              <input
+                className="m3-input"
+                placeholder="Directed by ..."
+                value={footerDirectedBy}
+                onChange={(e) => setFooterDirectedBy(e.target.value)}
+              />
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-primary"
@@ -685,7 +754,11 @@ export default function AccountConsoleView({
                   aiEnabled,
                   zeroCostLockActive: zeroCostLock,
                   tutorialVideoTitle,
-                  tutorialVideoUrl
+                  tutorialVideoUrl,
+                  pomodoroFocusMinutes,
+                  pomodoroBreakMinutes,
+                  footerPoweredBy,
+                  footerDirectedBy
                 });
                 onShowToast(strings.savePolicyButton);
               } catch (err) {
@@ -808,6 +881,37 @@ export default function AccountConsoleView({
             }
           }}
         />
+      ) : null}
+
+      {deleteTargetUser ? (
+        <div className="modal-backdrop" onClick={() => setDeleteTargetUser(null)}>
+          <div className="modal-panel" style={{ maxWidth: '440px' }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, color: 'var(--error)' }}>{strings.deleteAccountConfirmTitle}</h3>
+            <div style={{ fontWeight: 700 }}>{deleteTargetUser.displayName}</div>
+            <div className="muted" style={{ lineHeight: 1.5 }}>{strings.deleteAccountConfirmBody}</div>
+            <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-text" onClick={() => setDeleteTargetUser(null)}>
+                {strings.cancelAction}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ background: '#DC2626', color: '#FFFFFF' }}
+                onClick={async () => {
+                  try {
+                    await deleteUserAccountAsSuperAdmin(db, auth, deleteTargetUser);
+                    setDeleteTargetUser(null);
+                    onShowToast(strings.accountDeletedToast);
+                  } catch (err) {
+                    onShowToast(safeUserErrorMessage(err, 'Could not delete user account.'));
+                  }
+                }}
+              >
+                {strings.deleteAccountAction}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {showComposeSupport ? (

@@ -2,4 +2,5 @@
 <paths>
     <files-path name="course_cache" path="course_cache/" />
     <files-path name="secure_uploads" path="secure_uploads/" />
+    <cache-path name="shared_attachments" path="shared_attachments/" />
 </paths>

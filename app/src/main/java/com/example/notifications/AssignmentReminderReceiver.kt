@@ -16,7 +16,9 @@ class AssignmentReminderReceiver : BroadcastReceiver() {
             notificationIdKey = "due_24h_$assignmentId",
             title = title,
             body = body.ifBlank { title },
-            soundEnabled = true
+            soundEnabled = true,
+            targetRoute = "ASSIGNMENTS",
+            targetEntityId = assignmentId
         )
     }
 

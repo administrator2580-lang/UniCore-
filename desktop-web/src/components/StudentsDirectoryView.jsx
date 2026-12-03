@@ -7,6 +7,7 @@ import {
   Clock,
   Search,
   Users,
+  Video,
   X
 } from 'lucide-react';
 import { normalizeUserRole } from '../data/firestoreService';
@@ -70,8 +71,11 @@ export default function StudentsDirectoryView({
   usersDirectory = [],
   courses = [],
   assignments = [],
+  submissions = [],
   quizzes = [],
-  attempts = []
+  attempts = [],
+  lectures = [],
+  lectureAttendances = []
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedYear, setSelectedYear] = useState(null);
@@ -79,6 +83,8 @@ export default function StudentsDirectoryView({
   const [atRiskOnly, setAtRiskOnly] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [detailCourseId, setDetailCourseId] = useState(null);
+
+  const doctorScopeProfile = userRole === 'DOCTOR' ? userProfile : null;
 
   const visibleStudents = useMemo(() => {
     return usersDirectory
@@ -118,8 +124,12 @@ export default function StudentsDirectoryView({
           studentProfile: student,
           allCourses: courses,
           allAssignments: assignments,
+          allSubmissions: submissions,
           allQuizzes: quizzes,
-          allAttempts: attempts
+          allAttempts: attempts,
+          allLectures: lectures,
+          allLectureAttendances: lectureAttendances,
+          doctorProfile: doctorScopeProfile
         })
       }))
       .filter(({ student, summary }) => {
@@ -130,7 +140,21 @@ export default function StudentsDirectoryView({
         return true;
       })
       .sort((a, b) => Number(b.summary.isAtRisk) - Number(a.summary.isAtRisk) || b.summary.overallPct - a.summary.overallPct);
-  }, [visibleStudents, courses, assignments, quizzes, attempts, selectedYear, selectedSection, atRiskOnly, searchQuery]);
+  }, [
+    visibleStudents,
+    courses,
+    assignments,
+    submissions,
+    quizzes,
+    attempts,
+    lectures,
+    lectureAttendances,
+    doctorScopeProfile,
+    selectedYear,
+    selectedSection,
+    atRiskOnly,
+    searchQuery
+  ]);
 
   const detailProgress = useMemo(() => {
     if (!selectedStudent) return null;
@@ -138,11 +162,26 @@ export default function StudentsDirectoryView({
       studentProfile: selectedStudent,
       allCourses: courses,
       allAssignments: assignments,
+      allSubmissions: submissions,
       allQuizzes: quizzes,
       allAttempts: attempts,
+      allLectures: lectures,
+      allLectureAttendances: lectureAttendances,
+      doctorProfile: doctorScopeProfile,
       filterCourseId: detailCourseId
     });
-  }, [selectedStudent, courses, assignments, quizzes, attempts, detailCourseId]);
+  }, [
+    selectedStudent,
+    courses,
+    assignments,
+    submissions,
+    quizzes,
+    attempts,
+    lectures,
+    lectureAttendances,
+    doctorScopeProfile,
+    detailCourseId
+  ]);
 
   const allStudentScopedCourses = useMemo(() => {
     if (!selectedStudent) return [];
@@ -150,10 +189,24 @@ export default function StudentsDirectoryView({
       studentProfile: selectedStudent,
       allCourses: courses,
       allAssignments: assignments,
+      allSubmissions: submissions,
       allQuizzes: quizzes,
-      allAttempts: attempts
+      allAttempts: attempts,
+      allLectures: lectures,
+      allLectureAttendances: lectureAttendances,
+      doctorProfile: doctorScopeProfile
     }).scopedCourses;
-  }, [selectedStudent, courses, assignments, quizzes, attempts]);
+  }, [
+    selectedStudent,
+    courses,
+    assignments,
+    submissions,
+    quizzes,
+    attempts,
+    lectures,
+    lectureAttendances,
+    doctorScopeProfile
+  ]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -170,6 +223,12 @@ export default function StudentsDirectoryView({
             {studentRows.length} / {visibleStudents.length}
           </span>
         </div>
+
+        {userRole === 'DOCTOR' ? (
+          <div className="pill pill-secondary" style={{ borderRadius: '10px', padding: '8px 12px', fontSize: '0.82rem' }}>
+            {strings.doctorScopedReportNote}
+          </div>
+        ) : null}
 
         <div style={{ position: 'relative' }}>
           <Search
@@ -404,7 +463,7 @@ export default function StudentsDirectoryView({
               ))
             )}
 
-            {/* Assignments Status */}
+            {/* Assignments Status & Scores */}
             <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
               <CheckCircle2 size={16} style={{ color: 'var(--secondary)' }} />
               <span>{strings.studentAssignmentsStatusTitle}</span>
@@ -413,16 +472,51 @@ export default function StudentsDirectoryView({
               <div className="muted" style={{ fontSize: '0.85rem' }}>{strings.noAssignmentsTitle}</div>
             ) : (
               detailProgress.scopedAssignments.map((a) => {
-                const done = (selectedStudent.completedAssignmentIds || []).includes(a.id);
+                const sub = detailProgress.studentSubmissions.find((s) => s.assignmentId === a.id);
+                const done = (selectedStudent.completedAssignmentIds || []).includes(a.id) || Boolean(sub);
                 const overdue = !done && Number(a.dueAtMillis) > 0 && Number(a.dueAtMillis) < Date.now();
+                const isGraded = sub?.status === 'GRADED' && typeof sub?.score === 'number';
                 return (
-                  <div key={a.id} className="m3-subsurface" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div key={a.id} className="m3-subsurface" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div>
                       <div style={{ fontWeight: 600 }}>{a.title}</div>
                       {a.courseTitle ? <div className="muted" style={{ fontSize: '0.78rem' }}>{a.courseTitle}</div> : null}
                     </div>
-                    <span className={`pill ${done ? 'pill-secondary' : overdue ? 'pill-error' : 'pill-tertiary'}`}>
-                      {done ? strings.completedBadge : overdue ? strings.overdueBadge : strings.upcomingBadge}
+                    <div className="row-gap">
+                      {isGraded ? (
+                        <span className="pill pill-secondary">
+                          {sub.score} / {sub.maxPoints || a.maxPoints || 100}
+                        </span>
+                      ) : sub ? (
+                        <span className="pill pill-primary">{strings.submittedWorkBadge}</span>
+                      ) : null}
+                      <span className={`pill ${done ? 'pill-secondary' : overdue ? 'pill-error' : 'pill-tertiary'}`}>
+                        {done ? strings.completedBadge : overdue ? strings.overdueBadge : strings.upcomingBadge}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {/* Live Lectures Attendance */}
+            <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
+              <Video size={16} style={{ color: 'var(--primary)' }} />
+              <span>{strings.studentLecturesAttendanceTitle} ({detailProgress.attendedLiveLectures}/{detailProgress.totalLiveLectures})</span>
+            </div>
+            {detailProgress.scopedLectures.length === 0 ? (
+              <div className="muted" style={{ fontSize: '0.85rem' }}>{strings.noLecturesTitle}</div>
+            ) : (
+              detailProgress.scopedLectures.map((lec) => {
+                const attended = detailProgress.studentAttendances.some((att) => att.lectureId === lec.id);
+                return (
+                  <div key={lec.id} className="m3-subsurface" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{lec.title}</div>
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>{lec.courseName}</div>
+                    </div>
+                    <span className={`pill ${attended ? 'pill-secondary' : 'pill-error'}`}>
+                      {attended ? strings.attendedBadge : strings.notAttendedBadge}
                     </span>
                   </div>
                 );

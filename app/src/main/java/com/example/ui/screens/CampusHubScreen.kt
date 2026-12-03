@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,37 +74,43 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
+import com.example.data.model.Lecture
+import com.example.data.model.LectureStatus
 import com.example.data.model.ScheduleItem
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
-import com.example.data.model.ZoomSession
 import com.example.data.model.formatAssignmentCountdown
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.UserPreferences
 import com.example.security.InputValidator
+import com.example.ui.components.LivePulsePill
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.viewmodel.PomodoroUiState
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-enum class CampusSubTab { SCHEDULE, ZOOM, INSTRUCTIONS, TUTORIAL, FUN }
+enum class CampusSubTab { SCHEDULE, LECTURES, INSTRUCTIONS, TUTORIAL, FUN }
 
 @Composable
 fun CampusHubScreen(
+    currentUserId: String,
     userRole: UserRole,
     userProfile: UserProfile?,
     systemSettings: SystemSettings,
     departmentsState: UiState<List<AcademicDepartment>>,
+    coursesState: UiState<List<Course>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
     assignmentsState: UiState<List<AssignmentItem>>,
-    zoomSessionsState: UiState<List<ZoomSession>>,
+    lecturesState: UiState<List<Lecture>>,
     instructionsState: UiState<List<InstructionNotice>>,
     onToggleAssignmentCompleted: (String) -> Unit,
     onCreateScheduleItem: (
@@ -122,18 +129,21 @@ fun CampusHubScreen(
         videoUrl: String?
     ) -> Unit,
     onDeleteScheduleItem: (String) -> Unit,
-    onCreateZoomSession: (
+    onCreateLecture: (
         title: String,
-        topic: String,
-        zoomUrl: String,
-        scheduledAtMillis: Long,
-        durationMinutes: Int,
+        courseName: String,
+        courseId: String?,
         departmentId: String?,
         departmentName: String?,
-        academicYear: String?,
-        sectionName: String?
+        year: String?,
+        section: String?,
+        scheduledAtMillis: Long,
+        durationMinutes: Int,
+        goLiveNow: Boolean
     ) -> Unit,
-    onDeleteZoomSession: (String) -> Unit,
+    onUpdateLectureStatus: (Lecture, LectureStatus) -> Unit,
+    onJoinLecture: (Lecture) -> Unit,
+    onDeleteLecture: (String) -> Unit,
     onCreateInstruction: (
         title: String,
         body: String,
@@ -145,12 +155,27 @@ fun CampusHubScreen(
     ) -> Unit,
     onDeleteInstruction: (String) -> Unit,
     funPrefs: UserPreferences = UserPreferences(),
+    pomodoroState: PomodoroUiState = PomodoroUiState(),
+    onTogglePomodoroRun: () -> Unit = {},
+    onResetPomodoro: () -> Unit = {},
+    onSwitchPomodoroPhase: (Boolean) -> Unit = {},
     onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit = { _, _, _ -> },
-    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit = { _, _, _, _, _, _ -> }
+    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit = { _, _, _, _, _, _ -> },
+    initialSubTab: CampusSubTab = CampusSubTab.SCHEDULE
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val rawCourses = (coursesState as? UiState.Success)?.data.orEmpty()
+    val scopedCourses = remember(rawCourses, userRole, userProfile) {
+        if (userRole == UserRole.DOCTOR) {
+            rawCourses.filter { c ->
+                AcademicScopeFilter.canManageAcademicItem(userProfile, userRole, c.id, c.departmentId, c.academicYear)
+            }
+        } else {
+            rawCourses
+        }
+    }
     val scopedDepartments = remember(departments, userRole, userProfile) {
         if (userRole != UserRole.DOCTOR) departments
         else {
@@ -166,9 +191,12 @@ fun CampusHubScreen(
     }
     val canManage = userRole != UserRole.STUDENT
 
-    var selectedSubTab by remember { mutableStateOf(CampusSubTab.SCHEDULE) }
+    var selectedSubTab by remember { mutableStateOf(initialSubTab) }
+    LaunchedEffect(initialSubTab) {
+        selectedSubTab = initialSubTab
+    }
     var showCreateSchedule by remember { mutableStateOf(false) }
-    var showCreateZoom by remember { mutableStateOf(false) }
+    var showCreateLecture by remember { mutableStateOf(false) }
     var showCreateInstruction by remember { mutableStateOf(false) }
 
     val openHttps: (String) -> Unit = { rawUrl ->
@@ -199,11 +227,11 @@ fun CampusHubScreen(
                 modifier = Modifier.testTag("campus_tab_schedule")
             )
             FilterChip(
-                selected = selectedSubTab == CampusSubTab.ZOOM,
-                onClick = { selectedSubTab = CampusSubTab.ZOOM },
+                selected = selectedSubTab == CampusSubTab.LECTURES,
+                onClick = { selectedSubTab = CampusSubTab.LECTURES },
                 leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(strings.campusZoomTab) },
-                modifier = Modifier.testTag("campus_tab_zoom")
+                label = { Text(strings.campusLecturesTab) },
+                modifier = Modifier.testTag("campus_tab_lectures")
             )
             FilterChip(
                 selected = selectedSubTab == CampusSubTab.INSTRUCTIONS,
@@ -240,14 +268,16 @@ fun CampusHubScreen(
                 onDeleteSlot = onDeleteScheduleItem,
                 onOpenVideo = openHttps
             )
-            CampusSubTab.ZOOM -> ZoomSectionView(
+            CampusSubTab.LECTURES -> LiveLecturesSectionView(
+                currentUserId = currentUserId,
                 canManage = canManage,
                 userRole = userRole,
                 userProfile = userProfile,
-                zoomState = zoomSessionsState,
-                onAddZoom = { showCreateZoom = true },
-                onDeleteZoom = onDeleteZoomSession,
-                onJoinZoom = openHttps
+                lecturesState = lecturesState,
+                onAddLecture = { showCreateLecture = true },
+                onUpdateStatus = onUpdateLectureStatus,
+                onJoinLecture = onJoinLecture,
+                onDeleteLecture = onDeleteLecture
             )
             CampusSubTab.INSTRUCTIONS -> InstructionsSectionView(
                 canManage = canManage,
@@ -263,6 +293,10 @@ fun CampusHubScreen(
             )
             CampusSubTab.FUN -> ForFunSectionView(
                 funPrefs = funPrefs,
+                pomodoroState = pomodoroState,
+                onTogglePomodoroRun = onTogglePomodoroRun,
+                onResetPomodoro = onResetPomodoro,
+                onSwitchPomodoroPhase = onSwitchPomodoroPhase,
                 onStartOrSyncFunRound = onStartOrSyncFunRound,
                 onRecordFunAnswer = onRecordFunAnswer
             )
@@ -283,16 +317,18 @@ fun CampusHubScreen(
         )
     }
 
-    if (showCreateZoom) {
-        CreateZoomDialog(
+    if (showCreateLecture) {
+        CreateLectureDialog(
+            courses = scopedCourses,
             departments = scopedDepartments,
-            onDismiss = { showCreateZoom = false },
-            onConfirm = { title, topic, url, scheduledMs, durMins, dept, year, sec ->
-                onCreateZoomSession(
-                    title, topic, url, scheduledMs, durMins,
-                    dept?.id, dept?.name, year, sec
+            onDismiss = { showCreateLecture = false },
+            onConfirm = { title, courseName, courseId, scheduledMs, durMins, dept, year, sec, goLiveNow ->
+                onCreateLecture(
+                    title, courseName, courseId,
+                    dept?.id, dept?.name, year, sec,
+                    scheduledMs, durMins, goLiveNow
                 )
-                showCreateZoom = false
+                showCreateLecture = false
             }
         )
     }
@@ -676,15 +712,18 @@ private fun ScheduleSectionView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ZoomSectionView(
+private fun LiveLecturesSectionView(
+    currentUserId: String,
     canManage: Boolean,
     userRole: UserRole,
     userProfile: UserProfile?,
-    zoomState: UiState<List<ZoomSession>>,
-    onAddZoom: () -> Unit,
-    onDeleteZoom: (String) -> Unit,
-    onJoinZoom: (String) -> Unit
+    lecturesState: UiState<List<Lecture>>,
+    onAddLecture: () -> Unit,
+    onUpdateStatus: (Lecture, LectureStatus) -> Unit,
+    onJoinLecture: (Lecture) -> Unit,
+    onDeleteLecture: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
     LazyColumn(
@@ -699,50 +738,82 @@ private fun ZoomSectionView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = strings.zoomTitle,
+                    text = strings.liveLecturesTitle,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
                 if (canManage) {
-                    Button(onClick = onAddZoom, modifier = Modifier.testTag("add_zoom_button")) {
+                    Button(onClick = onAddLecture, modifier = Modifier.testTag("add_lecture_button")) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(4.dp))
-                        Text(strings.createZoomAction)
+                        Text(strings.createLectureAction)
                     }
                 }
             }
         }
 
-        when (zoomState) {
+        when (lecturesState) {
             is UiState.Loading -> item { CircularProgressIndicator() }
-            is UiState.Error -> item { ErrorBannerCard(zoomState.message) }
+            is UiState.Error -> item { ErrorBannerCard(lecturesState.message) }
             is UiState.Success -> {
-                val nowMs = System.currentTimeMillis()
-                val scoped = zoomState.data.filter { s ->
-                    AcademicScopeFilter.matchesStudentScope(
-                        userProfile, userRole, s.departmentId, s.departmentName, s.academicYear, s.sectionName
+                val scoped = lecturesState.data
+                    .filter { lec ->
+                        AcademicScopeFilter.matchesStudentScope(
+                            userProfile = userProfile,
+                            userRole = userRole,
+                            itemDeptId = lec.departmentId,
+                            itemDeptName = lec.departmentName,
+                            itemYear = lec.effectiveYear,
+                            itemSection = lec.effectiveSection,
+                            itemCourseId = lec.courseId
+                        )
+                    }
+                    .sortedWith(
+                        compareBy<Lecture> {
+                            when (it.lectureStatus) {
+                                LectureStatus.LIVE -> 0
+                                LectureStatus.SCHEDULED -> 1
+                                LectureStatus.ENDED -> 2
+                            }
+                        }.thenByDescending { it.scheduledAt }
                     )
-                }
+
                 if (scoped.isEmpty()) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Default.Videocam,
-                            title = strings.noZoomTitle,
-                            subtitle = strings.noZoomSub
+                            title = strings.noLecturesTitle,
+                            subtitle = strings.noLecturesSub
                         )
                     }
                 } else {
-                    items(scoped, key = { it.id }) { session ->
-                        val endMs = session.scheduledAtMillis + session.durationMinutes * 60_000L
-                        val isLive = nowMs in session.scheduledAtMillis..endMs
-                        val isEnded = nowMs > endMs
-                        val formattedTime = remember(session.scheduledAtMillis) {
-                            SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()).format(Date(session.scheduledAtMillis))
+                    items(scoped, key = { it.id }) { lecture ->
+                        val status = lecture.lectureStatus
+                        val isLive = status == LectureStatus.LIVE
+                        val isEnded = status == LectureStatus.ENDED
+                        val formattedTime = remember(lecture.scheduledAt) {
+                            if (lecture.scheduledAt > 0L) {
+                                SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()).format(Date(lecture.scheduledAt))
+                            } else {
+                                ""
+                            }
                         }
+                        val canControl = userRole == UserRole.SUPER_ADMIN ||
+                            userRole == UserRole.ADMIN ||
+                            (userRole == UserRole.DOCTOR && (lecture.doctorId == currentUserId ||
+                                AcademicScopeFilter.canManageAcademicItem(
+                                    userProfile = userProfile,
+                                    userRole = userRole,
+                                    itemCourseId = lecture.courseId,
+                                    itemDeptId = lecture.departmentId,
+                                    itemYear = lecture.effectiveYear
+                                )))
 
                         Card(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lecture_card_${lecture.id}"),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(
                                 width = if (isLive) 1.5.dp else 1.dp,
@@ -755,54 +826,96 @@ private fun ZoomSectionView(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Surface(
-                                        color = when {
-                                            isLive -> MaterialTheme.colorScheme.secondaryContainer
-                                            isEnded -> MaterialTheme.colorScheme.surfaceVariant
-                                            else -> MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                        shape = MaterialTheme.shapes.small
-                                    ) {
-                                        Text(
-                                            text = when {
-                                                isLive -> strings.liveNowBadge
-                                                isEnded -> strings.endedBadge
-                                                else -> strings.upcomingBadge
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                    if (isLive) {
+                                        LivePulsePill(label = strings.liveNowBadge, isLive = true)
+                                    } else {
+                                        Surface(
+                                            color = if (isEnded) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primaryContainer,
+                                            shape = MaterialTheme.shapes.small
+                                        ) {
+                                            Text(
+                                                text = if (isEnded) strings.endedBadge else strings.upcomingBadge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
-                                    val canDeleteSession = AcademicScopeFilter.canManageAcademicItem(
-                                        userProfile = userProfile,
-                                        userRole = userRole,
-                                        itemCourseId = session.courseId,
-                                        itemDeptId = session.departmentId,
-                                        itemYear = session.academicYear
-                                    )
-                                    if (canDeleteSession) {
-                                        IconButton(onClick = { onDeleteZoom(session.id) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                    if (canControl) {
+                                        IconButton(
+                                            onClick = { onDeleteLecture(lecture.id) },
+                                            modifier = Modifier.testTag("delete_lecture_${lecture.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = strings.deleteLabel,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                         }
                                     }
                                 }
-                                Text(session.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                if (!session.topic.isNullOrBlank()) {
-                                    Text(session.topic, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                                Text(lecture.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                val metaLine = listOfNotNull(
+                                    lecture.courseName.takeIf { it.isNotBlank() },
+                                    lecture.doctorName.takeIf { it.isNotBlank() },
+                                    lecture.departmentName?.takeIf { it.isNotBlank() },
+                                    lecture.effectiveYear.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) },
+                                    lecture.effectiveSection.takeIf { it.isNotBlank() && !it.equals("ALL", ignoreCase = true) }
+                                ).joinToString(" • ")
+                                if (metaLine.isNotBlank()) {
+                                    Text(metaLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(
-                                    text = "$formattedTime (${session.durationMinutes} ${strings.minutesShort}) • ${session.hostName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Button(
-                                    onClick = { onJoinZoom(session.zoomUrl) },
-                                    modifier = Modifier.fillMaxWidth().testTag("join_zoom_${session.id}")
+                                if (formattedTime.isNotBlank()) {
+                                    Text(
+                                        text = "$formattedTime (${lecture.durationMinutes} ${strings.minutesShort})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    Text(strings.joinZoomAction)
+                                    if (canControl) {
+                                        if (!isLive) {
+                                            FilledTonalButton(
+                                                onClick = { onUpdateStatus(lecture, LectureStatus.LIVE) },
+                                                modifier = Modifier.testTag("start_live_${lecture.id}")
+                                            ) {
+                                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text(strings.startLiveAction)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { onUpdateStatus(lecture, LectureStatus.ENDED) },
+                                                modifier = Modifier.testTag("end_live_${lecture.id}")
+                                            ) {
+                                                Text(strings.endLiveAction, color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+
+                                    val studentCanJoin = userRole != UserRole.STUDENT || isLive
+                                    Button(
+                                        onClick = { onJoinLecture(lecture) },
+                                        enabled = studentCanJoin,
+                                        modifier = Modifier.testTag("join_lecture_${lecture.id}")
+                                    ) {
+                                        Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(
+                                            when {
+                                                studentCanJoin -> strings.joinLectureAction
+                                                isEnded -> strings.endedBadge
+                                                else -> strings.upcomingBadge
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -957,29 +1070,26 @@ private fun TutorialSectionView(
 @Composable
 fun ForFunSectionView(
     funPrefs: UserPreferences,
+    pomodoroState: PomodoroUiState = PomodoroUiState(),
+    onTogglePomodoroRun: () -> Unit = {},
+    onResetPomodoro: () -> Unit = {},
+    onSwitchPomodoroPhase: (Boolean) -> Unit = {},
     onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit,
     onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
-
-    var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
-    var isRunning by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
             nowMillis = System.currentTimeMillis()
-            if (isRunning && remainingSeconds > 0) {
-                remainingSeconds--
-                if (remainingSeconds == 0) isRunning = false
-            }
         }
     }
 
-    val mins = remainingSeconds / 60
-    val secs = remainingSeconds % 60
+    val mins = pomodoroState.remainingSeconds.coerceAtLeast(0) / 60
+    val secs = pomodoroState.remainingSeconds.coerceAtLeast(0) % 60
     val formattedClock = String.format(Locale.US, "%02d:%02d", mins, secs)
 
     val roundId = FunTriviaEngine.currentRoundId(nowMillis)
@@ -992,7 +1102,7 @@ fun ForFunSectionView(
         if (funPrefs.funActiveRoundId == roundId && funPrefs.funActiveQuestionIds.isNotBlank()) {
             val resolved = funPrefs.funActiveQuestionIds
                 .split(",")
-                .mapNotNull { FunTriviaEngine.findById(it.trim()) }
+                .mapNotNull { FunTriviaEngine.findById(it.trim(), roundId) }
             if (resolved.isNotEmpty()) resolved
             else FunTriviaEngine.selectRoundQuestions(roundId, targetCount, funPrefs.funSeenQuestionIds).first
         } else {
@@ -1039,10 +1149,40 @@ fun ForFunSectionView(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(strings.pomodoroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(strings.pomodoroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        if (pomodoroState.sessionsCompleted > 0) {
+                            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
+                                Text(
+                                    text = if (isAr) "${pomodoroState.sessionsCompleted} جلسة" else "${pomodoroState.sessionsCompleted} done",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = pomodoroState.isFocusPhase,
+                            onClick = { onSwitchPomodoroPhase(true) },
+                            label = { Text("${strings.pomodoroFocusPhase} (${pomodoroState.focusMinutes} ${strings.minutesShort})") }
+                        )
+                        FilterChip(
+                            selected = !pomodoroState.isFocusPhase,
+                            onClick = { onSwitchPomodoroPhase(false) },
+                            label = { Text("${strings.pomodoroBreakPhase} (${pomodoroState.breakMinutes} ${strings.minutesShort})") }
+                        )
+                    }
+
                     Text(
                         text = formattedClock,
                         style = MaterialTheme.typography.displaySmall,
@@ -1051,19 +1191,14 @@ fun ForFunSectionView(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { isRunning = !isRunning },
+                            onClick = onTogglePomodoroRun,
                             modifier = Modifier.testTag("pomodoro_toggle_button")
                         ) {
-                            Icon(if (isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(if (pomodoroState.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
-                            Text(if (isRunning) strings.pomodoroPause else strings.pomodoroStart)
+                            Text(if (pomodoroState.isRunning) strings.pomodoroPause else strings.pomodoroStart)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                isRunning = false
-                                remainingSeconds = 25 * 60
-                            }
-                        ) {
+                        OutlinedButton(onClick = onResetPomodoro) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
                             Text(strings.pomodoroReset)
@@ -1349,42 +1484,99 @@ private fun CreateScheduleDialog(
 }
 
 @Composable
-private fun CreateZoomDialog(
+private fun CreateLectureDialog(
+    courses: List<Course>,
     departments: List<AcademicDepartment>,
     onDismiss: () -> Unit,
     onConfirm: (
         title: String,
-        topic: String,
-        url: String,
+        courseName: String,
+        courseId: String?,
         scheduledMs: Long,
         durationMins: Int,
         dept: AcademicDepartment?,
         year: String?,
-        section: String?
+        section: String?,
+        goLiveNow: Boolean
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val initialCourse = courses.firstOrNull()
     var title by remember { mutableStateOf("") }
-    var topic by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("https://zoom.us/j/") }
+    var courseName by remember { mutableStateOf(initialCourse?.title.orEmpty()) }
+    var selectedCourseId by remember { mutableStateOf(initialCourse?.id) }
     var startOffsetHours by remember { mutableStateOf("0") }
     var durationMins by remember { mutableStateOf("60") }
-    var chosenDeptId by remember { mutableStateOf<String?>(null) }
-    var chosenYear by remember { mutableStateOf<String?>(null) }
-    var sectionName by remember { mutableStateOf("") }
+    var goLiveNow by remember { mutableStateOf(true) }
+    var chosenDeptId by remember { mutableStateOf(initialCourse?.departmentId) }
+    var chosenYear by remember {
+        mutableStateOf(initialCourse?.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) })
+    }
+    var sectionName by remember { mutableStateOf(initialCourse?.sectionName.orEmpty()) }
     val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(strings.createZoomAction) },
+        title = { Text(strings.createLectureAction) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(strings.courseTitleLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = topic, onValueChange = { topic = it }, label = { Text(strings.zoomTopicLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text(strings.zoomUrlLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (courses.isNotEmpty()) {
+                    Text(strings.selectCourseLabel, style = MaterialTheme.typography.labelMedium)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        courses.take(12).forEach { c ->
+                            FilterChip(
+                                selected = selectedCourseId == c.id,
+                                onClick = {
+                                    selectedCourseId = c.id
+                                    courseName = c.title
+                                    chosenDeptId = c.departmentId
+                                    chosenYear = c.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }
+                                    sectionName = c.sectionName.orEmpty()
+                                },
+                                label = { Text(c.title) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = courseName,
+                    onValueChange = { courseName = it },
+                    label = { Text(strings.lectureCourseNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("lecture_course_input")
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(strings.courseTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("lecture_title_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(strings.startLiveImmediatelyLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = goLiveNow, onCheckedChange = { goLiveNow = it })
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = startOffsetHours, onValueChange = { startOffsetHours = it.filter(Char::isDigit).take(3) }, label = { Text(strings.dueHoursFromNowLabel) }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = durationMins, onValueChange = { durationMins = it.filter(Char::isDigit).take(3) }, label = { Text(strings.durationLabel) }, singleLine = true, modifier = Modifier.weight(1f))
+                    if (!goLiveNow) {
+                        OutlinedTextField(
+                            value = startOffsetHours,
+                            onValueChange = { startOffsetHours = it.filter(Char::isDigit).take(3) },
+                            label = { Text(strings.dueHoursFromNowLabel) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = durationMins,
+                        onValueChange = { durationMins = it.filter(Char::isDigit).take(3) },
+                        label = { Text(strings.durationLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 DepartmentYearPickerBlock(
                     departments = departments,
@@ -1393,21 +1585,34 @@ private fun CreateZoomDialog(
                     onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
                     onSelectYear = { chosenYear = it }
                 )
-                OutlinedTextField(value = sectionName, onValueChange = { sectionName = it }, label = { Text(strings.sectionLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text(strings.sectionLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val hrs = (startOffsetHours.toLongOrNull() ?: 0L).coerceIn(0L, 720L)
-                    val dur = (durationMins.toIntOrNull() ?: 60).coerceIn(5, 360)
+                    val hrs = if (goLiveNow) 0L else (startOffsetHours.toLongOrNull() ?: 1L).coerceIn(0L, 720L)
+                    val dur = (durationMins.toIntOrNull() ?: 60).coerceIn(10, 360)
                     onConfirm(
-                        title, topic, url,
-                        System.currentTimeMillis() + hrs * 3_600_000L, dur,
-                        chosenDept, chosenYear, sectionName.trim().ifBlank { null }
+                        title,
+                        courseName.ifBlank { title },
+                        selectedCourseId,
+                        System.currentTimeMillis() + hrs * 3_600_000L,
+                        dur,
+                        chosenDept,
+                        chosenYear,
+                        sectionName.trim().ifBlank { null },
+                        goLiveNow
                     )
                 },
-                enabled = title.trim().length >= 2 && url.startsWith("https://")
+                enabled = title.trim().length >= 2 && courseName.trim().length >= 2,
+                modifier = Modifier.testTag("confirm_create_lecture")
             ) {
                 Text(strings.publishAction)
             }

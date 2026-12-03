@@ -5,10 +5,14 @@ import com.example.R
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AssignmentSubmission
 import com.example.data.model.AuditSeverity
 import com.example.data.model.Course
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
+import com.example.data.model.Lecture
+import com.example.data.model.LectureAttendance
+import com.example.data.model.LectureStatus
 import com.example.data.model.MaterialType
 import com.example.data.model.NotificationCategory
 import com.example.data.model.Quiz
@@ -22,7 +26,7 @@ import com.example.data.model.SectionMessageType
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
-import com.example.data.model.ZoomSession
+import com.example.data.model.archiveMonthPair
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
@@ -781,11 +785,18 @@ class UniCoreRepository(
             )
             val resolvedSection = sectionName?.takeIf { it.isNotBlank() } ?: parentCourseSnap?.getString("sectionName")
 
+            val (archiveMonthKey, archiveMonthLabel) = archiveMonthPair(System.currentTimeMillis(), isArabic = false)
+            val resolvedCourseTitle = parentCourseSnap?.getString("title")
+                ?.let { InputValidator.sanitizeText(it).take(100) }
+                ?.takeIf { it.isNotBlank() }
+
             docPath = quizRef.path
             val mins = durationMinutes.coerceIn(1, 180).toLong()
             val payload = mutableMapOf<String, Any>(
                 "courseId" to courseId,
                 "academicYear" to resolvedYear,
+                "archiveMonthKey" to archiveMonthKey,
+                "archiveMonthLabel" to archiveMonthLabel,
                 "title" to cleanTitle,
                 "durationMinutes" to mins,
                 "questionPrompts" to cleanPrompts,
@@ -796,6 +807,7 @@ class UniCoreRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (resolvedCourseTitle != null) payload["courseTitle"] = resolvedCourseTitle
             if (!resolvedDeptId.isNullOrBlank()) payload["departmentId"] = resolvedDeptId
             if (!resolvedDeptName.isNullOrBlank()) {
                 val cleanDept = InputValidator.sanitizeText(resolvedDeptName).take(80)
@@ -856,7 +868,9 @@ class UniCoreRepository(
                 targetDepartmentId = resolvedDeptId,
                 targetDepartmentName = resolvedDeptName,
                 targetYear = resolvedYear,
-                targetSection = resolvedSection
+                targetSection = resolvedSection,
+                targetRoute = "QUIZZES",
+                targetEntityId = quizRef.id
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -922,7 +936,9 @@ class UniCoreRepository(
         quizId: String,
         quizTitle: String,
         selectedIndices: List<Int>,
-        governance: UniCoreGovernanceRepository
+        governance: UniCoreGovernanceRepository,
+        archiveMonthKey: String? = null,
+        archiveMonthLabel: String? = null
     ): Result<Unit> {
         var docPath = "quiz_attempts"
         return try {
@@ -934,12 +950,18 @@ class UniCoreRepository(
                 .ifBlank { "Student" }
                 .let { if (it.length < 2) "Student" else it }
 
+            val fallbackPair = archiveMonthPair(System.currentTimeMillis(), isArabic = false)
+            val resolvedKey = archiveMonthKey?.takeIf { it.isNotBlank() } ?: fallbackPair.first
+            val resolvedLabel = archiveMonthLabel?.takeIf { it.isNotBlank() } ?: fallbackPair.second
+
             db.collection("quiz_attempts").document(attemptId).set(
                 mapOf(
                     "userId" to uid,
                     "studentName" to studentName,
                     "quizId" to quizId,
                     "quizTitle" to quizTitle.take(100),
+                    "archiveMonthKey" to resolvedKey.take(16),
+                    "archiveMonthLabel" to resolvedLabel.take(40),
                     "selectedIndices" to selectedIndices.map { it.toLong() },
                     "status" to "SUBMITTED",
                     "score" to 0L,
@@ -1088,13 +1110,36 @@ class UniCoreRepository(
                 title = attempt.quizTitle,
                 body = "Your quiz result is out: $computedScore%.",
                 category = NotificationCategory.GRADE,
-                targetUid = attempt.userId
+                targetUid = attempt.userId,
+                targetRoute = "QUIZZES",
+                targetEntityId = attempt.quizId
             )
             Result.success(computedScore)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchQuizAnswerKeyForReview(quizId: String): Result<QuizAnswerKey> {
+        val docPath = "quizzes/$quizId/private/answer_key"
+        return try {
+            requireUserId()
+            val snap = db.collection("quizzes")
+                .document(quizId)
+                .collection("private")
+                .document("answer_key")
+                .get()
+                .await()
+            val answerKey = snap.toObject(QuizAnswerKey::class.java)
+                ?: return Result.failure(IllegalStateException("Answer key not found."))
+            Result.success(answerKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
             Result.failure(e)
         }
     }
@@ -1325,65 +1370,50 @@ class UniCoreRepository(
         }
     }
 
-    suspend fun setClassroomConnected(connected: Boolean): Result<Unit> {
-        val uid = requireUserId()
-        val docPath = "users/$uid"
-        return try {
-            db.collection("users").document(uid).update(
-                mapOf(
-                    "classroomConnected" to connected,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    // --- Assignments ("اللي عليا" & Google Classroom) ---
+    // --- Built-in UniCore Assignments & Student Submissions ---
 
     fun observeAssignments(isAdmin: Boolean, studentYear: String = ""): Flow<List<AssignmentItem>> = flow {
         val uid = requireUserId()
         val path = "assignments"
         val cleanYear = studentYear.trim()
-        val assignmentsFlow: Flow<List<AssignmentItem>> = if (isAdmin) {
-            db.collection(path).snapshots().map { snap ->
-                snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-        } else {
-            val sharedQuery = if (cleanYear.isNotBlank()) {
-                db.collection(path)
-                    .whereEqualTo("ownerUid", "ALL")
-                    .whereEqualTo("published", true)
-                    .whereIn("academicYear", listOf("ALL", cleanYear))
-            } else {
-                db.collection(path)
-                    .whereEqualTo("ownerUid", "ALL")
-                    .whereEqualTo("published", true)
-                    .whereEqualTo("academicYear", "ALL")
-            }
-            val sharedFlow = sharedQuery.snapshots().map { snap ->
-                snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            val personalFlow = db.collection(path)
-                .whereEqualTo("ownerUid", uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-            combine(sharedFlow, personalFlow) { shared, personal ->
-                (shared + personal).distinctBy { it.id }
-            }
+        val query = when {
+            isAdmin -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("ownerUid", "ALL")
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("ownerUid", "ALL")
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
         }
         emitAll(
-            assignmentsFlow
-                .map { list ->
-                    list.filter { isAdmin || it.published }
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { isAdmin || it.published }
                         .sortedBy { if (it.dueAtMillis > 0L) it.dueAtMillis else Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAssignmentSubmissions(isStaff: Boolean): Flow<List<AssignmentSubmission>> = flow {
+        val uid = requireUserId()
+        val path = "assignment_submissions"
+        val query = if (isStaff) {
+            db.collection(path)
+        } else {
+            db.collection(path).whereEqualTo("userId", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(AssignmentSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: Long.MAX_VALUE }
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
@@ -1396,15 +1426,17 @@ class UniCoreRepository(
         title: String,
         description: String,
         dueAtMillis: Long,
+        maxPoints: Int = 100,
         courseId: String? = null,
         courseTitle: String? = null,
         departmentId: String? = null,
         departmentName: String? = null,
         academicYear: String? = null,
         sectionName: String? = null,
-        classroomLink: String? = null,
+        attachmentName: String? = null,
+        attachmentMimeType: String? = null,
+        attachmentBase64: String? = null,
         videoUrl: String? = null,
-        sourceType: String = "APP",
         governance: UniCoreGovernanceRepository
     ): Result<Unit> {
         var docPath = "assignments"
@@ -1419,19 +1451,23 @@ class UniCoreRepository(
                 return Result.failure(UserValidationException("Description contains disallowed syntax."))
             }
             val cleanDesc = InputValidator.sanitizeText(description).take(800)
-            val cleanClassroomLink = when (val r = InputValidator.validateOptionalHttpsUrl(classroomLink)) {
-                is InputValidator.ValidationResult.Valid -> r.value
-                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
-            }
             val cleanVideoUrl = when (val r = InputValidator.validateOptionalHttpsUrl(videoUrl)) {
                 is InputValidator.ValidationResult.Valid -> r.value
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
+            if (!attachmentBase64.isNullOrBlank()) {
+                if (attachmentBase64.length > 700_000) {
+                    return Result.failure(UserValidationException("Assignment attachment must be under 500 KB."))
+                }
+                if (attachmentMimeType !in listOf("application/pdf", "image/png", "image/jpeg")) {
+                    return Result.failure(UserValidationException("Unsupported attachment format. Use PDF, PNG, or JPG."))
+                }
+            }
 
-            val isClassroomPersonal = sourceType == "CLASSROOM"
             val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Instructor")
                 .take(60).ifBlank { "Instructor" }.let { if (it.length < 2) "Instructor" else it }
             val safeYear = sanitizeYearOrAll(academicYear)
+            val safeMaxPoints = maxPoints.coerceIn(1, 1000).toLong()
 
             val docRef = db.collection("assignments").document()
             docPath = docRef.path
@@ -1440,8 +1476,9 @@ class UniCoreRepository(
                 "description" to cleanDesc,
                 "academicYear" to safeYear,
                 "dueAtMillis" to dueAtMillis.coerceAtLeast(0L),
-                "sourceType" to if (isClassroomPersonal) "CLASSROOM" else "APP",
-                "ownerUid" to if (isClassroomPersonal) uid else "ALL",
+                "maxPoints" to safeMaxPoints,
+                "sourceType" to "APP",
+                "ownerUid" to "ALL",
                 "published" to true,
                 "createdBy" to uid,
                 "createdByName" to creatorName,
@@ -1453,8 +1490,12 @@ class UniCoreRepository(
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
             if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
-            if (cleanClassroomLink != null) payload["classroomLink"] = cleanClassroomLink
             if (cleanVideoUrl != null) payload["videoUrl"] = cleanVideoUrl
+            if (!attachmentBase64.isNullOrBlank() && !attachmentMimeType.isNullOrBlank()) {
+                payload["attachmentBase64"] = attachmentBase64
+                payload["attachmentMimeType"] = attachmentMimeType
+                payload["attachmentName"] = (attachmentName ?: "attachment").take(140)
+            }
 
             docRef.set(payload).await()
             incrementDailyCounter(uid, isAi = false)
@@ -1463,19 +1504,88 @@ class UniCoreRepository(
                 action = "ASSIGNMENT_CREATED",
                 severity = AuditSeverity.INFO,
                 targetPath = docPath,
-                details = "Published assignment '$cleanTitle' (${payload["sourceType"]})."
+                details = "Published built-in assignment '$cleanTitle' ($safeMaxPoints pts)."
             )
-            if (!isClassroomPersonal) {
-                governance.sendNotification(
-                    title = cleanTitle,
-                    body = "New assignment posted${if (!courseTitle.isNullOrBlank()) " ($courseTitle)" else ""}. Check deadlines in UniCore.",
-                    category = NotificationCategory.ASSIGNMENT,
-                    targetUid = "ALL",
-                    targetDepartmentId = departmentId,
-                    targetDepartmentName = departmentName,
-                    targetYear = safeYear,
-                    targetSection = sectionName
-                )
+            governance.sendNotification(
+                title = cleanTitle,
+                body = "New assignment posted${if (!courseTitle.isNullOrBlank()) " ($courseTitle)" else ""}. Check deadlines & submit in UniCore.",
+                category = NotificationCategory.ASSIGNMENT,
+                targetUid = "ALL",
+                targetDepartmentId = departmentId,
+                targetDepartmentName = departmentName,
+                targetYear = safeYear,
+                targetSection = sectionName,
+                targetRoute = "ASSIGNMENTS",
+                targetEntityId = docRef.id
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitAssignmentWork(
+        assignment: AssignmentItem,
+        rawAnswerText: String,
+        attachmentName: String?,
+        attachmentMimeType: String?,
+        attachmentBase64: String?,
+        currentCompleted: List<String>,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        var docPath = "assignment_submissions"
+        return try {
+            val uid = requireUserId()
+            ProfanityFilter.assertCleanText(rawAnswerText)
+            if (InputValidator.containsInjectionPayload(rawAnswerText)) {
+                return Result.failure(UserValidationException("Submission text contains disallowed syntax."))
+            }
+            val cleanText = InputValidator.sanitizeText(rawAnswerText).take(3000)
+            if (cleanText.isBlank() && attachmentBase64.isNullOrBlank()) {
+                return Result.failure(UserValidationException("Enter an answer or attach a PDF/image file."))
+            }
+            if (!attachmentBase64.isNullOrBlank()) {
+                if (attachmentBase64.length > 700_000) {
+                    return Result.failure(UserValidationException("Attachment must be under 500 KB."))
+                }
+                if (attachmentMimeType !in listOf("application/pdf", "image/png", "image/jpeg")) {
+                    return Result.failure(UserValidationException("Unsupported file format. Use PDF, PNG, or JPG."))
+                }
+            }
+
+            val studentName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Student")
+                .take(60).ifBlank { "Student" }.let { if (it.length < 2) "Student" else it }
+            val subId = "${uid}_${assignment.id}"
+            docPath = "assignment_submissions/$subId"
+
+            val payload = mutableMapOf<String, Any>(
+                "assignmentId" to assignment.id,
+                "assignmentTitle" to assignment.title.take(120).ifBlank { "Assignment" },
+                "userId" to uid,
+                "studentName" to studentName,
+                "answerText" to cleanText,
+                "maxPoints" to assignment.maxPoints.coerceIn(1L, 1000L),
+                "status" to "SUBMITTED",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!assignment.courseId.isNullOrBlank()) payload["courseId"] = assignment.courseId
+            if (!assignment.courseTitle.isNullOrBlank()) payload["courseTitle"] = InputValidator.sanitizeText(assignment.courseTitle).take(100)
+            if (!assignment.academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(assignment.academicYear).take(40)
+            if (!assignment.sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(assignment.sectionName).take(40)
+            if (!attachmentBase64.isNullOrBlank() && !attachmentMimeType.isNullOrBlank()) {
+                payload["attachmentBase64"] = attachmentBase64
+                payload["attachmentMimeType"] = attachmentMimeType
+                payload["attachmentName"] = (attachmentName ?: "submission").take(140)
+            }
+
+            db.collection("assignment_submissions").document(subId).set(payload).await()
+            incrementDailyCounter(uid, isAi = false)
+            if (assignment.id !in currentCompleted) {
+                runCatching { toggleAssignmentCompleted(assignment.id, currentCompleted) }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1486,79 +1596,49 @@ class UniCoreRepository(
         }
     }
 
-    suspend fun upsertClassroomAssignments(
-        tasks: List<GoogleClassroomTask>,
-        studentDepartmentId: String?,
-        studentDepartmentName: String?,
-        studentYear: String?,
-        studentSection: String?
-    ): Result<Int> {
-        var docPath = "assignments"
+    suspend fun gradeAssignmentSubmission(
+        submission: AssignmentSubmission,
+        score: Int,
+        feedback: String,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val docPath = "assignment_submissions/${submission.id}"
         return try {
             val uid = requireUserId()
-            val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Student")
-                .take(60).ifBlank { "Student" }.let { if (it.length < 2) "Student" else it }
-            val safeYear = sanitizeYearOrAll(studentYear)
-            var count = 0
+            val maxPts = submission.maxPoints.coerceIn(1L, 1000L).toInt()
+            val safeScore = score.coerceIn(0, maxPts)
+            ProfanityFilter.assertCleanText(feedback)
+            val cleanFeedback = InputValidator.sanitizeText(feedback).take(800)
 
-            for (task in tasks) {
-                val safeExt = task.externalId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)
-                if (safeExt.isBlank()) continue
-                val cleanTitle = InputValidator.sanitizeText(task.title).take(120)
-                if (cleanTitle.length < 2) continue
-                val cleanDesc = InputValidator.sanitizeText(task.description).take(800)
-                val cleanCourseTitle = InputValidator.sanitizeText(task.courseTitle).take(100)
-                val cleanLink = task.classroomLink?.let { link ->
-                    (InputValidator.validateOptionalHttpsUrl(link) as? InputValidator.ValidationResult.Valid)?.value
-                }
+            val updates = mutableMapOf<String, Any>(
+                "status" to "GRADED",
+                "score" to safeScore.toLong(),
+                "maxPoints" to maxPts.toLong(),
+                "gradedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanFeedback.isNotBlank()) updates["feedback"] = cleanFeedback
 
-                val docId = "gc_${uid.take(24)}_$safeExt".take(128)
-                val docRef = db.collection("assignments").document(docId)
-                docPath = docRef.path
-                val existing = runCatching { docRef.get().await() }.getOrNull()
-                if (existing != null && existing.exists()) {
-                    val updates = mutableMapOf<String, Any>(
-                        "title" to cleanTitle,
-                        "description" to cleanDesc,
-                        "dueAtMillis" to task.dueAtMillis.coerceAtLeast(0L),
-                        "academicYear" to safeYear,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (cleanCourseTitle.isNotBlank()) updates["courseTitle"] = cleanCourseTitle
-                    if (cleanLink != null) updates["classroomLink"] = cleanLink
-                    docRef.update(updates).await()
-                } else {
-                    val payload = mutableMapOf<String, Any>(
-                        "title" to cleanTitle,
-                        "description" to cleanDesc,
-                        "academicYear" to safeYear,
-                        "dueAtMillis" to task.dueAtMillis.coerceAtLeast(0L),
-                        "sourceType" to "CLASSROOM",
-                        "ownerUid" to uid,
-                        "published" to true,
-                        "createdBy" to uid,
-                        "createdByName" to creatorName,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (cleanCourseTitle.isNotBlank()) payload["courseTitle"] = cleanCourseTitle
-                    if (!studentDepartmentId.isNullOrBlank()) payload["departmentId"] = studentDepartmentId
-                    if (!studentDepartmentName.isNullOrBlank()) {
-                        payload["departmentName"] = InputValidator.sanitizeText(studentDepartmentName).take(80)
-                    }
-                    if (!studentSection.isNullOrBlank()) {
-                        payload["sectionName"] = InputValidator.sanitizeText(studentSection).take(40)
-                    }
-                    if (cleanLink != null) payload["classroomLink"] = cleanLink
-                    docRef.set(payload).await()
-                }
-                count++
-            }
-            Result.success(count)
+            db.collection("assignment_submissions").document(submission.id).update(updates).await()
+            governance.logAuditEvent(
+                action = "ASSIGNMENT_GRADED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Graded '${submission.assignmentTitle}' ($safeScore/$maxPts) for ${submission.studentName}."
+            )
+            governance.sendNotification(
+                title = submission.assignmentTitle,
+                body = "Your assignment grade is out: $safeScore/$maxPts${if (cleanFeedback.isNotBlank()) " — $cleanFeedback" else ""}",
+                category = NotificationCategory.GRADE,
+                targetUid = submission.userId,
+                targetRoute = "ASSIGNMENTS",
+                targetEntityId = submission.assignmentId
+            )
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -1703,26 +1783,26 @@ class UniCoreRepository(
         }
     }
 
-    // --- Live Zoom Sessions ---
+    // --- Embedded Live Lecture Rooms (Jitsi Meet Only) ---
 
-    fun observeZoomSessions(isAdmin: Boolean, studentYear: String = ""): Flow<List<ZoomSession>> = flow {
+    fun observeLectures(isStaff: Boolean, studentYear: String = ""): Flow<List<Lecture>> = flow {
         val uid = requireUserId()
-        val path = "zoom_sessions"
+        val path = "lectures"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
-            cleanYear.isNotBlank() -> db.collection(path)
-                .whereEqualTo("published", true)
-                .whereIn("academicYear", listOf("ALL", cleanYear))
-            else -> db.collection(path)
-                .whereEqualTo("published", true)
-                .whereEqualTo("academicYear", "ALL")
+            isStaff -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("year", listOf("ALL", cleanYear))
+            else -> db.collection(path).whereEqualTo("year", "ALL")
         }
         emitAll(
             query.snapshots()
                 .map { snap ->
-                    snap.toObjects(ZoomSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.scheduledAtMillis }
+                    snap.toObjects(Lecture::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { isStaff || it.published }
+                        .sortedWith(
+                            compareByDescending<Lecture> { it.lectureStatus == LectureStatus.LIVE }
+                                .thenBy { it.scheduledAt }
+                        )
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
@@ -1731,74 +1811,110 @@ class UniCoreRepository(
         )
     }
 
-    suspend fun createZoomSession(
+    fun observeLectureAttendances(isStaff: Boolean): Flow<List<LectureAttendance>> = flow {
+        val uid = requireUserId()
+        val path = "attendance"
+        val query = if (isStaff) {
+            db.collectionGroup(path)
+        } else {
+            db.collectionGroup(path).whereEqualTo("userId", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(LectureAttendance::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.joinedAtMillis }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createLecture(
         title: String,
-        topic: String,
-        zoomUrl: String,
-        scheduledAtMillis: Long,
-        durationMinutes: Int,
+        courseName: String,
+        courseId: String?,
+        doctorId: String?,
+        doctorName: String?,
         departmentId: String?,
         departmentName: String?,
-        academicYear: String?,
-        sectionName: String?,
-        courseId: String?,
+        year: String?,
+        section: String?,
+        scheduledAtMillis: Long,
+        durationMinutes: Int,
+        goLiveNow: Boolean = false,
         governance: UniCoreGovernanceRepository
     ): Result<Unit> {
-        var docPath = "zoom_sessions"
+        var docPath = "lectures"
         return try {
             val uid = requireUserId()
-            val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Session title", 2, 120)) {
+            val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Lecture title", 2, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
-            val cleanUrl = when (val r = InputValidator.validateOptionalHttpsUrl(zoomUrl)) {
+            val cleanCourseName = when (val r = InputValidator.validateBoundedText(courseName, "Course name", 1, 120)) {
                 is InputValidator.ValidationResult.Valid -> r.value
-                    ?: return Result.failure(UserValidationException("Zoom meeting HTTPS URL is required."))
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
-            ProfanityFilter.assertCleanText(topic)
-            val cleanTopic = InputValidator.sanitizeText(topic).take(300)
-            val hostName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Lecturer")
-                .take(60).ifBlank { "Lecturer" }.let { if (it.length < 2) "Host" else it }
-
-            val docRef = db.collection("zoom_sessions").document()
+            val safeDoctorId = doctorId?.trim()?.takeIf { it.isNotBlank() } ?: uid
+            val safeDoctorName = InputValidator.sanitizeText(
+                doctorName?.takeIf { it.isNotBlank() } ?: auth.currentUser?.displayName ?: "Lecturer"
+            ).take(60).ifBlank { "Lecturer" }.let { if (it.length < 2) "Doctor" else it }
+            val safeYear = sanitizeYearOrAll(year)
+            val safeSection = section?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: "ALL"
+            val docRef = db.collection("lectures").document()
             docPath = docRef.path
-            val safeYear = sanitizeYearOrAll(academicYear)
+            val roomName = "unicore-${docRef.id.take(18)}-${System.currentTimeMillis().toString(36)}"
+                .replace(Regex("[^a-zA-Z0-9_-]"), "-")
+                .take(80)
+            val statusStr = if (goLiveNow) LectureStatus.LIVE.raw else LectureStatus.SCHEDULED.raw
+
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
-                "zoomUrl" to cleanUrl,
-                "scheduledAtMillis" to scheduledAtMillis.coerceAtLeast(0L),
-                "durationMinutes" to durationMinutes.coerceIn(5, 360).toLong(),
-                "hostName" to hostName,
+                "courseName" to cleanCourseName,
+                "doctorId" to safeDoctorId,
+                "doctorName" to safeDoctorName,
+                "year" to safeYear,
                 "academicYear" to safeYear,
+                "section" to safeSection,
+                "sectionName" to safeSection,
+                "scheduledAt" to scheduledAtMillis.coerceAtLeast(0L),
+                "durationMinutes" to durationMinutes.coerceIn(5, 360).toLong(),
+                "status" to statusStr,
+                "roomName" to roomName,
                 "published" to true,
-                "createdBy" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (cleanTopic.isNotBlank()) payload["topic"] = cleanTopic
+            if (!courseId.isNullOrBlank()) payload["courseId"] = courseId
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
-            if (!courseId.isNullOrBlank()) payload["courseId"] = courseId
 
             docRef.set(payload).await()
             incrementDailyCounter(uid, isAi = false)
             governance.logAuditEvent(
-                action = "ZOOM_CREATED",
+                action = "LECTURE_CREATED",
                 severity = AuditSeverity.INFO,
                 targetPath = docPath,
-                details = "Created live Zoom session '$cleanTitle'."
+                details = "Created embedded Jitsi lecture '$cleanTitle' ($statusStr)."
             )
             governance.sendNotification(
                 title = cleanTitle,
-                body = "Live Zoom session scheduled by $hostName.",
-                category = NotificationCategory.ZOOM,
+                body = if (goLiveNow) {
+                    "$safeDoctorName started LIVE lecture: $cleanCourseName. Tap to join inside UniCore."
+                } else {
+                    "Scheduled live lecture ($cleanCourseName) by $safeDoctorName."
+                },
+                category = NotificationCategory.LECTURE,
                 targetUid = "ALL",
                 targetDepartmentId = departmentId,
                 targetDepartmentName = departmentName,
                 targetYear = safeYear,
-                targetSection = sectionName
+                targetSection = safeSection,
+                targetRoute = "LIVE_LECTURES",
+                targetEntityId = docRef.id
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1809,11 +1925,91 @@ class UniCoreRepository(
         }
     }
 
-    suspend fun deleteZoomSession(sessionId: String): Result<Unit> {
-        val docPath = "zoom_sessions/$sessionId"
+    suspend fun updateLectureStatus(
+        lecture: Lecture,
+        newStatus: LectureStatus,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val docPath = "lectures/${lecture.id}"
         return try {
             requireUserId()
-            db.collection("zoom_sessions").document(sessionId).delete().await()
+            db.collection("lectures").document(lecture.id).update(
+                mapOf(
+                    "status" to newStatus.raw,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            governance.logAuditEvent(
+                action = "LECTURE_STATUS_CHANGED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Lecture '${lecture.title}' status updated to ${newStatus.raw}."
+            )
+            if (newStatus == LectureStatus.LIVE) {
+                governance.sendNotification(
+                    title = lecture.title,
+                    body = "${lecture.courseName} — Live lecture started by ${lecture.doctorName}! Join now.",
+                    category = NotificationCategory.LECTURE,
+                    targetUid = "ALL",
+                    targetDepartmentId = lecture.departmentId,
+                    targetDepartmentName = lecture.departmentName,
+                    targetYear = lecture.effectiveYear,
+                    targetSection = lecture.effectiveSection,
+                    targetRoute = "LIVE_LECTURES",
+                    targetEntityId = lecture.id
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordLectureAttendance(
+        lecture: Lecture,
+        currentWatched: List<String>
+    ): Result<Unit> {
+        var docPath = "lectures/${lecture.id}/attendance"
+        return try {
+            val uid = requireUserId()
+            docPath = "lectures/${lecture.id}/attendance/$uid"
+            val studentName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Learner")
+                .take(60).ifBlank { "Learner" }.let { if (it.length < 2) "Learner" else it }
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "lectureId" to lecture.id,
+                "studentName" to studentName,
+                "joinedAtMillis" to System.currentTimeMillis()
+            )
+            if (!lecture.courseId.isNullOrBlank()) payload["courseId"] = lecture.courseId
+            if (lecture.courseName.isNotBlank()) payload["courseName"] = lecture.courseName.take(120)
+            if (lecture.doctorId.isNotBlank()) payload["doctorId"] = lecture.doctorId
+            if (lecture.effectiveYear.isNotBlank()) payload["year"] = lecture.effectiveYear.take(40)
+            if (lecture.effectiveSection.isNotBlank()) payload["section"] = lecture.effectiveSection.take(40)
+
+            db.collection("lectures").document(lecture.id)
+                .collection("attendance").document(uid)
+                .set(payload)
+                .await()
+            val trackedCourseKey = lecture.courseId?.takeIf { it.isNotBlank() } ?: lecture.id
+            runCatching { markLectureWatchedIfNeeded(trackedCourseKey, currentWatched) }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLecture(lectureId: String): Result<Unit> {
+        val docPath = "lectures/$lectureId"
+        return try {
+            requireUserId()
+            db.collection("lectures").document(lectureId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

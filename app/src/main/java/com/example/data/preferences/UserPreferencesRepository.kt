@@ -55,7 +55,15 @@ data class UserPreferences(
     val funActiveRoundId: Long = -1L,
     val funActiveQuestionIds: String = "",
     val funActiveAnsweredCount: Int = 0,
-    val funActiveCorrectCount: Int = 0
+    val funActiveCorrectCount: Int = 0,
+    val lastNotifiedFunRoundId: Long = -1L,
+    val pomodoroFocusMinutes: Int = 25,
+    val pomodoroBreakMinutes: Int = 5,
+    val pomodoroRemainingSeconds: Int = 25 * 60,
+    val pomodoroIsRunning: Boolean = false,
+    val pomodoroIsFocusPhase: Boolean = true,
+    val pomodoroEndAtMillis: Long = 0L,
+    val pomodoroSessionsCompleted: Int = 0
 )
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -87,7 +95,16 @@ class UserPreferencesRepository(private val context: Context) {
                 funActiveRoundId = prefs[KEY_FUN_ACTIVE_ROUND] ?: -1L,
                 funActiveQuestionIds = prefs[KEY_FUN_ACTIVE_QUESTION_IDS] ?: "",
                 funActiveAnsweredCount = prefs[KEY_FUN_ACTIVE_ANSWERED] ?: 0,
-                funActiveCorrectCount = prefs[KEY_FUN_ACTIVE_CORRECT] ?: 0
+                funActiveCorrectCount = prefs[KEY_FUN_ACTIVE_CORRECT] ?: 0,
+                lastNotifiedFunRoundId = prefs[KEY_LAST_NOTIFIED_FUN_ROUND] ?: -1L,
+                pomodoroFocusMinutes = (prefs[KEY_POMODORO_FOCUS_MINUTES] ?: 25).coerceIn(1, 180),
+                pomodoroBreakMinutes = (prefs[KEY_POMODORO_BREAK_MINUTES] ?: 5).coerceIn(1, 60),
+                pomodoroRemainingSeconds = prefs[KEY_POMODORO_REMAINING_SECONDS]
+                    ?: ((prefs[KEY_POMODORO_FOCUS_MINUTES] ?: 25).coerceIn(1, 180) * 60),
+                pomodoroIsRunning = prefs[KEY_POMODORO_IS_RUNNING] ?: false,
+                pomodoroIsFocusPhase = prefs[KEY_POMODORO_IS_FOCUS_PHASE] ?: true,
+                pomodoroEndAtMillis = prefs[KEY_POMODORO_END_AT_MILLIS] ?: 0L,
+                pomodoroSessionsCompleted = prefs[KEY_POMODORO_SESSIONS_COMPLETED] ?: 0
             )
         }
 
@@ -190,6 +207,33 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun markFunRoundNotified(roundId: Long) {
+        if (roundId < 0L) return
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_LAST_NOTIFIED_FUN_ROUND] = roundId
+        }
+    }
+
+    suspend fun savePomodoroState(
+        focusMinutes: Int,
+        breakMinutes: Int,
+        remainingSeconds: Int,
+        isRunning: Boolean,
+        isFocusPhase: Boolean,
+        endAtMillis: Long,
+        sessionsCompleted: Int
+    ) {
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_POMODORO_FOCUS_MINUTES] = focusMinutes.coerceIn(1, 180)
+            prefs[KEY_POMODORO_BREAK_MINUTES] = breakMinutes.coerceIn(1, 60)
+            prefs[KEY_POMODORO_REMAINING_SECONDS] = remainingSeconds.coerceAtLeast(0)
+            prefs[KEY_POMODORO_IS_RUNNING] = isRunning
+            prefs[KEY_POMODORO_IS_FOCUS_PHASE] = isFocusPhase
+            prefs[KEY_POMODORO_END_AT_MILLIS] = endAtMillis.coerceAtLeast(0L)
+            prefs[KEY_POMODORO_SESSIONS_COMPLETED] = sessionsCompleted.coerceAtLeast(0)
+        }
+    }
+
     private companion object {
         val KEY_LANGUAGE = stringPreferencesKey("app_language")
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
@@ -206,5 +250,13 @@ class UserPreferencesRepository(private val context: Context) {
         val KEY_FUN_ACTIVE_QUESTION_IDS = stringPreferencesKey("fun_active_question_ids")
         val KEY_FUN_ACTIVE_ANSWERED = intPreferencesKey("fun_active_answered")
         val KEY_FUN_ACTIVE_CORRECT = intPreferencesKey("fun_active_correct")
+        val KEY_LAST_NOTIFIED_FUN_ROUND = longPreferencesKey("last_notified_fun_round_id")
+        val KEY_POMODORO_FOCUS_MINUTES = intPreferencesKey("pomodoro_focus_minutes")
+        val KEY_POMODORO_BREAK_MINUTES = intPreferencesKey("pomodoro_break_minutes")
+        val KEY_POMODORO_REMAINING_SECONDS = intPreferencesKey("pomodoro_remaining_seconds")
+        val KEY_POMODORO_IS_RUNNING = booleanPreferencesKey("pomodoro_is_running")
+        val KEY_POMODORO_IS_FOCUS_PHASE = booleanPreferencesKey("pomodoro_is_focus_phase")
+        val KEY_POMODORO_END_AT_MILLIS = longPreferencesKey("pomodoro_end_at_millis")
+        val KEY_POMODORO_SESSIONS_COMPLETED = intPreferencesKey("pomodoro_sessions_completed")
     }
 }

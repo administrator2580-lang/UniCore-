@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -64,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -115,10 +118,12 @@ import com.example.ui.i18n.stringsFor
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CampusHubScreen
+import com.example.ui.screens.CampusSubTab
 import com.example.ui.screens.ChallengesScreen
 import com.example.ui.screens.CoursesScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.InAppFilePreviewDialog
+import com.example.ui.screens.LiveLectureWebViewScreen
 import com.example.ui.screens.MyDueAssignmentsScreen
 import com.example.ui.screens.NotificationsSheet
 import com.example.ui.screens.OnboardingPlacementDialog
@@ -141,11 +146,30 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 private const val ENABLE_ADMOB_ON_STARTUP = true
 
 class MainActivity : ComponentActivity() {
+    private val _deepLinkTarget = MutableStateFlow<Pair<String, String>?>(null)
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val route = intent?.getStringExtra(UniCoreNotificationManager.EXTRA_TARGET_ROUTE)?.trim()
+        if (!route.isNullOrBlank()) {
+            val entityId = intent.getStringExtra(UniCoreNotificationManager.EXTRA_TARGET_ENTITY_ID).orEmpty()
+            _deepLinkTarget.value = route to entityId
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StartupCrashGuard.installUncaughtHandlerEarly(applicationContext)
@@ -156,6 +180,7 @@ class MainActivity : ComponentActivity() {
             safeInitializeFirebase()
         }
         runCatching { UniCoreNotificationManager.ensureChannel(applicationContext) }
+        handleDeepLinkIntent(intent)
 
         setContent {
             var inFullRecovery by remember { mutableStateOf(startInFullRecovery) }
@@ -202,7 +227,9 @@ class MainActivity : ComponentActivity() {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         UniCoreApp(
                             prefs = prefs,
-                            prefsRepository = prefsRepository
+                            prefsRepository = prefsRepository,
+                            deepLinkFlow = _deepLinkTarget.asStateFlow(),
+                            onConsumeDeepLink = { _deepLinkTarget.value = null }
                         )
                     }
                 }
@@ -262,7 +289,9 @@ private val CompactBottomTabs = listOf(
 fun UniCoreApp(
     prefs: UserPreferences,
     prefsRepository: UserPreferencesRepository,
-    authOverride: FirebaseAuth? = null
+    authOverride: FirebaseAuth? = null,
+    deepLinkFlow: StateFlow<Pair<String, String>?> = MutableStateFlow(null),
+    onConsumeDeepLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -367,6 +396,8 @@ fun UniCoreApp(
                         prefs = prefs,
                         prefsRepository = prefsRepository,
                         adsEnabled = adsEnabled,
+                        deepLinkFlow = deepLinkFlow,
+                        onConsumeDeepLink = onConsumeDeepLink,
                         onSetLanguage = setLanguage,
                         onCycleTheme = cycleTheme
                     )
@@ -383,6 +414,8 @@ private fun UniCoreAuthenticatedShell(
     prefs: UserPreferences,
     prefsRepository: UserPreferencesRepository,
     adsEnabled: Boolean,
+    deepLinkFlow: StateFlow<Pair<String, String>?>,
+    onConsumeDeepLink: () -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onCycleTheme: () -> Unit
 ) {
@@ -421,18 +454,56 @@ private fun UniCoreAuthenticatedShell(
                     aiRepository = AiTutorRepository(),
                     driveSyncRepository = GoogleDriveSyncRepository(),
                     rateLimiter = RateLimiter(app.applicationContext),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    prefsRepository = prefsRepository
                 )
             }
         }
     )
 
     var selectedTab by remember { mutableStateOf(UniCoreTab.HOME) }
+    var campusInitialSubTab by remember { mutableStateOf(CampusSubTab.SCHEDULE) }
+    var challengesInitialSubTab by remember { mutableIntStateOf(0) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showPlacementEditor by remember { mutableStateOf(false) }
     var isTakingQuiz by remember { mutableStateOf(false) }
 
     val userRole by viewModel.userRole.collectAsStateWithLifecycle()
+
+    fun navigateByRoute(route: String?, entityId: String? = null) {
+        when (route?.trim()?.uppercase()) {
+            "COURSES" -> selectedTab = UniCoreTab.COURSES
+            "DUE" -> selectedTab = UniCoreTab.DUE
+            "LECTURES" -> {
+                campusInitialSubTab = CampusSubTab.LECTURES
+                selectedTab = UniCoreTab.CAMPUS
+            }
+            "CAMPUS" -> {
+                campusInitialSubTab = CampusSubTab.SCHEDULE
+                selectedTab = UniCoreTab.CAMPUS
+            }
+            "QUIZ" -> {
+                challengesInitialSubTab = 1
+                selectedTab = UniCoreTab.CHALLENGES
+            }
+            "CHALLENGES" -> {
+                challengesInitialSubTab = 0
+                selectedTab = UniCoreTab.CHALLENGES
+            }
+            "CHAT" -> selectedTab = UniCoreTab.CHAT
+            "ACCOUNT" -> selectedTab = UniCoreTab.ACCOUNT
+            else -> Unit
+        }
+    }
+
+    val pendingDeepLink by deepLinkFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDeepLink) {
+        val target = pendingDeepLink
+        if (target != null) {
+            navigateByRoute(target.first, target.second)
+            onConsumeDeepLink()
+        }
+    }
 
     LaunchedEffect(selectedTab, userRole) {
         if (selectedTab != UniCoreTab.CHALLENGES) {
@@ -474,8 +545,12 @@ private fun UniCoreAuthenticatedShell(
     val selectedChatRoomId by viewModel.selectedChatRoomId.collectAsStateWithLifecycle()
     val chatMessagesState by viewModel.chatMessagesState.collectAsStateWithLifecycle()
     val assignmentsState by viewModel.assignmentsState.collectAsStateWithLifecycle()
+    val assignmentSubmissionsState by viewModel.assignmentSubmissionsState.collectAsStateWithLifecycle()
     val scheduleItemsState by viewModel.scheduleItemsState.collectAsStateWithLifecycle()
-    val zoomSessionsState by viewModel.zoomSessionsState.collectAsStateWithLifecycle()
+    val lecturesState by viewModel.lecturesState.collectAsStateWithLifecycle()
+    val lectureAttendancesState by viewModel.lectureAttendancesState.collectAsStateWithLifecycle()
+    val activeLiveLecture by viewModel.activeLiveLecture.collectAsStateWithLifecycle()
+    val pomodoroState by viewModel.pomodoroState.collectAsStateWithLifecycle()
     val instructionsState by viewModel.instructionsState.collectAsStateWithLifecycle()
     val sectionMessagesState by viewModel.sectionMessagesState.collectAsStateWithLifecycle()
 
@@ -536,9 +611,12 @@ private fun UniCoreAuthenticatedShell(
         }
         val newAlerts = scopedNotifications.filter { it.id !in seenNotificationIds }
         seenNotificationIds.addAll(newAlerts.map { it.id })
+        val actionable = newAlerts.filter { it.id !in prefs.readNotificationIds && it.senderUid != currentUserId }
+        if (actionable.isNotEmpty() && prefs.notificationSoundEnabled) {
+            UniCoreNotificationManager.playChimePreview(context)
+        }
         if (prefs.systemNotificationsEnabled) {
-            newAlerts
-                .filter { it.id !in prefs.readNotificationIds && it.senderUid != currentUserId }
+            actionable
                 .take(3)
                 .forEach { alert ->
                     UniCoreNotificationManager.showSystemNotification(
@@ -546,7 +624,9 @@ private fun UniCoreAuthenticatedShell(
                         notificationIdKey = alert.id,
                         title = alert.title,
                         body = alert.body,
-                        soundEnabled = prefs.notificationSoundEnabled
+                        soundEnabled = prefs.notificationSoundEnabled,
+                        targetRoute = alert.targetRoute.orEmpty(),
+                        targetEntityId = alert.targetEntityId.orEmpty()
                     )
                 }
         }
@@ -821,6 +901,27 @@ private fun UniCoreAuthenticatedShell(
                             }
                         }
                     }
+                    if (!isTakingQuiz) {
+                        val poweredBy = systemSettings.footerPoweredBy?.takeIf { it.isNotBlank() } ?: "Powered by UniCore"
+                        val directedBy = systemSettings.footerDirectedBy?.takeIf { it.isNotBlank() }
+                        val footerText = if (directedBy != null) "$poweredBy • $directedBy" else poweredBy
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = footerText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         ) { innerPadding ->
@@ -868,11 +969,18 @@ private fun UniCoreAuthenticatedShell(
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
                                 scheduleItemsState = scheduleItemsState,
-                                zoomSessionsState = zoomSessionsState,
+                                lecturesState = lecturesState,
+                                onJoinLiveLecture = viewModel::joinLiveLecture,
                                 onOpenCourses = { selectedTab = UniCoreTab.COURSES },
-                                onOpenChallenges = { selectedTab = UniCoreTab.CHALLENGES },
+                                onOpenChallenges = {
+                                    challengesInitialSubTab = 0
+                                    selectedTab = UniCoreTab.CHALLENGES
+                                },
                                 onOpenDue = { selectedTab = UniCoreTab.DUE },
-                                onOpenCampus = { selectedTab = UniCoreTab.CAMPUS },
+                                onOpenCampus = {
+                                    campusInitialSubTab = CampusSubTab.SCHEDULE
+                                    selectedTab = UniCoreTab.CAMPUS
+                                },
                                 onOpenChat = { selectedTab = UniCoreTab.CHAT },
                                 onOpenTutor = { selectedTab = UniCoreTab.AI_TUTOR },
                                 onOpenStudents = { selectedTab = UniCoreTab.STUDENTS }
@@ -944,43 +1052,40 @@ private fun UniCoreAuthenticatedShell(
                                 userRole = userRole,
                                 userProfile = userProfile,
                                 assignmentsState = assignmentsState,
+                                submissionsState = assignmentSubmissionsState,
                                 coursesState = coursesState,
                                 departmentsState = departmentsState,
                                 onToggleCompleted = viewModel::toggleAssignmentCompleted,
-                                onCreateAssignment = { title, desc, dueMs, courseId, courseTitle, deptId, deptName, year, section, classroomLink, videoUrl ->
+                                onCreateAssignment = { title, desc, dueMs, maxPts, courseId, courseTitle, deptId, deptName, year, section, attachmentUri, videoUrl ->
                                     viewModel.createAssignment(
                                         title = title,
                                         description = desc,
                                         dueAtMillis = dueMs,
+                                        maxPoints = maxPts,
                                         courseId = courseId,
                                         courseTitle = courseTitle,
                                         departmentId = deptId,
                                         departmentName = deptName,
                                         academicYear = year,
                                         sectionName = section,
-                                        classroomLink = classroomLink,
-                                        videoUrl = videoUrl,
-                                        sourceType = "APP"
+                                        attachmentUri = attachmentUri,
+                                        videoUrl = videoUrl
                                     )
                                 },
-                                onImportClassroomTask = { title, courseTitle, dueMs, classroomUrl ->
-                                    viewModel.importClassroomAssignments(
-                                        items = listOf(Triple(title, courseTitle, dueMs)),
-                                        classroomLinks = listOf(classroomUrl),
-                                        courseTitles = listOf(courseTitle)
-                                    )
-                                },
-                                onSyncClassroomTasks = viewModel::syncGoogleClassroomTasks,
+                                onSubmitAssignmentWork = viewModel::submitAssignmentWork,
+                                onGradeSubmission = viewModel::gradeAssignmentSubmission,
                                 onDeleteAssignment = viewModel::deleteAssignment
                             )
                             UniCoreTab.CAMPUS -> CampusHubScreen(
+                                currentUserId = currentUserId,
                                 userRole = userRole,
                                 userProfile = userProfile,
                                 systemSettings = systemSettings,
                                 departmentsState = departmentsState,
+                                coursesState = coursesState,
                                 scheduleItemsState = scheduleItemsState,
                                 assignmentsState = assignmentsState,
-                                zoomSessionsState = zoomSessionsState,
+                                lecturesState = lecturesState,
                                 instructionsState = instructionsState,
                                 onToggleAssignmentCompleted = viewModel::toggleAssignmentCompleted,
                                 onCreateScheduleItem = { title, type, day, startTxt, endTxt, location, instructor, deptId, deptName, year, section, courseId, videoUrl ->
@@ -1001,23 +1106,17 @@ private fun UniCoreAuthenticatedShell(
                                     )
                                 },
                                 onDeleteScheduleItem = viewModel::deleteScheduleItem,
-                                onCreateZoomSession = { title, topic, url, scheduledMs, durationMins, deptId, deptName, year, section ->
-                                    viewModel.createZoomSession(
-                                        title = title,
-                                        topic = topic,
-                                        zoomUrl = url,
-                                        scheduledAtMillis = scheduledMs,
-                                        durationMinutes = durationMins,
-                                        departmentId = deptId,
-                                        departmentName = deptName,
-                                        academicYear = year,
-                                        sectionName = section
-                                    )
-                                },
-                                onDeleteZoomSession = viewModel::deleteZoomSession,
+                                onCreateLecture = viewModel::createLecture,
+                                onUpdateLectureStatus = viewModel::updateLectureStatus,
+                                onJoinLecture = viewModel::joinLiveLecture,
+                                onDeleteLecture = viewModel::deleteLecture,
                                 onCreateInstruction = viewModel::createInstruction,
                                 onDeleteInstruction = viewModel::deleteInstruction,
                                 funPrefs = prefs,
+                                pomodoroState = pomodoroState,
+                                onTogglePomodoroRun = viewModel::togglePomodoroRun,
+                                onResetPomodoro = viewModel::resetPomodoro,
+                                onSwitchPomodoroPhase = viewModel::switchPomodoroPhase,
                                 onStartOrSyncFunRound = { roundId, questionIds, resetSeen ->
                                     scope.launch {
                                         prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
@@ -1034,7 +1133,8 @@ private fun UniCoreAuthenticatedShell(
                                             newCorrectCount = newCorrect
                                         )
                                     }
-                                }
+                                },
+                                initialSubTab = campusInitialSubTab
                             )
                             UniCoreTab.CHAT -> StudyChatScreen(
                                 currentUserId = currentUserId,
@@ -1065,6 +1165,10 @@ private fun UniCoreAuthenticatedShell(
                                 userRole = userRole,
                                 userProfile = userProfile,
                                 funPrefs = prefs,
+                                pomodoroState = pomodoroState,
+                                onTogglePomodoroRun = viewModel::togglePomodoroRun,
+                                onResetPomodoro = viewModel::resetPomodoro,
+                                onSwitchPomodoroPhase = viewModel::switchPomodoroPhase,
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
                                 coursesState = coursesState,
@@ -1110,7 +1214,9 @@ private fun UniCoreAuthenticatedShell(
                                 onResetCancelledAttempt = viewModel::resetCancelledAttempt,
                                 onGradeAttempt = viewModel::gradeAttemptAsAdmin,
                                 onLoadQuizImage = viewModel::fetchQuizImageBytes,
-                                onQuizActiveChanged = { active -> isTakingQuiz = active }
+                                onFetchAnswerKey = viewModel::fetchQuizAnswerKeyForReview,
+                                onQuizActiveChanged = { active -> isTakingQuiz = active },
+                                initialSubTab = challengesInitialSubTab
                             )
                             UniCoreTab.AI_TUTOR -> AiTutorScreen(
                                 aiState = aiUiState,
@@ -1130,7 +1236,10 @@ private fun UniCoreAuthenticatedShell(
                                 coursesState = coursesState,
                                 assignmentsState = assignmentsState,
                                 quizzesState = quizzesState,
-                                attemptsState = attemptsState
+                                attemptsState = attemptsState,
+                                lecturesState = lecturesState,
+                                lectureAttendancesState = lectureAttendancesState,
+                                assignmentSubmissionsState = assignmentSubmissionsState
                             )
                             UniCoreTab.ACCOUNT -> SecurityConsoleScreen(
                                 currentUserId = currentUserId,
@@ -1182,6 +1291,7 @@ private fun UniCoreAuthenticatedShell(
                                 onDemoteDoctor = viewModel::demoteDoctorToStudent,
                                 onToggleAccountDisabled = viewModel::setUserAccountDisabled,
                                 onTimedBanUser = viewModel::setUserTimedBan,
+                                onDeleteUser = viewModel::deleteUserAccount,
                                 onSendSupportMessage = { subject, body, imageUri ->
                                     viewModel.sendSupportMessage(context, subject, body, imageUri)
                                 },
@@ -1253,9 +1363,22 @@ private fun UniCoreAuthenticatedShell(
                 )
             },
             onDeleteNotification = viewModel::deleteNotification,
+            onSelectNotification = { notif ->
+                showNotificationsSheet = false
+                navigateByRoute(notif.targetRoute, notif.targetEntityId)
+            },
             onPermissionResult = { granted ->
                 scope.launch { prefsRepository.setSystemNotificationsEnabled(granted) }
             }
+        )
+    }
+
+    activeLiveLecture?.let { liveLecture ->
+        LiveLectureWebViewScreen(
+            lecture = liveLecture,
+            userName = userProfile?.displayName ?: "UniCore User",
+            userRole = userRole,
+            onLeave = viewModel::leaveLiveLecture
         )
     }
 }

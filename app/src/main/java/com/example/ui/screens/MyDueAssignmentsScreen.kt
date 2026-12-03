@@ -1,13 +1,13 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,15 +25,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Grade
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,7 +58,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,27 +67,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AssignmentSubmission
 import com.example.data.model.Course
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.formatAssignmentCountdown
 import com.example.data.preferences.AppLanguage
-import com.example.data.repository.ClassroomAuthOutcome
-import com.example.data.repository.GoogleClassroomSyncHelper
-import com.example.data.repository.GoogleClassroomTask
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-private enum class AssignmentFilterTab { ALL, PENDING, DONE, CLASSROOM }
+private enum class AssignmentFilterTab { ALL, PENDING, DONE, GRADED }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,6 +95,7 @@ fun MyDueAssignmentsScreen(
     userRole: UserRole,
     userProfile: UserProfile?,
     assignmentsState: UiState<List<AssignmentItem>>,
+    submissionsState: UiState<List<AssignmentSubmission>> = UiState.Success(emptyList()),
     coursesState: UiState<List<Course>>,
     departmentsState: UiState<List<AcademicDepartment>>,
     onToggleCompleted: (String) -> Unit,
@@ -101,26 +103,28 @@ fun MyDueAssignmentsScreen(
         title: String,
         description: String,
         dueAtMillis: Long,
+        maxPoints: Int,
         courseId: String?,
         courseTitle: String?,
         departmentId: String?,
         departmentName: String?,
         academicYear: String?,
         sectionName: String?,
-        classroomLink: String?,
+        attachmentUri: Uri?,
         videoUrl: String?
     ) -> Unit,
-    onImportClassroomTask: (title: String, courseTitle: String, dueAtMillis: Long, classroomUrl: String?) -> Unit,
-    onSyncClassroomTasks: (List<GoogleClassroomTask>) -> Unit,
+    onSubmitAssignmentWork: (AssignmentItem, String, Uri?) -> Unit = { _, _, _ -> },
+    onGradeSubmission: (AssignmentSubmission, Int, String) -> Unit = { _, _, _ -> },
     onDeleteAssignment: (String) -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
-    val scope = rememberCoroutineScope()
+    val isArabic = strings.language == AppLanguage.ARABIC
     val canManage = userRole != UserRole.STUDENT
     val completedIds = remember(userProfile?.completedAssignmentIds) {
         userProfile?.completedAssignmentIds?.toSet() ?: emptySet()
     }
+    val allSubmissions = (submissionsState as? UiState.Success)?.data.orEmpty()
     val rawCourses = (coursesState as? UiState.Success)?.data.orEmpty()
     val courses = remember(rawCourses, userProfile, userRole) {
         if (userRole == UserRole.DOCTOR) {
@@ -149,85 +153,15 @@ fun MyDueAssignmentsScreen(
 
     var filterTab by remember { mutableStateOf(AssignmentFilterTab.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
-    var showClassroomDialog by remember { mutableStateOf(false) }
+    var assignmentToSubmit by remember { mutableStateOf<AssignmentItem?>(null) }
+    var assignmentToGrade by remember { mutableStateOf<AssignmentItem?>(null) }
     var selectedDeptFilterId by remember { mutableStateOf<String?>(null) }
-    var isSyncingClassroom by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000L)
             nowMillis = System.currentTimeMillis()
-        }
-    }
-
-    val runClassroomFetch: (String) -> Unit = { accessToken ->
-        scope.launch {
-            isSyncingClassroom = true
-            try {
-                val res = GoogleClassroomSyncHelper.fetchActiveCoursework(accessToken)
-                res.onSuccess { tasks ->
-                    onSyncClassroomTasks(tasks)
-                }.onFailure { err ->
-                    Toast.makeText(
-                        context,
-                        err.localizedMessage ?: "Google Classroom sync failed.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } finally {
-                isSyncingClassroom = false
-            }
-        }
-    }
-
-    val classroomAuthLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val token = GoogleClassroomSyncHelper.extractAccessTokenFromIntent(context, result.data)
-            if (!token.isNullOrBlank()) {
-                runClassroomFetch(token)
-            } else {
-                isSyncingClassroom = false
-                Toast.makeText(context, "Could not obtain Classroom token.", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            isSyncingClassroom = false
-        }
-    }
-
-    val startClassroomSync: () -> Unit = {
-        val activity = context as? Activity
-        if (activity == null) {
-            showClassroomDialog = true
-        } else {
-            scope.launch {
-                isSyncingClassroom = true
-                when (val outcome = GoogleClassroomSyncHelper.requestAuthorization(activity)) {
-                    is ClassroomAuthOutcome.Authorized -> {
-                        runClassroomFetch(outcome.accessToken)
-                    }
-                    is ClassroomAuthOutcome.NeedsResolution -> {
-                        runCatching {
-                            classroomAuthLauncher.launch(
-                                IntentSenderRequest.Builder(outcome.pendingIntent).build()
-                            )
-                        }.onFailure { err ->
-                            isSyncingClassroom = false
-                            Toast.makeText(
-                                context,
-                                err.localizedMessage ?: "Unable to launch Classroom authorization.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    is ClassroomAuthOutcome.Failed -> {
-                        isSyncingClassroom = false
-                        Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
         }
     }
 
@@ -242,12 +176,40 @@ fun MyDueAssignmentsScreen(
         }
     }
 
+    val openBase64Attachment: (String?, String?, String?) -> Unit = { name, mime, b64 ->
+        if (!b64.isNullOrBlank()) {
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val safeName = (name?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: "attachment.pdf")
+                    .ifBlank { "attachment.pdf" }
+                val cacheFolder = File(context.cacheDir, "shared_attachments").apply { mkdirs() }
+                val targetFile = File(cacheFolder, safeName)
+                targetFile.writeBytes(bytes)
+                val contentUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    targetFile
+                )
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, mime ?: "application/pdf")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(viewIntent)
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    if (isArabic) "لا يوجد تطبيق لفتح هذا الملف" else "Unable to open attachment.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Hero Header + Classroom Sync + Admin Add
         item(key = "assignments_header") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -258,83 +220,30 @@ fun MyDueAssignmentsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.assignmentsTitle,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = strings.assignmentsSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (userProfile?.classroomConnected == true) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = MaterialTheme.shapes.small
-                            ) {
-                                Text(
-                                    text = strings.classroomConnectedBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = startClassroomSync,
-                            enabled = !isSyncingClassroom,
-                            modifier = Modifier.testTag("sync_classroom_button")
+                    Text(
+                        text = strings.assignmentsTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = strings.assignmentsSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (canManage) {
+                        Button(
+                            onClick = { showCreateDialog = true },
+                            modifier = Modifier.testTag("add_assignment_button")
                         ) {
-                            if (isSyncingClassroom) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text(if (isSyncingClassroom) strings.syncingClassroom else strings.syncClassroomAuto)
-                        }
-                        OutlinedButton(
-                            onClick = { showClassroomDialog = true },
-                            modifier = Modifier.testTag("manual_import_classroom_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(strings.manualImportOption)
-                        }
-                        if (canManage) {
-                            Button(
-                                onClick = { showCreateDialog = true },
-                                modifier = Modifier.testTag("add_assignment_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text(strings.addAssignmentAction)
-                            }
+                            Text(strings.addAssignmentAction)
                         }
                     }
                 }
             }
         }
 
-        // Filter Chips
         item(key = "assignments_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -360,10 +269,10 @@ fun MyDueAssignmentsScreen(
                         modifier = Modifier.testTag("filter_assignments_done")
                     )
                     FilterChip(
-                        selected = filterTab == AssignmentFilterTab.CLASSROOM,
-                        onClick = { filterTab = AssignmentFilterTab.CLASSROOM },
-                        label = { Text(strings.classroomFilter) },
-                        modifier = Modifier.testTag("filter_assignments_classroom")
+                        selected = filterTab == AssignmentFilterTab.GRADED,
+                        onClick = { filterTab = AssignmentFilterTab.GRADED },
+                        label = { Text(strings.gradedAssignmentsFilter) },
+                        modifier = Modifier.testTag("filter_assignments_graded")
                     )
                 }
 
@@ -409,15 +318,23 @@ fun MyDueAssignmentsScreen(
                         itemDeptId = item.departmentId,
                         itemDeptName = item.departmentName,
                         itemYear = item.academicYear,
-                        itemSection = item.sectionName
+                        itemSection = item.sectionName,
+                        itemCourseId = item.courseId
                     )
                     val matchesAdminDept = selectedDeptFilterId == null || item.departmentId == selectedDeptFilterId
-                    val isDone = item.id in completedIds
+                    val itemSubs = allSubmissions.filter { it.assignmentId == item.id }
+                    val mySubmission = itemSubs.firstOrNull { it.userId == currentUserId }
+                    val isDone = item.id in completedIds || mySubmission != null
+                    val hasGraded = if (userRole == UserRole.STUDENT) {
+                        mySubmission?.status == "GRADED"
+                    } else {
+                        itemSubs.any { it.status == "GRADED" }
+                    }
                     val matchesTab = when (filterTab) {
                         AssignmentFilterTab.ALL -> true
                         AssignmentFilterTab.PENDING -> !isDone
                         AssignmentFilterTab.DONE -> isDone
-                        AssignmentFilterTab.CLASSROOM -> item.sourceType == "CLASSROOM"
+                        AssignmentFilterTab.GRADED -> hasGraded
                     }
                     inUserScope && matchesAdminDept && matchesTab
                 }
@@ -432,27 +349,37 @@ fun MyDueAssignmentsScreen(
                     }
                 } else {
                     items(scopedList, key = { it.id }) { item ->
-                        val isDone = item.id in completedIds
+                        val itemSubs = allSubmissions.filter { it.assignmentId == item.id }
+                        val mySubmission = itemSubs.firstOrNull { it.userId == currentUserId }
+                        val isDone = item.id in completedIds || mySubmission != null
                         val isOverdue = !isDone && item.dueAtMillis > 0L && item.dueAtMillis < nowMillis
                         val isDueSoon = !isDone && !isOverdue && item.dueAtMillis > nowMillis &&
                             (item.dueAtMillis - nowMillis) <= 24 * 60 * 60 * 1000L
-                        val canDelete = AcademicScopeFilter.canManageAcademicItem(
+                        val canManageItem = AcademicScopeFilter.canManageAcademicItem(
                             userProfile = userProfile,
                             userRole = userRole,
                             itemCourseId = item.courseId,
                             itemDeptId = item.departmentId,
                             itemYear = item.academicYear
-                        ) || (item.sourceType == "CLASSROOM" && item.ownerUid == currentUserId)
+                        )
 
                         AssignmentCard(
                             item = item,
+                            userRole = userRole,
+                            mySubmission = mySubmission,
+                            submissionsCount = itemSubs.size,
                             nowMillis = nowMillis,
                             isDone = isDone,
                             isOverdue = isOverdue,
                             isDueSoon = isDueSoon,
-                            canDelete = canDelete,
+                            canManageItem = canManageItem,
                             onToggleDone = { onToggleCompleted(item.id) },
                             onOpenLink = openHttps,
+                            onOpenAttachment = {
+                                openBase64Attachment(item.attachmentName, item.attachmentMimeType, item.attachmentBase64)
+                            },
+                            onOpenSubmit = { assignmentToSubmit = item },
+                            onOpenGradeList = { assignmentToGrade = item },
                             onDelete = { onDeleteAssignment(item.id) }
                         )
                     }
@@ -466,18 +393,19 @@ fun MyDueAssignmentsScreen(
             courses = courses,
             departments = departments,
             onDismiss = { showCreateDialog = false },
-            onConfirm = { title, desc, dueMs, course, dept, year, section, videoUrl ->
+            onConfirm = { title, desc, dueMs, maxPts, course, dept, year, section, uri, videoUrl ->
                 onCreateAssignment(
                     title,
                     desc,
                     dueMs,
+                    maxPts,
                     course?.id,
                     course?.title,
                     dept?.id,
                     dept?.name,
                     year,
                     section,
-                    null,
+                    uri,
                     videoUrl
                 )
                 showCreateDialog = false
@@ -485,14 +413,31 @@ fun MyDueAssignmentsScreen(
         )
     }
 
-    if (showClassroomDialog) {
-        ClassroomImportDialog(
-            onDismiss = { showClassroomDialog = false },
-            onOpenClassroomWeb = { openHttps("https://classroom.google.com") },
-            onConfirm = { title, courseName, dueMs, link ->
-                onImportClassroomTask(title, courseName, dueMs, link)
-                showClassroomDialog = false
+    assignmentToSubmit?.let { targetAssignment ->
+        val existing = allSubmissions.firstOrNull {
+            it.assignmentId == targetAssignment.id && it.userId == currentUserId
+        }
+        SubmitAssignmentDialog(
+            assignment = targetAssignment,
+            existingSubmission = existing,
+            onDismiss = { assignmentToSubmit = null },
+            onSubmit = { answer, uri ->
+                onSubmitAssignmentWork(targetAssignment, answer, uri)
+                assignmentToSubmit = null
             }
+        )
+    }
+
+    assignmentToGrade?.let { targetAssignment ->
+        val subs = allSubmissions.filter { it.assignmentId == targetAssignment.id }
+        GradeSubmissionsDialog(
+            assignment = targetAssignment,
+            submissions = subs,
+            onOpenAttachment = { sub ->
+                openBase64Attachment(sub.attachmentName, sub.attachmentMimeType, sub.attachmentBase64)
+            },
+            onGrade = onGradeSubmission,
+            onDismiss = { assignmentToGrade = null }
         )
     }
 }
@@ -501,13 +446,19 @@ fun MyDueAssignmentsScreen(
 @Composable
 private fun AssignmentCard(
     item: AssignmentItem,
+    userRole: UserRole,
+    mySubmission: AssignmentSubmission?,
+    submissionsCount: Int,
     nowMillis: Long,
     isDone: Boolean,
     isOverdue: Boolean,
     isDueSoon: Boolean,
-    canDelete: Boolean,
+    canManageItem: Boolean,
     onToggleDone: () -> Unit,
     onOpenLink: (String) -> Unit,
+    onOpenAttachment: () -> Unit,
+    onOpenSubmit: () -> Unit,
+    onOpenGradeList: () -> Unit,
     onDelete: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -562,28 +513,39 @@ private fun AssignmentCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Surface(
-                        color = if (item.sourceType == "CLASSROOM") {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         shape = MaterialTheme.shapes.small
                     ) {
                         Text(
-                            text = if (item.sourceType == "CLASSROOM") "Google Classroom" else (item.courseTitle ?: "UniCore"),
+                            text = item.courseTitle?.takeIf { it.isNotBlank() } ?: "UniCore",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
 
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = "${item.maxPoints} ${if (isArabic) "درجة" else "pts"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
                     val statusColor = when {
+                        mySubmission?.status == "GRADED" -> MaterialTheme.colorScheme.secondaryContainer
                         isDone -> MaterialTheme.colorScheme.secondaryContainer
                         isOverdue -> MaterialTheme.colorScheme.errorContainer
                         isDueSoon -> MaterialTheme.colorScheme.tertiaryContainer
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                     val statusLabel = when {
+                        mySubmission?.status == "GRADED" -> strings.gradedStatusLabel
+                        mySubmission != null -> strings.submittedStatusLabel
                         isDone -> strings.completedBadge
                         isOverdue -> strings.overdueBadge
                         isDueSoon -> strings.dueSoonBadge
@@ -615,7 +577,7 @@ private fun AssignmentCard(
                     }
                 }
 
-                if (canDelete) {
+                if (canManageItem) {
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier.testTag("delete_assignment_${item.id}")
@@ -693,10 +655,54 @@ private fun AssignmentCard(
                 }
             }
 
+            if (mySubmission != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (mySubmission.status == "GRADED" && mySubmission.score != null) {
+                                "${strings.scoreLabel}: ${mySubmission.score} / ${item.maxPoints}"
+                            } else {
+                                strings.submittedStatusLabel
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!mySubmission.feedback.isNullOrBlank()) {
+                            Text(
+                                text = "${strings.feedbackLabel}: ${mySubmission.feedback}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (userRole == UserRole.STUDENT) {
+                    Button(
+                        onClick = onOpenSubmit,
+                        modifier = Modifier.testTag("submit_assignment_${item.id}")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            if (mySubmission != null) strings.resubmitAssignmentAction else strings.submitAssignmentAction
+                        )
+                    }
+                }
+
                 FilledTonalButton(
                     onClick = onToggleDone,
                     modifier = Modifier.testTag("toggle_done_assignment_${item.id}")
@@ -710,6 +716,18 @@ private fun AssignmentCard(
                     Text(if (isDone) strings.markPendingAction else strings.markDoneAction)
                 }
 
+                if (!item.attachmentBase64.isNullOrBlank()) {
+                    OutlinedButton(onClick = onOpenAttachment) {
+                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            text = item.attachmentName ?: strings.downloadAndOpenFile,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 if (!item.videoUrl.isNullOrBlank()) {
                     OutlinedButton(onClick = { onOpenLink(item.videoUrl) }) {
                         Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -718,11 +736,14 @@ private fun AssignmentCard(
                     }
                 }
 
-                if (!item.classroomLink.isNullOrBlank()) {
-                    OutlinedButton(onClick = { onOpenLink(item.classroomLink) }) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                if (canManageItem) {
+                    FilledTonalButton(
+                        onClick = onOpenGradeList,
+                        modifier = Modifier.testTag("grade_assignment_${item.id}")
+                    ) {
+                        Icon(Icons.Default.Grade, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text(strings.openInClassroom, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${strings.viewSubmissionsAction} ($submissionsCount)")
                     }
                 }
             }
@@ -739,10 +760,12 @@ private fun CreateAssignmentDialog(
         title: String,
         description: String,
         dueAtMillis: Long,
+        maxPoints: Int,
         course: Course?,
         dept: AcademicDepartment?,
         year: String?,
         section: String?,
+        attachmentUri: Uri?,
         videoUrl: String?
     ) -> Unit
 ) {
@@ -750,11 +773,19 @@ private fun CreateAssignmentDialog(
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var hoursAheadText by remember { mutableStateOf("48") }
+    var maxPointsText by remember { mutableStateOf("100") }
     var selectedCourseId by remember { mutableStateOf<String?>(null) }
     var selectedDeptId by remember { mutableStateOf<String?>(null) }
     var selectedYear by remember { mutableStateOf<String?>(null) }
     var sectionName by remember { mutableStateOf("") }
     var videoUrl by remember { mutableStateOf("") }
+    var attachmentUri by remember { mutableStateOf<Uri?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) attachmentUri = uri
+    }
 
     val selectedCourse = courses.firstOrNull { it.id == selectedCourseId }
     val selectedDept = departments.firstOrNull { it.id == selectedDeptId }
@@ -781,13 +812,47 @@ private fun CreateAssignmentDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth().testTag("assignment_desc_input")
                 )
-                OutlinedTextField(
-                    value = hoursAheadText,
-                    onValueChange = { hoursAheadText = it.filter(Char::isDigit).take(4) },
-                    label = { Text(strings.dueHoursFromNowLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("assignment_hours_input")
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = hoursAheadText,
+                        onValueChange = { hoursAheadText = it.filter(Char::isDigit).take(4) },
+                        label = { Text(strings.dueHoursFromNowLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("assignment_hours_input")
+                    )
+                    OutlinedTextField(
+                        value = maxPointsText,
+                        onValueChange = { maxPointsText = it.filter(Char::isDigit).take(4) },
+                        label = { Text(strings.maxPointsLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("assignment_max_points_input")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            filePicker.launch(arrayOf("application/pdf", "image/png", "image/jpeg"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            text = attachmentUri?.lastPathSegment ?: strings.attachFileOptional,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (attachmentUri != null) {
+                        IconButton(onClick = { attachmentUri = null }) {
+                            Icon(Icons.Default.Close, contentDescription = strings.clearLabel)
+                        }
+                    }
+                }
                 if (courses.isNotEmpty()) {
                     Text(strings.selectCourseLabel, style = MaterialTheme.typography.labelMedium)
                     Row(
@@ -802,7 +867,11 @@ private fun CreateAssignmentDialog(
                         courses.take(12).forEach { c ->
                             FilterChip(
                                 selected = selectedCourseId == c.id,
-                                onClick = { selectedCourseId = c.id },
+                                onClick = {
+                                    selectedCourseId = c.id
+                                    selectedDeptId = c.departmentId
+                                    selectedYear = c.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }
+                                },
                                 label = { Text(c.title) }
                             )
                         }
@@ -875,15 +944,18 @@ private fun CreateAssignmentDialog(
             Button(
                 onClick = {
                     val hrs = (hoursAheadText.toLongOrNull() ?: 48L).coerceIn(1L, 720L)
+                    val pts = (maxPointsText.toIntOrNull() ?: 100).coerceIn(1, 1000)
                     val dueMs = System.currentTimeMillis() + hrs * 3_600_000L
                     onConfirm(
                         title,
                         description,
                         dueMs,
+                        pts,
                         selectedCourse,
                         selectedDept,
                         selectedYear,
                         sectionName.trim().ifBlank { null },
+                        attachmentUri,
                         videoUrl.trim().ifBlank { null }
                     )
                 },
@@ -900,86 +972,223 @@ private fun CreateAssignmentDialog(
 }
 
 @Composable
-private fun ClassroomImportDialog(
+private fun SubmitAssignmentDialog(
+    assignment: AssignmentItem,
+    existingSubmission: AssignmentSubmission?,
     onDismiss: () -> Unit,
-    onOpenClassroomWeb: () -> Unit,
-    onConfirm: (title: String, courseName: String, dueAtMillis: Long, classroomUrl: String?) -> Unit
+    onSubmit: (String, Uri?) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var taskTitle by remember { mutableStateOf("") }
-    var courseName by remember { mutableStateOf("") }
-    var classroomUrl by remember { mutableStateOf("https://classroom.google.com") }
-    var hoursAheadText by remember { mutableStateOf("24") }
+    var answerText by remember(assignment.id) { mutableStateOf(existingSubmission?.answerText.orEmpty()) }
+    var attachmentUri by remember(assignment.id) { mutableStateOf<Uri?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) attachmentUri = uri
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(strings.importClassroomAction) },
+        title = {
+            Column {
+                Text(strings.submitAssignmentAction, fontWeight = FontWeight.Bold)
+                Text(
+                    text = assignment.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = strings.classroomImportHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                OutlinedTextField(
+                    value = answerText,
+                    onValueChange = { answerText = it },
+                    label = { Text(strings.answerTextLabel) },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("submit_assignment_answer_input")
                 )
-                OutlinedButton(
-                    onClick = onOpenClassroomWeb,
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(strings.openInClassroom)
+                    OutlinedButton(
+                        onClick = {
+                            filePicker.launch(arrayOf("application/pdf", "image/png", "image/jpeg"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            text = attachmentUri?.lastPathSegment
+                                ?: existingSubmission?.attachmentName
+                                ?: strings.attachFileOptional,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (attachmentUri != null) {
+                        IconButton(onClick = { attachmentUri = null }) {
+                            Icon(Icons.Default.Close, contentDescription = strings.clearLabel)
+                        }
+                    }
                 }
-                OutlinedTextField(
-                    value = courseName,
-                    onValueChange = { courseName = it },
-                    label = { Text(strings.classroomCourseNameLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("classroom_course_input")
-                )
-                OutlinedTextField(
-                    value = taskTitle,
-                    onValueChange = { taskTitle = it },
-                    label = { Text(strings.courseTitleLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("classroom_task_input")
-                )
-                OutlinedTextField(
-                    value = hoursAheadText,
-                    onValueChange = { hoursAheadText = it.filter(Char::isDigit).take(4) },
-                    label = { Text(strings.dueHoursFromNowLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = classroomUrl,
-                    onValueChange = { classroomUrl = it },
-                    label = { Text("Classroom URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    val hrs = (hoursAheadText.toLongOrNull() ?: 24L).coerceIn(1L, 720L)
-                    onConfirm(
-                        taskTitle,
-                        courseName,
-                        System.currentTimeMillis() + hrs * 3_600_000L,
-                        classroomUrl.trim().ifBlank { null }
-                    )
-                },
-                enabled = taskTitle.trim().length >= 2,
-                modifier = Modifier.testTag("confirm_classroom_import")
+                onClick = { onSubmit(answerText, attachmentUri) },
+                enabled = answerText.isNotBlank() || attachmentUri != null,
+                modifier = Modifier.testTag("confirm_submit_assignment")
             ) {
-                Text(strings.importClassroomAction)
+                Text(strings.sendAction)
             }
         },
         dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+
+@Composable
+private fun GradeSubmissionsDialog(
+    assignment: AssignmentItem,
+    submissions: List<AssignmentSubmission>,
+    onOpenAttachment: (AssignmentSubmission) -> Unit,
+    onGrade: (AssignmentSubmission, Int, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isArabic = strings.language == AppLanguage.ARABIC
+    var selectedSubmissionId by remember(submissions) {
+        mutableStateOf(submissions.firstOrNull()?.id)
+    }
+    val selected = submissions.firstOrNull { it.id == selectedSubmissionId }
+    var scoreText by remember(selected?.id) {
+        mutableStateOf((selected?.score ?: assignment.maxPoints).toString())
+    }
+    var feedbackText by remember(selected?.id) {
+        mutableStateOf(selected?.feedback.orEmpty())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(strings.viewSubmissionsAction, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "${assignment.title} (${assignment.maxPoints} ${if (isArabic) "درجة" else "pts"})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        },
+        text = {
+            if (submissions.isEmpty()) {
+                Text(
+                    text = if (isArabic) "لا توجد تسليمات من الطلاب حتى الآن." else "No student submissions yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    submissions.forEach { sub ->
+                        val isSelected = sub.id == selected?.id
+                        Surface(
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedSubmissionId = sub.id }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = sub.studentName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (sub.status == "GRADED" && sub.score != null) {
+                                            "${sub.score}/${assignment.maxPoints}"
+                                        } else {
+                                            strings.submittedStatusLabel
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (sub.answerText.isNotBlank()) {
+                                    Text(
+                                        text = sub.answerText,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                if (!sub.attachmentBase64.isNullOrBlank()) {
+                                    TextButton(onClick = { onOpenAttachment(sub) }) {
+                                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(sub.attachmentName ?: strings.downloadAndOpenFile)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selected != null) {
+                        OutlinedTextField(
+                            value = scoreText,
+                            onValueChange = { scoreText = it.filter(Char::isDigit).take(4) },
+                            label = { Text("${strings.scoreLabel} (0 - ${assignment.maxPoints})") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("grade_score_input")
+                        )
+                        OutlinedTextField(
+                            value = feedbackText,
+                            onValueChange = { feedbackText = it },
+                            label = { Text(strings.feedbackLabel) },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("grade_feedback_input")
+                        )
+                        Button(
+                            onClick = {
+                                val safeScore = (scoreText.toIntOrNull() ?: 0)
+                                    .coerceIn(0, assignment.maxPoints.toInt().coerceAtLeast(1))
+                                onGrade(selected, safeScore, feedbackText)
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("confirm_save_grade")
+                        ) {
+                            Text(strings.saveGradeAction)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
             TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
         }
     )

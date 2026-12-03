@@ -230,6 +230,10 @@ service cloud.firestore {
         data.zeroCostLockActive is bool &&
         (!('tutorialVideoUrl' in data) || data.tutorialVideoUrl == null || isValidHttpsUrl(data.tutorialVideoUrl)) &&
         (!('tutorialVideoTitle' in data) || data.tutorialVideoTitle == null || (data.tutorialVideoTitle is string && data.tutorialVideoTitle.size() <= 120)) &&
+        (!('pomodoroFocusMinutes' in data) || (data.pomodoroFocusMinutes is int && data.pomodoroFocusMinutes >= 1 && data.pomodoroFocusMinutes <= 180)) &&
+        (!('pomodoroBreakMinutes' in data) || (data.pomodoroBreakMinutes is int && data.pomodoroBreakMinutes <= 60 && data.pomodoroBreakMinutes >= 1)) &&
+        (!('footerPoweredBy' in data) || data.footerPoweredBy == null || (data.footerPoweredBy is string && data.footerPoweredBy.size() <= 120)) &&
+        (!('footerDirectedBy' in data) || data.footerDirectedBy == null || (data.footerDirectedBy is string && data.footerDirectedBy.size() <= 120)) &&
         data.updatedBy is string && isValidId(data.updatedBy) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -360,8 +364,77 @@ service cloud.firestore {
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
         (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        (!('maxPoints' in data) || (data.maxPoints is int && data.maxPoints >= 1 && data.maxPoints <= 1000)) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 140)) &&
+        (!('attachmentMimeType' in data) || data.attachmentMimeType in ['application/pdf', 'image/png', 'image/jpeg']) &&
+        (!('attachmentBase64' in data) || (data.attachmentBase64 is string && data.attachmentBase64.size() >= 1 && data.attachmentBase64.size() <= 700000)) &&
         (!('classroomLink' in data) || isValidHttpsUrl(data.classroomLink)) &&
         (!('videoUrl' in data) || isValidHttpsUrl(data.videoUrl)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAssignmentSubmission(data) {
+      return data.assignmentId is string && isValidId(data.assignmentId) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 60 &&
+        (!('courseId' in data) || isValidId(data.courseId)) &&
+        (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() >= 1 && data.courseTitle.size() <= 100)) &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        data.answerText is string && data.answerText.size() <= 3000 &&
+        (data.answerText.size() >= 1 || ('attachmentBase64' in data && data.attachmentBase64 is string && data.attachmentBase64.size() >= 1)) &&
+        (!('attachmentBase64' in data) || (
+          data.attachmentBase64 is string && data.attachmentBase64.size() >= 1 && data.attachmentBase64.size() <= 700000 &&
+          data.attachmentMimeType in ['application/pdf', 'image/png', 'image/jpeg'] &&
+          data.attachmentName is string && data.attachmentName.size() >= 1 && data.attachmentName.size() <= 140
+        )) &&
+        data.status in ['SUBMITTED', 'GRADED'] &&
+        (!('score' in data) || data.score == null || (data.score is int && data.score >= 0 && data.score <= 1000)) &&
+        (!('maxPoints' in data) || (data.maxPoints is int && data.maxPoints >= 1 && data.maxPoints <= 1000)) &&
+        (!('feedback' in data) || (data.feedback is string && data.feedback.size() <= 800)) &&
+        (!('gradedBy' in data) || (data.gradedBy is string && isValidId(data.gradedBy))) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLectureRoomName(room) {
+      return room is string && room.size() >= 4 && room.size() <= 100 && room.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isDoctorScopedLecture(data) {
+      return (
+        ('courseId' in data && data.courseId in doctorData().get('assignedCourseIds', [])) ||
+        (data.year in doctorData().get('assignedYears', [])) ||
+        ('academicYear' in data && data.academicYear in doctorData().get('assignedYears', [])) ||
+        ('departmentId' in data && data.departmentId in doctorData().get('assignedDepartmentIds', []))
+      );
+    }
+
+    function matchesLectureStudentScope(data) {
+      return (
+        ('academicYear' in data && (data.academicYear == 'ALL' || (userHasAcademicYear() && data.academicYear == userAcademicYear()))) ||
+        (('year' in data) && (data.year == 'ALL' || (userHasAcademicYear() && data.year == userAcademicYear())))
+      );
+    }
+
+    function isValidLecture(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+        (!('courseId' in data) || isValidId(data.courseId)) &&
+        data.doctorId is string && isValidId(data.doctorId) &&
+        data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 60 &&
+        data.year is string && data.year.size() >= 1 && data.year.size() <= 40 &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
+        data.section is string && data.section.size() >= 1 && data.section.size() <= 40 &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        (!('departmentId' in data) || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
+        data.scheduledAt is int && data.scheduledAt >= 0 &&
+        (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 360)) &&
+        data.status in ['scheduled', 'live', 'ended'] &&
+        isValidLectureRoomName(data.roomName) &&
+        (!('published' in data) || data.published is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -437,10 +510,13 @@ service cloud.firestore {
 
     function isValidQuiz(data) {
       return data.courseId is string && isValidId(data.courseId) &&
+        (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() >= 1 && data.courseTitle.size() <= 100)) &&
         (!('departmentId' in data) || isValidId(data.departmentId)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
         data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
         (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        (!('archiveMonthKey' in data) || (data.archiveMonthKey is string && data.archiveMonthKey.size() >= 4 && data.archiveMonthKey.size() <= 16)) &&
+        (!('archiveMonthLabel' in data) || (data.archiveMonthLabel is string && data.archiveMonthLabel.size() >= 2 && data.archiveMonthLabel.size() <= 40)) &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
         data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 180 &&
         (!('startAtMillis' in data) || (data.startAtMillis is int && data.startAtMillis >= 0)) &&
@@ -478,6 +554,8 @@ service cloud.firestore {
         data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 60 &&
         data.quizId is string && isValidId(data.quizId) &&
         data.quizTitle is string && data.quizTitle.size() >= 1 && data.quizTitle.size() <= 100 &&
+        (!('archiveMonthKey' in data) || (data.archiveMonthKey is string && data.archiveMonthKey.size() >= 4 && data.archiveMonthKey.size() <= 16)) &&
+        (!('archiveMonthLabel' in data) || (data.archiveMonthLabel is string && data.archiveMonthLabel.size() >= 2 && data.archiveMonthLabel.size() <= 40)) &&
         data.selectedIndices is list && data.selectedIndices.size() >= 1 && data.selectedIndices.size() <= 20 &&
         data.selectedIndices[0] is int &&
         data.status in ['SUBMITTED', 'GRADED', 'CANCELLED_VIOLATION'] &&
@@ -519,10 +597,14 @@ service cloud.firestore {
           'CHAT_MESSAGE_DELETED',
           'SECTION_MESSAGE_DELETED',
           'ASSIGNMENT_CREATED',
+          'ASSIGNMENT_GRADED',
           'SCHEDULE_UPDATED',
           'ZOOM_CREATED',
+          'LECTURE_CREATED',
+          'LECTURE_STATUS_CHANGED',
           'INSTRUCTION_PUBLISHED',
           'USER_SECTION_UPDATED',
+          'USER_DELETED',
           'TUTORIAL_UPDATED',
           'SECTION_MESSAGE_SENT',
           'SUPER_ADMIN_GRANTED'
@@ -551,12 +633,14 @@ service cloud.firestore {
     function isValidNotification(data) {
       return data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
         data.body is string && data.body.size() >= 2 && data.body.size() <= 400 &&
-        data.category in ['COURSE', 'QUIZ', 'GRADE', 'ROLE', 'SECURITY', 'ANNOUNCEMENT', 'ASSIGNMENT', 'ZOOM'] &&
+        data.category in ['COURSE', 'QUIZ', 'GRADE', 'ROLE', 'SECURITY', 'ANNOUNCEMENT', 'ASSIGNMENT', 'ZOOM', 'LECTURE', 'CHALLENGE'] &&
         data.targetUid is string && (data.targetUid == 'ALL' || isValidId(data.targetUid)) &&
         (!('targetDepartmentId' in data) || isValidId(data.targetDepartmentId)) &&
         (!('targetDepartmentName' in data) || (data.targetDepartmentName is string && data.targetDepartmentName.size() >= 1 && data.targetDepartmentName.size() <= 80)) &&
         data.targetYear is string && data.targetYear.size() >= 1 && data.targetYear.size() <= 40 &&
         (!('targetSection' in data) || (data.targetSection is string && data.targetSection.size() >= 1 && data.targetSection.size() <= 40)) &&
+        (!('targetRoute' in data) || (data.targetRoute is string && data.targetRoute.size() >= 1 && data.targetRoute.size() <= 40)) &&
+        (!('targetEntityId' in data) || (data.targetEntityId is string && data.targetEntityId.size() >= 1 && data.targetEntityId.size() <= 128)) &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
         isValidTimestamp(data.createdAt);
@@ -673,6 +757,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
+          'pomodoroFocusMinutes', 'pomodoroBreakMinutes', 'footerPoweredBy', 'footerDirectedBy',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidSystemSettings(incoming());
@@ -684,6 +769,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
+          'pomodoroFocusMinutes', 'pomodoroBreakMinutes', 'footerPoweredBy', 'footerDirectedBy',
           'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
@@ -968,7 +1054,8 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'title', 'description', 'courseId', 'courseTitle',
           'departmentId', 'departmentName', 'academicYear', 'sectionName',
-          'dueAtMillis', 'classroomLink', 'videoUrl', 'sourceType', 'ownerUid',
+          'dueAtMillis', 'maxPoints', 'attachmentName', 'attachmentMimeType', 'attachmentBase64',
+          'classroomLink', 'videoUrl', 'sourceType', 'ownerUid',
           'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
         ]) &&
         isValidAssignment(incoming()) && (
@@ -988,12 +1075,173 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'description', 'courseId', 'courseTitle',
           'departmentId', 'departmentName', 'academicYear', 'sectionName',
-          'dueAtMillis', 'classroomLink', 'videoUrl', 'published', 'updatedAt'
+          'dueAtMillis', 'maxPoints', 'attachmentName', 'attachmentMimeType', 'attachmentBase64',
+          'classroomLink', 'videoUrl', 'published', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isActiveAccount() && isValidId(assignmentId) && (
         isAdmin() ||
         (isDoctor() && isDoctorScopedData(existing())) ||
         existing().ownerUid == request.auth.uid
+      );
+    }
+
+    match /assignment_submissions/{submissionId} {
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(submissionId) && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        (isDoctor() && (
+          isDoctorScopedData(existing()) ||
+          isDoctorScopedData(get(/databases/$(database)/documents/assignments/$(existing().assignmentId)).data)
+        ))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isActiveAccount() &&
+        isValidId(submissionId) &&
+        submissionId == (request.auth.uid + '_' + incoming().assignmentId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'SUBMITTED' &&
+        !('score' in incoming()) &&
+        !('feedback' in incoming()) &&
+        !('gradedBy' in incoming()) &&
+        incoming().keys().hasAll([
+          'assignmentId', 'assignmentTitle', 'userId', 'studentName', 'answerText', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'assignmentId', 'assignmentTitle', 'userId', 'studentName',
+          'courseId', 'courseTitle', 'academicYear', 'sectionName',
+          'answerText', 'attachmentBase64', 'attachmentMimeType', 'attachmentName',
+          'maxPoints', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidAssignmentSubmission(incoming()) &&
+        exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId)) && (
+          isStaff() || (
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.published == true &&
+            matchesStudentYear(get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data)
+          )
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidId(submissionId) &&
+        isValidAssignmentSubmission(incoming()) &&
+        incoming().assignmentId == existing().assignmentId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          (
+            existing().userId == request.auth.uid &&
+            existing().status == 'SUBMITTED' &&
+            incoming().status == 'SUBMITTED' &&
+            !('score' in incoming()) &&
+            !('feedback' in incoming()) &&
+            !('gradedBy' in incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'studentName', 'answerText', 'attachmentBase64', 'attachmentMimeType', 'attachmentName', 'updatedAt'
+            ])
+          ) || (
+            incoming().status == 'GRADED' &&
+            incoming().gradedBy == request.auth.uid &&
+            'score' in incoming() && incoming().score is int &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'score', 'maxPoints', 'feedback', 'status', 'gradedBy', 'updatedAt'
+            ]) && (
+              isAdmin() || (
+                isDoctor() && (
+                  isDoctorScopedData(existing()) ||
+                  isDoctorScopedData(get(/databases/$(database)/documents/assignments/$(existing().assignmentId)).data)
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(submissionId) && (
+        isAdmin() ||
+        (isDoctor() && (
+          isDoctorScopedData(existing()) ||
+          isDoctorScopedData(get(/databases/$(database)/documents/assignments/$(existing().assignmentId)).data)
+        ))
+      );
+    }
+
+    match /lectures/{lectureId} {
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(lectureId) && (
+        isStaff() ||
+        ((!('published' in existing()) || existing().published == true) && matchesLectureStudentScope(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() ||
+        ((!('published' in resource.data) || resource.data.published == true) && matchesLectureStudentScope(resource.data))
+      );
+      allow create: if isSignedIn() && isActiveAccount() &&
+        isValidId(lectureId) &&
+        incoming().keys().hasAll([
+          'title', 'courseName', 'doctorId', 'doctorName', 'year', 'section', 'scheduledAt', 'status', 'roomName', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'title', 'courseName', 'courseId', 'doctorId', 'doctorName',
+          'year', 'academicYear', 'section', 'sectionName', 'departmentId', 'departmentName',
+          'scheduledAt', 'durationMinutes', 'status', 'roomName', 'published', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidLecture(incoming()) && (
+          isSuperAdmin() ||
+          isAdmin() ||
+          (isDoctor() && incoming().doctorId == request.auth.uid && isDoctorScopedLecture(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidId(lectureId) &&
+        isValidLecture(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().roomName == existing().roomName &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'courseName', 'courseId', 'doctorId', 'doctorName',
+          'year', 'academicYear', 'section', 'sectionName', 'departmentId', 'departmentName',
+          'scheduledAt', 'durationMinutes', 'status', 'published', 'updatedAt'
+        ]) && (
+          isSuperAdmin() || (
+            incoming().doctorId == existing().doctorId && (
+              isAdmin() ||
+              (isDoctor() && existing().doctorId == request.auth.uid && isDoctorScopedLecture(existing()) && isDoctorScopedLecture(incoming()))
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(lectureId) && (
+        isSuperAdmin() ||
+        isAdmin() ||
+        (isDoctor() && existing().doctorId == request.auth.uid && isDoctorScopedLecture(existing()))
+      );
+
+      match /attendance/{userId} {
+        allow get, list: if isSignedIn() && isActiveAccount() && isValidId(lectureId) && (
+          isStaff() || userId == request.auth.uid
+        );
+        allow create, update: if isSignedIn() && isActiveAccount() &&
+          isValidId(lectureId) &&
+          isValidId(userId) &&
+          userId == request.auth.uid &&
+          incoming().userId == request.auth.uid &&
+          incoming().lectureId == lectureId &&
+          incoming().studentName is string && incoming().studentName.size() >= 2 && incoming().studentName.size() <= 60 &&
+          incoming().joinedAtMillis is int && incoming().joinedAtMillis >= 0 &&
+          (!('courseId' in incoming()) || isValidId(incoming().courseId)) &&
+          (!('courseName' in incoming()) || (incoming().courseName is string && incoming().courseName.size() >= 1 && incoming().courseName.size() <= 120)) &&
+          (!('doctorId' in incoming()) || isValidId(incoming().doctorId)) &&
+          (!('year' in incoming()) || (incoming().year is string && incoming().year.size() >= 1 && incoming().year.size() <= 40)) &&
+          (!('section' in incoming()) || (incoming().section is string && incoming().section.size() >= 1 && incoming().section.size() <= 40)) &&
+          incoming().keys().hasAll(['userId', 'lectureId', 'studentName', 'joinedAtMillis']) &&
+          incoming().keys().hasOnly(['userId', 'lectureId', 'studentName', 'courseId', 'courseName', 'doctorId', 'year', 'section', 'joinedAtMillis']) &&
+          exists(/databases/$(database)/documents/lectures/$(lectureId)) && (
+            isStaff() || (
+              get(/databases/$(database)/documents/lectures/$(lectureId)).data.status == 'live' &&
+              matchesLectureStudentScope(get(/databases/$(database)/documents/lectures/$(lectureId)).data)
+            )
+          );
+        allow delete: if isSuperAdmin() || isAdmin();
+      }
+    }
+
+    match /{path=**}/attendance/{userId} {
+      allow get, list: if isSignedIn() && isActiveAccount() && (
+        isStaff() || resource.data.userId == request.auth.uid
       );
     }
 
@@ -1195,7 +1443,8 @@ service cloud.firestore {
           'courseId', 'academicYear', 'title', 'durationMinutes', 'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'courseId', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'courseId', 'courseTitle', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'archiveMonthKey', 'archiveMonthLabel',
           'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
           'hasImage', 'imageName', 'imageMimeType', 'chunkCount',
           'questionPrompts', 'optionBlocks', 'published', 'createdBy', 'createdAt', 'updatedAt'
@@ -1212,7 +1461,8 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'courseTitle', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'archiveMonthKey', 'archiveMonthLabel',
           'title', 'durationMinutes', 'startAtMillis', 'endAtMillis',
           'hasImage', 'imageName', 'imageMimeType', 'chunkCount',
           'questionPrompts', 'optionBlocks', 'published', 'updatedAt'
@@ -1302,7 +1552,9 @@ service cloud.firestore {
           'userId', 'studentName', 'quizId', 'quizTitle', 'selectedIndices', 'status', 'score', 'graded', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'userId', 'studentName', 'quizId', 'quizTitle', 'selectedIndices', 'status', 'score', 'graded', 'cancellationReason', 'createdAt', 'updatedAt'
+          'userId', 'studentName', 'quizId', 'quizTitle',
+          'archiveMonthKey', 'archiveMonthLabel',
+          'selectedIndices', 'status', 'score', 'graded', 'cancellationReason', 'createdAt', 'updatedAt'
         ]) &&
         isValidQuizAttempt(incoming()) &&
         exists(/databases/$(database)/documents/quizzes/$(incoming().quizId)) && (
@@ -1391,6 +1643,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'title', 'body', 'category', 'targetUid',
           'targetDepartmentId', 'targetDepartmentName', 'targetYear', 'targetSection',
+          'targetRoute', 'targetEntityId',
           'senderUid', 'senderName', 'createdAt'
         ]) &&
         isValidNotification(incoming());

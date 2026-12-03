@@ -7,8 +7,11 @@ export default function StudentProgressCard({
   userProfile,
   courses = [],
   assignments = [],
+  submissions = [],
   quizzes = [],
-  attempts = []
+  attempts = [],
+  lectures = [],
+  lectureAttendances = []
 }) {
   const summary = useMemo(
     () =>
@@ -16,10 +19,13 @@ export default function StudentProgressCard({
         studentProfile: userProfile,
         allCourses: courses,
         allAssignments: assignments,
+        allSubmissions: submissions,
         allQuizzes: quizzes,
-        allAttempts: attempts
+        allAttempts: attempts,
+        allLectures: lectures,
+        allLectureAttendances: lectureAttendances
       }),
-    [userProfile, courses, assignments, quizzes, attempts]
+    [userProfile, courses, assignments, submissions, quizzes, attempts, lectures, lectureAttendances]
   );
 
   return (
@@ -90,7 +96,7 @@ export default function StudentProgressCard({
         </div>
       </div>
 
-      {summary.overdueAssignments > 0 || summary.avgQuizScore !== null ? (
+      {summary.overdueAssignments > 0 || summary.avgQuizScore !== null || summary.avgAssignmentPct !== null ? (
         <div className="chip-row">
           {summary.overdueAssignments > 0 ? (
             <span className="pill pill-error">
@@ -103,6 +109,11 @@ export default function StudentProgressCard({
           {summary.avgQuizScore !== null ? (
             <span className="pill pill-secondary">
               {strings.avgQuizScoreLabel}: {summary.avgQuizScore}%
+            </span>
+          ) : null}
+          {summary.avgAssignmentPct !== null ? (
+            <span className="pill pill-primary">
+              {strings.assignmentsLabel}: {summary.avgAssignmentPct}%
             </span>
           ) : null}
         </div>

@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.Course
 import com.example.data.model.Quiz
+import com.example.data.model.QuizAnswerKey
 import com.example.data.model.QuizAttempt
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
@@ -37,6 +39,7 @@ import com.example.ui.components.GlowingBorderCard
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.GoldGlow
 import com.example.ui.theme.OrangeFlame
+import com.example.ui.viewmodel.PomodoroUiState
 import com.example.ui.viewmodel.UiState
 
 @Composable
@@ -45,6 +48,10 @@ fun ChallengesScreen(
     userRole: UserRole,
     userProfile: UserProfile?,
     funPrefs: UserPreferences,
+    pomodoroState: PomodoroUiState = PomodoroUiState(),
+    onTogglePomodoroRun: () -> Unit = {},
+    onResetPomodoro: () -> Unit = {},
+    onSwitchPomodoroPhase: (Boolean) -> Unit = {},
     quizzesState: UiState<List<Quiz>>,
     attemptsState: UiState<List<QuizAttempt>>,
     coursesState: UiState<List<Course>>,
@@ -72,10 +79,15 @@ fun ChallengesScreen(
     onResetCancelledAttempt: (QuizAttempt) -> Unit,
     onGradeAttempt: (QuizAttempt) -> Unit,
     onLoadQuizImage: suspend (Quiz) -> ByteArray?,
-    onQuizActiveChanged: (Boolean) -> Unit = {}
+    onFetchAnswerKey: suspend (String) -> Result<QuizAnswerKey> = { Result.failure(IllegalStateException()) },
+    onQuizActiveChanged: (Boolean) -> Unit = {},
+    initialSubTab: Int = 0
 ) {
     val strings = LocalAppStrings.current
-    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0 = 12h Challenge, 1 = Quizzes
+    var subTab by rememberSaveable { mutableIntStateOf(initialSubTab) } // 0 = 12h Challenge, 1 = Quizzes
+    LaunchedEffect(initialSubTab) {
+        subTab = initialSubTab
+    }
 
     Column(
         modifier = Modifier
@@ -140,6 +152,10 @@ fun ChallengesScreen(
         if (subTab == 0) {
             ForFunSectionView(
                 funPrefs = funPrefs,
+                pomodoroState = pomodoroState,
+                onTogglePomodoroRun = onTogglePomodoroRun,
+                onResetPomodoro = onResetPomodoro,
+                onSwitchPomodoroPhase = onSwitchPomodoroPhase,
                 onStartOrSyncFunRound = onStartOrSyncFunRound,
                 onRecordFunAnswer = onRecordFunAnswer
             )
@@ -159,6 +175,7 @@ fun ChallengesScreen(
                 onResetCancelledAttempt = onResetCancelledAttempt,
                 onGradeAttempt = onGradeAttempt,
                 onLoadQuizImage = onLoadQuizImage,
+                onFetchAnswerKey = onFetchAnswerKey,
                 onQuizActiveChanged = onQuizActiveChanged
             )
         }

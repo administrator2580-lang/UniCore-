@@ -65,10 +65,30 @@ object UniCoreNotificationManager {
         }
     }
 
+    const val EXTRA_TARGET_ROUTE = "extra_target_route"
+    const val EXTRA_TARGET_ENTITY_ID = "extra_target_entity_id"
+
     fun playChimePreview(context: Context) {
         runCatching {
-            val ringtone = RingtoneManager.getRingtone(context, customSoundUri(context))
-            ringtone?.play()
+            val mp = android.media.MediaPlayer.create(context.applicationContext, R.raw.unicore_chime)
+            if (mp != null) {
+                mp.setOnCompletionListener { player ->
+                    runCatching { player.release() }
+                }
+                mp.setOnErrorListener { player, _, _ ->
+                    runCatching { player.release() }
+                    true
+                }
+                mp.start()
+            } else {
+                val ringtone = RingtoneManager.getRingtone(context, customSoundUri(context))
+                ringtone?.play()
+            }
+        }.onFailure {
+            runCatching {
+                val ringtone = RingtoneManager.getRingtone(context, customSoundUri(context))
+                ringtone?.play()
+            }
         }
     }
 
@@ -89,7 +109,9 @@ object UniCoreNotificationManager {
         notificationIdKey: String,
         title: String,
         body: String,
-        soundEnabled: Boolean = true
+        soundEnabled: Boolean = true,
+        targetRoute: String = "",
+        targetEntityId: String = ""
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -102,7 +124,13 @@ object UniCoreNotificationManager {
         ensureChannel(context)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (targetRoute.isNotBlank()) {
+                putExtra(EXTRA_TARGET_ROUTE, targetRoute)
+            }
+            if (targetEntityId.isNotBlank()) {
+                putExtra(EXTRA_TARGET_ENTITY_ID, targetEntityId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -175,5 +203,71 @@ object UniCoreNotificationManager {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return
         runCatching { alarmManager.cancel(pi) }
+    }
+
+    fun schedulePomodoroEndAlarm(
+        context: Context,
+        endAtMillis: Long,
+        isFocusPhase: Boolean,
+        title: String,
+        body: String
+    ) {
+        if (endAtMillis <= System.currentTimeMillis()) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, PomodoroAlarmReceiver::class.java).apply {
+            action = PomodoroAlarmReceiver.ACTION_POMODORO_FINISHED
+            putExtra(PomodoroAlarmReceiver.EXTRA_TITLE, title)
+            putExtra(PomodoroAlarmReceiver.EXTRA_BODY, body)
+            putExtra(PomodoroAlarmReceiver.EXTRA_PHASE_TAG, if (isFocusPhase) "focus" else "break")
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            "unicore_pomodoro_alarm".hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endAtMillis, pi)
+        }
+    }
+
+    fun cancelPomodoroEndAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, PomodoroAlarmReceiver::class.java).apply {
+            action = PomodoroAlarmReceiver.ACTION_POMODORO_FINISHED
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            "unicore_pomodoro_alarm".hashCode(),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        runCatching { alarmManager.cancel(pi) }
+    }
+
+    fun scheduleChallengeCycleAlarm(
+        context: Context,
+        nextCycleAtMillis: Long,
+        nextRoundId: Long,
+        title: String,
+        body: String
+    ) {
+        if (nextCycleAtMillis <= System.currentTimeMillis()) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, PomodoroAlarmReceiver::class.java).apply {
+            action = PomodoroAlarmReceiver.ACTION_CHALLENGE_CYCLE
+            putExtra(PomodoroAlarmReceiver.EXTRA_TITLE, title)
+            putExtra(PomodoroAlarmReceiver.EXTRA_BODY, body)
+            putExtra(PomodoroAlarmReceiver.EXTRA_ROUND_ID, nextRoundId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            "unicore_challenge_cycle_alarm".hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextCycleAtMillis, pi)
+        }
     }
 }

@@ -850,6 +850,46 @@ function registerIpcHandlers() {
 async function createWindow() {
   session.defaultSession.setUserAgent(sanitizeUserAgent(session.defaultSession.getUserAgent()));
 
+  const isAllowedMediaOrigin = (rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ''));
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === 'meet.jit.si' ||
+        host.endsWith('.jit.si')
+      );
+    } catch {
+      return false;
+    }
+  };
+  const allowedMediaPermissions = new Set([
+    'media',
+    'mediaKeySystem',
+    'display-capture',
+    'fullscreen',
+    'notifications',
+    'audioCapture',
+    'videoCapture',
+    'clipboard-read',
+    'clipboard-sanitized-write'
+  ]);
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (allowedMediaPermissions.has(permission)) {
+      return isAllowedMediaOrigin(requestingOrigin || webContents?.getURL?.());
+    }
+    return false;
+  });
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (allowedMediaPermissions.has(permission)) {
+      const origin = details?.requestingUrl || details?.securityOrigin || webContents?.getURL?.();
+      callback(isAllowedMediaOrigin(origin));
+      return;
+    }
+    callback(false);
+  });
+
   const iconCandidates = [
     path.join(__dirname, 'dist', 'assets', 'icon.png'),
     path.join(__dirname, 'resources', 'icon.png')

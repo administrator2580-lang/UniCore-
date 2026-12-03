@@ -80,13 +80,15 @@ fun AccountsManagementCard(
     onUpdateDoctorScope: (UserProfile, List<String>, List<String>, List<String>) -> Unit = { _, _, _, _ -> },
     onDemoteDoctor: (String) -> Unit = {},
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
-    onTimedBanUser: (UserProfile, Long, String) -> Unit
+    onTimedBanUser: (UserProfile, Long, String) -> Unit,
+    onDeleteUser: (UserProfile) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
     var showInviteDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var banTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var deleteTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var doctorScopeTargetUser by remember { mutableStateOf<UserProfile?>(null) }
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
@@ -469,6 +471,20 @@ fun AccountsManagementCard(
                                         }
                                     }
                                 }
+
+                                if (currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId) {
+                                    OutlinedButton(
+                                        onClick = { deleteTargetUser = user },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier.testTag("delete_account_${user.userId}")
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(strings.deleteAccountAction)
+                                    }
+                                }
                             }
                         }
                     }
@@ -516,6 +532,44 @@ fun AccountsManagementCard(
             onConfirm = { minutes, reason ->
                 onTimedBanUser(targetBan, minutes, reason)
                 banTargetUser = null
+            }
+        )
+    }
+
+    val targetDelete = deleteTargetUser
+    if (targetDelete != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTargetUser = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(strings.deleteAccountConfirmTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${targetDelete.displayName} (${targetDelete.role})", fontWeight = FontWeight.Bold)
+                    Text(strings.deleteAccountConfirmBody)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteUser(targetDelete)
+                        deleteTargetUser = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_account")
+                ) {
+                    Text(strings.deleteAccountAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetUser = null }) {
+                    Text(strings.cancelAction)
+                }
             }
         )
     }

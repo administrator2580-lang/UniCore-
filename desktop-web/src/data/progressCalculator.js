@@ -1,11 +1,15 @@
-import { hasDoctorScope, matchesStudentScope } from './firestoreService';
+import { hasDoctorScope, matchesDoctorScope, matchesStudentScope } from './firestoreService';
 
 export function computeStudentProgress({
   studentProfile,
   allCourses = [],
   allAssignments = [],
+  allSubmissions = [],
   allQuizzes = [],
   allAttempts = [],
+  allLectures = [],
+  allLectureAttendances = [],
+  doctorProfile = null,
   filterCourseId = null,
   nowMs = Date.now()
 }) {
@@ -18,19 +22,28 @@ export function computeStudentProgress({
       totalAssignments: 0,
       followedLectures: 0,
       totalLectures: 0,
+      attendedLiveLectures: 0,
+      totalLiveLectures: 0,
       overdueAssignments: 0,
       avgQuizScore: null,
+      avgAssignmentPct: null,
       isAtRisk: false,
       scopedCourses: [],
       scopedAssignments: [],
       scopedQuizzes: [],
-      studentAttempts: []
+      scopedLectures: [],
+      studentAttempts: [],
+      studentSubmissions: [],
+      studentAttendances: []
     };
   }
+
+  const restrictToDoctor = Boolean(doctorProfile && hasDoctorScope(doctorProfile));
 
   const scopedCourses = allCourses.filter(
     (c) =>
       matchesStudentScope(studentProfile, 'STUDENT', c) &&
+      (!restrictToDoctor || matchesDoctorScope(doctorProfile, c)) &&
       (!filterCourseId || c.id === filterCourseId)
   );
 
@@ -39,6 +52,7 @@ export function computeStudentProgress({
     return (
       personalOrCourse &&
       matchesStudentScope(studentProfile, 'STUDENT', a) &&
+      (!restrictToDoctor || matchesDoctorScope(doctorProfile, a)) &&
       (!filterCourseId || a.courseId === filterCourseId)
     );
   });
@@ -46,7 +60,15 @@ export function computeStudentProgress({
   const scopedQuizzes = allQuizzes.filter(
     (q) =>
       matchesStudentScope(studentProfile, 'STUDENT', q) &&
+      (!restrictToDoctor || matchesDoctorScope(doctorProfile, q)) &&
       (!filterCourseId || q.courseId === filterCourseId)
+  );
+
+  const scopedLectures = allLectures.filter(
+    (lec) =>
+      matchesStudentScope(studentProfile, 'STUDENT', lec) &&
+      (!restrictToDoctor || matchesDoctorScope(doctorProfile, lec)) &&
+      (!filterCourseId || lec.courseId === filterCourseId)
   );
 
   const completedSet = new Set(
@@ -55,26 +77,47 @@ export function computeStudentProgress({
   const watchedSet = new Set(
     Array.isArray(studentProfile.watchedLectureIds) ? studentProfile.watchedLectureIds : []
   );
-  const scopedQuizIds = new Set(scopedQuizzes.map((q) => q.id));
 
+  const scopedAssignmentIds = new Set(scopedAssignments.map((a) => a.id));
+  const studentSubmissions = allSubmissions.filter(
+    (s) => s.userId === studentProfile.userId && scopedAssignmentIds.has(s.assignmentId)
+  );
+  const submittedAssignmentIds = new Set(studentSubmissions.map((s) => s.assignmentId));
+
+  const scopedQuizIds = new Set(scopedQuizzes.map((q) => q.id));
   const studentAttempts = allAttempts.filter(
     (a) =>
       a.userId === studentProfile.userId &&
       a.status !== 'CANCELLED_VIOLATION' &&
-      (!filterCourseId || scopedQuizIds.has(a.quizId))
+      scopedQuizIds.has(a.quizId)
   );
   const attemptedQuizIds = new Set(studentAttempts.map((a) => a.quizId));
 
+  const scopedLectureIds = new Set(scopedLectures.map((l) => l.id));
+  const studentAttendances = allLectureAttendances.filter(
+    (att) => att.userId === studentProfile.userId && scopedLectureIds.has(att.lectureId)
+  );
+  const attendedLectureIds = new Set(studentAttendances.map((att) => att.lectureId));
+
   const followedLectures = scopedCourses.filter((c) => watchedSet.has(c.id)).length;
-  const completedAssignments = scopedAssignments.filter((a) => completedSet.has(a.id)).length;
+  const attendedLiveLectures = scopedLectures.filter((l) => attendedLectureIds.has(l.id)).length;
+  const completedAssignments = scopedAssignments.filter(
+    (a) => completedSet.has(a.id) || submittedAssignmentIds.has(a.id)
+  ).length;
   const solvedQuizzes = scopedQuizzes.filter((q) => attemptedQuizIds.has(q.id)).length;
 
   const overdueAssignments = scopedAssignments.filter(
-    (a) => !completedSet.has(a.id) && Number(a.dueAtMillis) > 0 && Number(a.dueAtMillis) < nowMs
+    (a) =>
+      !completedSet.has(a.id) &&
+      !submittedAssignmentIds.has(a.id) &&
+      Number(a.dueAtMillis) > 0 &&
+      Number(a.dueAtMillis) < nowMs
   ).length;
 
-  const totalUnits = scopedCourses.length + scopedAssignments.length + scopedQuizzes.length;
-  const doneUnits = followedLectures + completedAssignments + solvedQuizzes;
+  const totalUnits =
+    scopedCourses.length + scopedAssignments.length + scopedQuizzes.length + scopedLectures.length;
+  const doneUnits =
+    followedLectures + completedAssignments + solvedQuizzes + attendedLiveLectures;
   const overallPct =
     totalUnits > 0 ? Math.max(0, Math.min(100, Math.round((doneUnits / totalUnits) * 100))) : 0;
 
@@ -82,6 +125,17 @@ export function computeStudentProgress({
   const avgQuizScore =
     gradedScores.length > 0
       ? Math.round(gradedScores.reduce((acc, s) => acc + s, 0) / gradedScores.length)
+      : null;
+
+  const gradedSubPcts = studentSubmissions
+    .filter((s) => s.status === 'GRADED' && typeof s.score === 'number')
+    .map((s) => {
+      const maxPts = Math.max(1, Number(s.maxPoints) || 100);
+      return Math.max(0, Math.min(100, Math.round((Number(s.score) * 100) / maxPts)));
+    });
+  const avgAssignmentPct =
+    gradedSubPcts.length > 0
+      ? Math.round(gradedSubPcts.reduce((acc, p) => acc + p, 0) / gradedSubPcts.length)
       : null;
 
   const isAtRisk = overdueAssignments > 0 || (totalUnits > 0 && overallPct < 50);
@@ -94,13 +148,19 @@ export function computeStudentProgress({
     totalAssignments: scopedAssignments.length,
     followedLectures,
     totalLectures: scopedCourses.length,
+    attendedLiveLectures,
+    totalLiveLectures: scopedLectures.length,
     overdueAssignments,
     avgQuizScore,
+    avgAssignmentPct,
     isAtRisk,
     scopedCourses,
     scopedAssignments,
     scopedQuizzes,
-    studentAttempts
+    scopedLectures,
+    studentAttempts,
+    studentSubmissions,
+    studentAttendances
   };
 }
 

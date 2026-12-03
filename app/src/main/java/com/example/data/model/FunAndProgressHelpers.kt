@@ -34,6 +34,20 @@ object FunTriviaEngine {
         return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     }
 
+    fun shuffleOptions(question: FunTriviaQuestion, seed: Long): FunTriviaQuestion {
+        val count = minOf(question.optionsAr.size, question.optionsEn.size)
+        if (count <= 1) return question
+        val indices = (0 until count).toMutableList()
+        indices.shuffle(kotlin.random.Random(seed))
+        val safeOriginalCorrect = question.correctIdx.coerceIn(0, count - 1)
+        val newCorrectIdx = indices.indexOf(safeOriginalCorrect).coerceAtLeast(0)
+        return question.copy(
+            optionsAr = indices.map { question.optionsAr[it] },
+            optionsEn = indices.map { question.optionsEn[it] },
+            correctIdx = newCorrectIdx
+        )
+    }
+
     fun selectRoundQuestions(
         roundId: Long,
         count: Int,
@@ -49,10 +63,26 @@ object FunTriviaEngine {
             val h = (q.id.hashCode().toLong() * 1103515245L + roundId * 12345L) and 0x7FFFFFFFL
             h
         }
-        return seeded.take(safeCount) to resetSeen
+        val selected = seeded.take(safeCount).mapIndexed { idx, q ->
+            val optSeed = (roundId * 6364136223846793005L) xor
+                (q.id.hashCode().toLong() * 1442695040888963407L) xor
+                (idx.toLong() + 1L)
+            shuffleOptions(q, optSeed)
+        }
+        return selected to resetSeen
     }
 
-    fun findById(id: String): FunTriviaQuestion? = BANK.firstOrNull { it.id == id }
+    fun findById(id: String, roundId: Long? = null): FunTriviaQuestion? {
+        val base = BANK.firstOrNull { it.id == id } ?: return null
+        return if (roundId != null) {
+            val optSeed = (roundId * 6364136223846793005L) xor
+                (base.id.hashCode().toLong() * 1442695040888963407L) xor
+                (base.optionsEn.size.toLong())
+            shuffleOptions(base, optSeed)
+        } else {
+            base
+        }
+    }
 
     val BANK: List<FunTriviaQuestion> = listOf(
         FunTriviaQuestion("q01", "طاقة متجددة", "Renewable Energy", "أي قانون يربط بين الجهد (V) والتيار (I) والمقاومة (R)؟", "Which law relates Voltage (V), Current (I), and Resistance (R)?", listOf("قانون أوم (V = I×R)", "قانون بويل", "قانون كبلر"), listOf("Ohm's Law (V = I×R)", "Boyle's Law", "Kepler's Law"), 0),

@@ -108,10 +108,11 @@ fun SecurityConsoleScreen(
     onDemoteDoctor: (String) -> Unit = {},
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
+    onDeleteUser: (UserProfile) -> Unit = {},
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?) -> Unit,
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?) -> Unit,
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -523,7 +524,8 @@ fun SecurityConsoleScreen(
                     onUpdateDoctorScope = onUpdateDoctorScope,
                     onDemoteDoctor = onDemoteDoctor,
                     onToggleAccountDisabled = onToggleAccountDisabled,
-                    onTimedBanUser = onTimedBanUser
+                    onTimedBanUser = onTimedBanUser,
+                    onDeleteUser = onDeleteUser
                 )
             }
         }
@@ -636,7 +638,7 @@ fun SecurityConsoleScreen(
 @Composable
 private fun SuperAdminControlsCard(
     settings: SystemSettings,
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?) -> Unit
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?) -> Unit
 ) {
     val strings = LocalAppStrings.current
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
@@ -645,6 +647,14 @@ private fun SuperAdminControlsCard(
     var writeLimitText by remember(settings.dailyWriteLimitPerUser) { mutableStateOf(settings.dailyWriteLimitPerUser.toString()) }
     var tutorialTitle by remember(settings.tutorialVideoTitle) { mutableStateOf(settings.tutorialVideoTitle.orEmpty()) }
     var tutorialUrl by remember(settings.tutorialVideoUrl) { mutableStateOf(settings.tutorialVideoUrl.orEmpty()) }
+    var pomodoroFocusText by remember(settings.pomodoroFocusMinutes) {
+        mutableStateOf(settings.pomodoroFocusMinutes.coerceIn(1L, 180L).toString())
+    }
+    var pomodoroBreakText by remember(settings.pomodoroBreakMinutes) {
+        mutableStateOf(settings.pomodoroBreakMinutes.coerceIn(1L, 60L).toString())
+    }
+    var footerPoweredBy by remember(settings.footerPoweredBy) { mutableStateOf(settings.footerPoweredBy.orEmpty()) }
+    var footerDirectedBy by remember(settings.footerDirectedBy) { mutableStateOf(settings.footerDirectedBy.orEmpty()) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -698,6 +708,27 @@ private fun SuperAdminControlsCard(
                 )
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pomodoroFocusText,
+                    onValueChange = { pomodoroFocusText = it.filter(Char::isDigit).take(3) },
+                    label = { Text(strings.pomodoroFocusMinutesLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("pomodoro_focus_minutes_input")
+                )
+                OutlinedTextField(
+                    value = pomodoroBreakText,
+                    onValueChange = { pomodoroBreakText = it.filter(Char::isDigit).take(2) },
+                    label = { Text(strings.pomodoroBreakMinutesLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("pomodoro_break_minutes_input")
+                )
+            }
+
             OutlinedTextField(
                 value = tutorialTitle,
                 onValueChange = { tutorialTitle = it },
@@ -719,6 +750,28 @@ private fun SuperAdminControlsCard(
                     .testTag("tutorial_video_url_input")
             )
 
+            OutlinedTextField(
+                value = footerPoweredBy,
+                onValueChange = { footerPoweredBy = it },
+                label = { Text(strings.footerPoweredByLabel) },
+                placeholder = { Text("UniCore Academic Platform") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("footer_powered_by_input")
+            )
+
+            OutlinedTextField(
+                value = footerDirectedBy,
+                onValueChange = { footerDirectedBy = it },
+                label = { Text(strings.footerDirectedByLabel) },
+                placeholder = { Text("Faculty & UniCore Engineering") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("footer_directed_by_input")
+            )
+
             Button(
                 onClick = {
                     onUpdateSettings(
@@ -727,7 +780,11 @@ private fun SuperAdminControlsCard(
                         aiEnabled,
                         zeroCostLock,
                         tutorialUrl.trim().ifBlank { null },
-                        tutorialTitle.trim().ifBlank { null }
+                        tutorialTitle.trim().ifBlank { null },
+                        (pomodoroFocusText.toLongOrNull() ?: 25L).coerceIn(1L, 180L),
+                        (pomodoroBreakText.toLongOrNull() ?: 5L).coerceIn(1L, 60L),
+                        footerPoweredBy.trim().ifBlank { null },
+                        footerDirectedBy.trim().ifBlank { null }
                     )
                 },
                 modifier = Modifier
