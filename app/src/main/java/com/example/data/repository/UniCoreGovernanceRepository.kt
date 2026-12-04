@@ -9,6 +9,8 @@ import com.example.data.model.AuditSeverity
 import com.example.data.model.DriveFolderLink
 import com.example.data.model.NotificationCategory
 import com.example.data.model.RoleInvite
+import com.example.data.model.SectionMessageType
+import com.example.data.model.StudentRosterEntry
 import com.example.data.model.StudyChatMessage
 import com.example.data.model.SupportChannel
 import com.example.data.model.SupportMessage
@@ -20,6 +22,8 @@ import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
 import com.example.security.UserValidationException
+import com.example.util.ArabicNormalizer
+import com.example.util.ImportedRosterRow
 import kotlinx.coroutines.flow.combine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -1508,8 +1512,11 @@ class UniCoreGovernanceRepository(
         zeroCostLockActive: Boolean,
         tutorialVideoUrl: String? = null,
         tutorialVideoTitle: String? = null,
+        scheduleImportUrl: String? = null,
         pomodoroFocusMinutes: Long = 25L,
         pomodoroBreakMinutes: Long = 5L,
+        showAttendanceInProgress: Boolean = true,
+        progressAttendanceWeight: Long = 25L,
         footerDevelopedBy: String? = null,
         footerPoweredBy: String? = null,
         footerDirectedBy: String? = null,
@@ -1517,6 +1524,13 @@ class UniCoreGovernanceRepository(
         creditsPlacements: List<String> = listOf("ALL")
     ): Result<Unit> {
         val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val normalizedScheduleUrl = scheduleImportUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
+            com.example.util.XlsxHelper.normalizeScheduleImportUrl(it)
+        }
+        val cleanScheduleUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedScheduleUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
             is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
@@ -1545,6 +1559,7 @@ class UniCoreGovernanceRepository(
             .take(8)
         val safeFocusMins = pomodoroFocusMinutes.coerceIn(1L, 180L)
         val safeBreakMins = pomodoroBreakMinutes.coerceIn(1L, 60L)
+        val safeAttWeight = progressAttendanceWeight.coerceIn(0L, 60L)
 
         val docPath = "system_settings/global"
         return try {
@@ -1556,6 +1571,8 @@ class UniCoreGovernanceRepository(
                 "zeroCostLockActive" to zeroCostLockActive,
                 "pomodoroFocusMinutes" to safeFocusMins,
                 "pomodoroBreakMinutes" to safeBreakMins,
+                "showAttendanceInProgress" to showAttendanceInProgress,
+                "progressAttendanceWeight" to safeAttWeight,
                 "creditsTypewriterEnabled" to creditsTypewriterEnabled,
                 "creditsPlacements" to cleanPlacements,
                 "updatedBy" to uid,
@@ -1563,6 +1580,7 @@ class UniCoreGovernanceRepository(
             )
             updates["tutorialVideoUrl"] = cleanTutorialUrl ?: FieldValue.delete()
             updates["tutorialVideoTitle"] = cleanTutorialTitle ?: FieldValue.delete()
+            updates["scheduleImportUrl"] = cleanScheduleUrl ?: FieldValue.delete()
             updates["footerDevelopedBy"] = cleanDevelopedBy ?: FieldValue.delete()
             updates["footerPoweredBy"] = cleanPoweredBy ?: FieldValue.delete()
             updates["footerDirectedBy"] = cleanDirectedBy ?: FieldValue.delete()
@@ -1573,7 +1591,7 @@ class UniCoreGovernanceRepository(
                 action = if (cleanTutorialUrl != null) "TUTORIAL_UPDATED" else "SETTINGS_CHANGED",
                 severity = AuditSeverity.HIGH,
                 targetPath = docPath,
-                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, lock=$zeroCostLockActive"
+                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, attWeight=${safeAttWeight}%"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1582,6 +1600,268 @@ class UniCoreGovernanceRepository(
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
+    }
+
+    // --- Student Roster Management & Super Admin Placement Editing ---
+
+    fun observeStudentRoster(): Flow<List<StudentRosterEntry>> = flow {
+        val uid = requireUserId()
+        val path = "student_roster"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StudentRosterEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.studentCode }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun upsertRosterEntry(
+        rawStudentCode: String,
+        rawStudentName: String,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        sectionName: String? = null
+    ): Result<Unit> {
+        val code = ArabicNormalizer.normalizeStudentCode(rawStudentCode)
+        if (code.length < 2 || code.length > 40) {
+            return Result.failure(UserValidationException("كود الطالب يجب أن يتكون من حرفين أو رقمين على الأقل."))
+        }
+        val cleanName = when (val r = InputValidator.validateBoundedText(rawStudentName, "Student Name", 2, 80)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val normName = ArabicNormalizer.normalizeArabicName(cleanName).take(100)
+        if (normName.length < 2) {
+            return Result.failure(UserValidationException("أدخل اسم الطالب بشكل صحيح."))
+        }
+        val docPath = "student_roster/$code"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("student_roster").document(code)
+            val existing = runCatching { ref.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                val updates = mutableMapOf<String, Any>(
+                    "studentName" to cleanName,
+                    "normalizedName" to normName,
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                updates["departmentId"] = departmentId?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                updates["departmentName"] = departmentName?.let { InputValidator.sanitizeText(it).take(80) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                updates["academicYear"] = academicYear?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                updates["sectionName"] = sectionName?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                ref.update(updates).await()
+            } else {
+                val payload = mutableMapOf<String, Any>(
+                    "studentCode" to code,
+                    "studentName" to cleanName,
+                    "normalizedName" to normName,
+                    "updatedBy" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
+                if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
+                if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
+                if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
+                ref.set(payload).await()
+            }
+            logAuditEvent(
+                action = "ROSTER_IMPORTED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Saved roster student $code ($cleanName)."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun bulkImportRoster(
+        rows: List<ImportedRosterRow>,
+        departments: List<AcademicDepartment>
+    ): Result<Int> {
+        if (rows.isEmpty()) {
+            return Result.failure(UserValidationException("الملف فارغ أو لا يحتوي على أعمدة (كود الطالب، اسم الطالب)."))
+        }
+        return try {
+            val uid = requireUserId()
+            var imported = 0
+            val chunks = rows.chunked(350)
+            for (batchRows in chunks) {
+                val batch = db.batch()
+                for (row in batchRows) {
+                    val ref = db.collection("student_roster").document(row.studentCode)
+                    val snap = runCatching { ref.get().await() }.getOrNull()
+                    val matchedDept = row.departmentName?.let { dName ->
+                        val normD = ArabicNormalizer.normalizeArabicName(dName)
+                        departments.firstOrNull { ArabicNormalizer.normalizeArabicName(it.name) == normD }
+                    }
+                    if (snap != null && snap.exists()) {
+                        val updates = mutableMapOf<String, Any>(
+                            "studentName" to row.studentName.take(80),
+                            "normalizedName" to row.normalizedName.take(100),
+                            "updatedBy" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (matchedDept != null) updates["departmentId"] = matchedDept.id
+                        if (!row.departmentName.isNullOrBlank()) updates["departmentName"] = row.departmentName.take(80)
+                        if (!row.academicYear.isNullOrBlank()) updates["academicYear"] = row.academicYear.take(40)
+                        if (!row.sectionName.isNullOrBlank()) updates["sectionName"] = row.sectionName.take(40)
+                        batch.update(ref, updates)
+                    } else {
+                        val payload = mutableMapOf<String, Any>(
+                            "studentCode" to row.studentCode,
+                            "studentName" to row.studentName.take(80),
+                            "normalizedName" to row.normalizedName.take(100),
+                            "updatedBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (matchedDept != null) payload["departmentId"] = matchedDept.id
+                        if (!row.departmentName.isNullOrBlank()) payload["departmentName"] = row.departmentName.take(80)
+                        if (!row.academicYear.isNullOrBlank()) payload["academicYear"] = row.academicYear.take(40)
+                        if (!row.sectionName.isNullOrBlank()) payload["sectionName"] = row.sectionName.take(40)
+                        batch.set(ref, payload)
+                    }
+                    imported++
+                }
+                batch.commit().await()
+            }
+            logAuditEvent(
+                action = "ROSTER_IMPORTED",
+                severity = AuditSeverity.INFO,
+                targetPath = "student_roster",
+                details = "Imported/updated $imported student roster records."
+            )
+            Result.success(imported)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "student_roster")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unlinkRosterClaim(studentCode: String): Result<Unit> {
+        val code = ArabicNormalizer.normalizeStudentCode(studentCode)
+        val docPath = "student_roster/$code"
+        return try {
+            val uid = requireUserId()
+            db.collection("student_roster").document(code).update(
+                mapOf(
+                    "claimedByUid" to FieldValue.delete(),
+                    "claimedAtMillis" to FieldValue.delete(),
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRosterEntry(studentCode: String): Result<Unit> {
+        val code = ArabicNormalizer.normalizeStudentCode(studentCode)
+        val docPath = "student_roster/$code"
+        return try {
+            requireUserId()
+            db.collection("student_roster").document(code).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStudentPlacementAsSuperAdmin(
+        targetUser: UserProfile,
+        departmentId: String?,
+        departmentName: String,
+        academicYear: String,
+        sectionName: String,
+        studentCode: String?
+    ): Result<Unit> {
+        val cleanUid = when (val r = InputValidator.validateId(targetUser.userId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val cleanDept = when (val r = InputValidator.validateBoundedText(departmentName, "Department", 2, 80)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val cleanYear = when (val r = InputValidator.validateBoundedText(academicYear, "Academic Year", 1, 40)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val cleanSec = when (val r = InputValidator.validateBoundedText(sectionName, "Section", 1, 40)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val cleanCode = studentCode?.trim()?.takeIf { it.isNotBlank() }?.let {
+            ArabicNormalizer.normalizeStudentCode(it).takeIf { c -> c.length in 2..40 }
+                ?: return Result.failure(UserValidationException("كود الطالب غير صالح."))
+        }
+        val docPath = "users/$cleanUid"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "departmentName" to cleanDept,
+                "academicYear" to cleanYear,
+                "sectionName" to cleanSec,
+                "placementCompleted" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["departmentId"] = departmentId?.takeIf { it.isNotBlank() } ?: ""
+            updates["studentCode"] = cleanCode ?: FieldValue.delete()
+
+            db.collection("users").document(cleanUid).update(updates).await()
+
+            logAuditEvent(
+                action = "USER_PLACEMENT_UPDATED",
+                severity = AuditSeverity.HIGH,
+                targetPath = docPath,
+                details = "Super Admin updated placement for ${targetUser.displayName}: $cleanDept / $cleanYear / $cleanSec (code=${cleanCode ?: "-"})."
+            )
+            sendNotification(
+                title = "تحديث البيانات الأكاديمية",
+                body = "تم تحديث بياناتك الدراسية بواسطة السوبر أدمن: $cleanDept — $cleanYear — $cleanSec",
+                category = NotificationCategory.ROLE,
+                targetUid = cleanUid
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUserEmailForReport(uid: String): String? {
+        if (uid.isBlank()) return null
+        return runCatching {
+            db.collection("users").document(uid).collection("private").document("pii").get().await()
+                .getString("email")
+                ?.takeIf { it.contains("@") && !it.endsWith("@unicore.edu") }
+        }.getOrNull()
     }
 
     suspend fun logAuditEvent(

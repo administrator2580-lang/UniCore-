@@ -103,6 +103,7 @@ data class UserProfile(
     val departmentName: String? = null,
     val academicYear: String? = null,
     val sectionName: String? = null,
+    val studentCode: String? = null,
     val placementCompleted: Boolean = false,
     val favoriteCourseIds: List<String> = emptyList(),
     val completedAssignmentIds: List<String> = emptyList(),
@@ -134,6 +135,9 @@ data class SystemSettings(
     val footerDirectedBy: String? = null,
     val creditsTypewriterEnabled: Boolean = true,
     val creditsPlacements: List<String> = listOf("ALL"),
+    val scheduleImportUrl: String? = null,
+    val showAttendanceInProgress: Boolean = true,
+    val progressAttendanceWeight: Long = 25L,
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -382,6 +386,75 @@ data class LectureAttendance(
     val year: String? = null,
     val section: String? = null,
     val joinedAtMillis: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StudentRosterEntry(
+    @DocumentId val id: String = "",
+    val studentCode: String = "",
+    val studentName: String = "",
+    val normalizedName: String = "",
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String? = null,
+    val sectionName: String? = null,
+    val claimedByUid: String? = null,
+    val claimedAtMillis: Long = 0L,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AttendanceSession(
+    @DocumentId val id: String = "",
+    val courseId: String = "",
+    val courseName: String = "",
+    val lectureId: String? = null,
+    val scheduleItemId: String? = null,
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String = "ALL",
+    val sectionName: String = "ALL",
+    val sessionDateKey: String = "",
+    val hostUid: String = "",
+    val hostName: String = "",
+    val hostEmail: String? = null,
+    val status: String = "active",
+    val activeToken: String = "",
+    val previousToken: String? = null,
+    val tokenSeq: Long = 1L,
+    val tokenExpiresAtMillis: Long = 0L,
+    val startedAtMillis: Long = 0L,
+    val endedAtMillis: Long? = null,
+    val attendanceCount: Long = 0L,
+    val archiveReportName: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AttendanceRecord(
+    @DocumentId val id: String = "",
+    val sessionId: String = "",
+    val courseId: String = "",
+    val courseName: String = "",
+    val userId: String = "",
+    val studentName: String = "",
+    val studentCode: String = "",
+    val departmentName: String? = null,
+    val academicYear: String = "ALL",
+    val sectionName: String = "ALL",
+    val checkInMillis: Long = 0L,
+    val status: String = "PRESENT",
+    val scannedToken: String? = null,
+    val deviceId: String? = null,
+    val recordedByUid: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep

@@ -6,10 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
+  Edit3,
+  FileSpreadsheet,
   Globe,
   GraduationCap,
   Headset,
   Image as ImageIcon,
+  Link2Off,
   Lock,
   LogOut,
   Moon,
@@ -23,6 +27,7 @@ import {
   Sun,
   SunMoon,
   Trash2,
+  Upload,
   UserPlus,
   Users,
   Volume2,
@@ -34,6 +39,8 @@ import {
   saveFirebaseOverrideConfig
 } from '../firebase/config';
 import {
+  bulkImportRoster,
+  deleteRosterEntry,
   deleteSupportMessage,
   deleteUserAccountAsSuperAdmin,
   demoteAdminToStudent,
@@ -49,9 +56,17 @@ import {
   sendSupportMessage,
   setUserAccountDisabled,
   setUserTimedBan,
+  unlinkRosterClaim,
   updateDoctorScope,
-  updateSystemSettingsAsSuperAdmin
+  updateStudentPlacementAsSuperAdmin,
+  updateSystemSettingsAsSuperAdmin,
+  upsertRosterEntry
 } from '../data/firestoreService';
+import {
+  downloadRosterTemplateXlsx,
+  parseRosterRows,
+  readSpreadsheetFile
+} from '../utils/excelUtils';
 /* global __UNICORE_IS_PROD__ */
 import { safeUserErrorMessage } from '../security/validators';
 
@@ -76,6 +91,7 @@ export default function AccountConsoleView({
   departments = [],
   courses = [],
   usersDirectory,
+  studentRoster = [],
   roleInvites,
   supportMessages,
   auditLogs,
@@ -89,10 +105,14 @@ export default function AccountConsoleView({
   const [replyingTo, setReplyingTo] = useState(null);
   const [banTargetUser, setBanTargetUser] = useState(null);
   const [doctorScopeTarget, setDoctorScopeTarget] = useState(null); // { user, mode: 'PROMOTE' | 'EDIT' }
+  const [placementEditTarget, setPlacementEditTarget] = useState(null);
   const [deleteTargetUser, setDeleteTargetUser] = useState(null);
   const [zoomImageUrl, setZoomImageUrl] = useState(null);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [userSearch, setUserSearch] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterModalEntry, setRosterModalEntry] = useState(null); // null | {} | existingEntry
+  const [importingRoster, setImportingRoster] = useState(false);
 
   const [aiEnabled, setAiEnabled] = useState(Boolean(systemSettings?.aiEnabled ?? true));
   const [zeroCostLock, setZeroCostLock] = useState(Boolean(systemSettings?.zeroCostLockActive ?? false));
@@ -100,11 +120,18 @@ export default function AccountConsoleView({
   const [writeCap, setWriteCap] = useState(String(systemSettings?.dailyWriteLimitPerUser || 100));
   const [tutorialVideoTitle, setTutorialVideoTitle] = useState(systemSettings?.tutorialVideoTitle || '');
   const [tutorialVideoUrl, setTutorialVideoUrl] = useState(systemSettings?.tutorialVideoUrl || '');
+  const [scheduleImportUrl, setScheduleImportUrl] = useState(systemSettings?.scheduleImportUrl || '');
   const [pomodoroFocusMinutes, setPomodoroFocusMinutes] = useState(
     String(systemSettings?.pomodoroFocusMinutes || 25)
   );
   const [pomodoroBreakMinutes, setPomodoroBreakMinutes] = useState(
     String(systemSettings?.pomodoroBreakMinutes || 5)
+  );
+  const [showAttendanceInProgress, setShowAttendanceInProgress] = useState(
+    systemSettings?.showAttendanceInProgress !== false
+  );
+  const [progressAttendanceWeight, setProgressAttendanceWeight] = useState(
+    String(systemSettings?.progressAttendanceWeight ?? 25)
   );
   const [footerDevelopedBy, setFooterDevelopedBy] = useState(systemSettings?.footerDevelopedBy || '');
   const [footerPoweredBy, setFooterPoweredBy] = useState(systemSettings?.footerPoweredBy || '');
@@ -125,8 +152,11 @@ export default function AccountConsoleView({
     setWriteCap(String(systemSettings?.dailyWriteLimitPerUser || 100));
     setTutorialVideoTitle(systemSettings?.tutorialVideoTitle || '');
     setTutorialVideoUrl(systemSettings?.tutorialVideoUrl || '');
+    setScheduleImportUrl(systemSettings?.scheduleImportUrl || '');
     setPomodoroFocusMinutes(String(systemSettings?.pomodoroFocusMinutes || 25));
     setPomodoroBreakMinutes(String(systemSettings?.pomodoroBreakMinutes || 5));
+    setShowAttendanceInProgress(systemSettings?.showAttendanceInProgress !== false);
+    setProgressAttendanceWeight(String(systemSettings?.progressAttendanceWeight ?? 25));
     setFooterDevelopedBy(systemSettings?.footerDevelopedBy || '');
     setFooterPoweredBy(systemSettings?.footerPoweredBy || '');
     setFooterDirectedBy(systemSettings?.footerDirectedBy || '');
@@ -168,8 +198,45 @@ export default function AccountConsoleView({
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     if (!q) return usersDirectory;
-    return usersDirectory.filter((u) => String(u.displayName || '').toLowerCase().includes(q));
+    return usersDirectory.filter(
+      (u) =>
+        String(u.displayName || '').toLowerCase().includes(q) ||
+        String(u.studentCode || '').toLowerCase().includes(q)
+    );
   }, [usersDirectory, userSearch]);
+
+  const filteredRoster = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    if (!q) return studentRoster;
+    return studentRoster.filter(
+      (r) =>
+        String(r.studentCode || '').toLowerCase().includes(q) ||
+        String(r.studentName || '').toLowerCase().includes(q) ||
+        String(r.sectionName || '').toLowerCase().includes(q)
+    );
+  }, [studentRoster, rosterSearch]);
+
+  const handleImportRosterFile = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.xlsx,.xls,.csv';
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      setImportingRoster(true);
+      try {
+        const rawRows = await readSpreadsheetFile(f);
+        const parsed = parseRosterRows(rawRows);
+        const count = await bulkImportRoster(db, auth, parsed, departments);
+        onShowToast(`${strings.rosterManagementTitle}: ${count}`);
+      } catch (err) {
+        onShowToast(safeUserErrorMessage(err, 'Could not import student roster.'));
+      } finally {
+        setImportingRoster(false);
+      }
+    };
+    input.click();
+  };
 
   const handleToggleDesktopNotifs = async (checked) => {
     if (checked && typeof Notification !== 'undefined' && Notification.permission === 'default') {
@@ -493,10 +560,17 @@ export default function AccountConsoleView({
               >
                 <div className="row-between">
                   <div>
-                    <div style={{ fontWeight: 700 }}>{u.displayName}</div>
+                    <div style={{ fontWeight: 700 }}>
+                      {u.displayName} {u.studentCode ? <span className="pill pill-tertiary">#{u.studentCode}</span> : null}
+                    </div>
                     <div style={{ color: 'var(--primary)', fontSize: '0.82rem', fontWeight: 600 }}>
                       {rLabel} • AI {u.aiCallsToday || 0} • Sync {u.writesToday || 0}
                     </div>
+                    {(u.departmentName || u.academicYear || u.sectionName) ? (
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                        {[u.departmentName, u.academicYear, u.sectionName].filter(Boolean).join(' • ')}
+                      </div>
+                    ) : null}
                     {isTimedBanned ? (
                       <div style={{ color: 'var(--error)', fontSize: '0.78rem', fontWeight: 600 }}>
                         {strings.bannedUntilLabel}: {new Date(banUntil).toLocaleString()}
@@ -558,17 +632,27 @@ export default function AccountConsoleView({
                     {userRole === 'SUPER_ADMIN' && u.userId !== currentUserId ? (
                       <>
                         {targetNormRole === 'STUDENT' ? (
-                          <button
-                            type="button"
-                            className="btn btn-outlined"
-                            onClick={() =>
-                              promoteUserToAdmin(db, auth, u).catch((e) =>
-                                onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
-                              )
-                            }
-                          >
-                            {strings.promoteToAdmin}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-tonal"
+                              onClick={() => setPlacementEditTarget(u)}
+                            >
+                              <Edit3 size={14} />
+                              <span>{strings.editStudentPlacementAction}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outlined"
+                              onClick={() =>
+                                promoteUserToAdmin(db, auth, u).catch((e) =>
+                                  onShowToast(safeUserErrorMessage(e, 'Could not update role.'))
+                                )
+                              }
+                            >
+                              {strings.promoteToAdmin}
+                            </button>
+                          </>
                         ) : null}
 
                         {targetNormRole !== 'SUPER_ADMIN' ? (
@@ -641,6 +725,110 @@ export default function AccountConsoleView({
               </div>
             );
           })}
+        </div>
+      ) : null}
+
+      {/* Student Code & Name Roster Management (SUPER_ADMIN ONLY) */}
+      {userRole === 'SUPER_ADMIN' ? (
+        <div className="m3-card">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div className="row-gap">
+              <FileSpreadsheet size={20} style={{ color: 'var(--gold)' }} />
+              <h3 style={{ margin: 0 }}>{strings.rosterManagementTitle} ({studentRoster.length})</h3>
+            </div>
+            <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-outlined" onClick={() => downloadRosterTemplateXlsx().catch(() => {})}>
+                <Download size={15} />
+                <span>{strings.downloadRosterTemplateAction}</span>
+              </button>
+              <button type="button" className="btn btn-tonal" disabled={importingRoster} onClick={handleImportRosterFile}>
+                <Upload size={15} />
+                <span>{strings.importRosterAction}</span>
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setRosterModalEntry({})}>
+                <UserPlus size={15} />
+                <span>{strings.addRosterEntryAction}</span>
+              </button>
+            </div>
+          </div>
+
+          {studentRoster.length > 3 ? (
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={16}
+                style={{ position: 'absolute', top: '50%', insetInlineStart: '12px', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }}
+              />
+              <input
+                className="m3-input"
+                style={{ paddingInlineStart: '36px' }}
+                placeholder={strings.searchStudentsHint}
+                value={rosterSearch}
+                onChange={(e) => setRosterSearch(e.target.value)}
+              />
+            </div>
+          ) : null}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '320px', overflowY: 'auto' }}>
+            {filteredRoster.slice(0, 80).map((entry) => {
+              const isClaimed = Boolean(entry.claimedByUid);
+              return (
+                <div
+                  key={entry.studentCode || entry.id}
+                  className="m3-subsurface"
+                  style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700 }}>
+                      {entry.studentName} <span className="pill pill-tertiary">#{entry.studentCode}</span>
+                    </div>
+                    <div className="muted" style={{ fontSize: '0.78rem' }}>
+                      {[entry.departmentName, entry.academicYear, entry.sectionName].filter(Boolean).join(' • ') || strings.unassignedDept}
+                    </div>
+                  </div>
+                  <div className="row-gap">
+                    <span className={`pill ${isClaimed ? 'pill-primary' : 'pill-secondary'}`}>
+                      {isClaimed ? strings.rosterClaimedByLabel : strings.rosterUnclaimedLabel}
+                    </span>
+                    {isClaimed ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={strings.unlinkRosterClaimAction}
+                        onClick={() =>
+                          unlinkRosterClaim(db, auth, entry.studentCode).catch((e) =>
+                            onShowToast(safeUserErrorMessage(e, 'Could not unlink student code.'))
+                          )
+                        }
+                      >
+                        <Link2Off size={15} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={strings.editCourseAction}
+                      onClick={() => setRosterModalEntry(entry)}
+                    >
+                      <Edit3 size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ color: 'var(--error)' }}
+                      title={strings.deleteLabel}
+                      onClick={() =>
+                        deleteRosterEntry(db, entry.studentCode).catch((e) =>
+                          onShowToast(safeUserErrorMessage(e, 'Could not delete roster entry.'))
+                        )
+                      }
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
@@ -730,6 +918,38 @@ export default function AccountConsoleView({
                 onChange={(e) => setPomodoroBreakMinutes(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">{strings.scheduleImportUrlLabel}</label>
+            <input
+              className="m3-input"
+              placeholder="https://docs.google.com/spreadsheets/..."
+              value={scheduleImportUrl}
+              onChange={(e) => setScheduleImportUrl(e.target.value)}
+            />
+          </div>
+
+          <label className="row-between" style={{ cursor: 'pointer' }}>
+            <span>{strings.showAttendanceInProgressLabel}</span>
+            <input
+              type="checkbox"
+              checked={showAttendanceInProgress}
+              onChange={(e) => setShowAttendanceInProgress(e.target.checked)}
+              style={{ width: '18px', height: '18px' }}
+            />
+          </label>
+
+          <div className="field-group">
+            <label className="field-label">{strings.progressAttendanceWeightLabel}</label>
+            <input
+              className="m3-input"
+              type="number"
+              min={0}
+              max={60}
+              value={progressAttendanceWeight}
+              onChange={(e) => setProgressAttendanceWeight(e.target.value)}
+            />
           </div>
 
           <div className="field-group">
@@ -827,8 +1047,11 @@ export default function AccountConsoleView({
                   zeroCostLockActive: zeroCostLock,
                   tutorialVideoTitle,
                   tutorialVideoUrl,
+                  scheduleImportUrl,
                   pomodoroFocusMinutes,
                   pomodoroBreakMinutes,
+                  showAttendanceInProgress,
+                  progressAttendanceWeight,
                   footerDevelopedBy,
                   footerPoweredBy,
                   footerDirectedBy,
@@ -1033,6 +1256,42 @@ export default function AccountConsoleView({
             onClientsUpdated?.(nextClients);
             setShowConnectionModal(false);
             onShowToast(language === 'ARABIC' ? 'تم حفظ إعدادات الربط' : 'Connection settings saved');
+          }}
+        />
+      ) : null}
+
+      {placementEditTarget ? (
+        <EditStudentPlacementModal
+          strings={strings}
+          user={placementEditTarget}
+          departments={departments}
+          onClose={() => setPlacementEditTarget(null)}
+          onSubmit={async (payload) => {
+            try {
+              await updateStudentPlacementAsSuperAdmin(db, auth, placementEditTarget, payload);
+              setPlacementEditTarget(null);
+              onShowToast(strings.savePolicyButton);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not update student placement.'));
+            }
+          }}
+        />
+      ) : null}
+
+      {rosterModalEntry ? (
+        <UpsertRosterModal
+          strings={strings}
+          entry={rosterModalEntry}
+          departments={departments}
+          onClose={() => setRosterModalEntry(null)}
+          onSubmit={async (payload) => {
+            try {
+              await upsertRosterEntry(db, auth, payload);
+              setRosterModalEntry(null);
+              onShowToast(strings.savePolicyButton);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not save student roster record.'));
+            }
           }}
         />
       ) : null}
@@ -1718,6 +1977,163 @@ function ReplySupportModal({ strings, message, onClose, onSubmit }) {
           </button>
           <button type="submit" className="btn btn-primary" disabled={sending || !reply.trim()}>
             {sending ? <span className="spinner" /> : strings.sendAction}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function EditStudentPlacementModal({ strings, user, departments = [], onClose, onSubmit }) {
+  const [deptId, setDeptId] = useState(user?.departmentId || departments[0]?.id || '');
+  const [deptNameInput, setDeptNameInput] = useState(user?.departmentName || departments[0]?.name || '');
+  const [year, setYear] = useState(user?.academicYear || departments[0]?.years?.[0] || '');
+  const [sectionName, setSectionName] = useState(user?.sectionName || '');
+  const [studentCode, setStudentCode] = useState(user?.studentCode || '');
+  const [saving, setSaving] = useState(false);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-panel"
+        style={{ maxWidth: '480px' }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSaving(true);
+          await onSubmit({
+            departmentId: deptId || '',
+            departmentName: deptNameInput,
+            academicYear: year,
+            sectionName,
+            studentCode
+          });
+          setSaving(false);
+        }}
+      >
+        <h3 style={{ margin: 0 }}>{strings.editStudentPlacementAction}: {user?.displayName}</h3>
+        <div className="field-group">
+          <label className="field-label">{strings.studentCodeLabel}</label>
+          <input className="m3-input" value={studentCode} onChange={(e) => setStudentCode(e.target.value)} />
+        </div>
+        {departments.length > 0 ? (
+          <div className="field-group">
+            <label className="field-label">{strings.selectDepartmentLabel}</label>
+            <select
+              className="m3-input"
+              value={deptId}
+              onChange={(e) => {
+                const chosen = departments.find((d) => d.id === e.target.value);
+                setDeptId(e.target.value);
+                if (chosen) {
+                  setDeptNameInput(chosen.name);
+                  if (chosen.years?.length && !chosen.years.includes(year)) {
+                    setYear(chosen.years[0]);
+                  }
+                }
+              }}
+            >
+              <option value="">{strings.unassignedDept}</option>
+              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+        ) : (
+          <div className="field-group">
+            <label className="field-label">{strings.departmentNameLabel}</label>
+            <input className="m3-input" value={deptNameInput} onChange={(e) => setDeptNameInput(e.target.value)} required />
+          </div>
+        )}
+        <div className="row-gap">
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.selectYearLabel}</label>
+            <input className="m3-input" value={year} onChange={(e) => setYear(e.target.value)} required />
+          </div>
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.sectionLabel}</label>
+            <input className="m3-input" value={sectionName} onChange={(e) => setSectionName(e.target.value)} required />
+          </div>
+        </div>
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? <span className="spinner" /> : strings.savePolicyButton}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function UpsertRosterModal({ strings, entry, departments = [], onClose, onSubmit }) {
+  const isEdit = Boolean(entry?.studentCode);
+  const [studentCode, setStudentCode] = useState(entry?.studentCode || '');
+  const [studentName, setStudentName] = useState(entry?.studentName || '');
+  const [deptId, setDeptId] = useState(entry?.departmentId || departments[0]?.id || '');
+  const [deptName, setDeptName] = useState(entry?.departmentName || departments[0]?.name || '');
+  const [academicYear, setAcademicYear] = useState(entry?.academicYear || departments[0]?.years?.[0] || '');
+  const [sectionName, setSectionName] = useState(entry?.sectionName || '');
+  const [saving, setSaving] = useState(false);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-panel"
+        style={{ maxWidth: '480px' }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSaving(true);
+          await onSubmit({
+            studentCode,
+            studentName,
+            departmentId: deptId || null,
+            departmentName: deptName || null,
+            academicYear: academicYear || null,
+            sectionName: sectionName || null
+          });
+          setSaving(false);
+        }}
+      >
+        <h3 style={{ margin: 0 }}>{strings.addRosterEntryAction}</h3>
+        <div className="field-group">
+          <label className="field-label">{strings.studentCodeLabel}</label>
+          <input className="m3-input" value={studentCode} onChange={(e) => setStudentCode(e.target.value)} disabled={isEdit} required />
+        </div>
+        <div className="field-group">
+          <label className="field-label">{strings.fullNameConfirmLabel}</label>
+          <input className="m3-input" value={studentName} onChange={(e) => setStudentName(e.target.value)} required />
+        </div>
+        {departments.length > 0 ? (
+          <div className="field-group">
+            <label className="field-label">{strings.selectDepartmentLabel}</label>
+            <select
+              className="m3-input"
+              value={deptId}
+              onChange={(e) => {
+                const chosen = departments.find((d) => d.id === e.target.value);
+                setDeptId(e.target.value);
+                setDeptName(chosen?.name || '');
+              }}
+            >
+              <option value="">{strings.unassignedDept}</option>
+              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+        ) : null}
+        <div className="row-gap">
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.selectYearLabel}</label>
+            <input className="m3-input" value={academicYear} onChange={(e) => setAcademicYear(e.target.value)} />
+          </div>
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.sectionLabel}</label>
+            <input className="m3-input" value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
+          </div>
+        </div>
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !studentCode.trim() || !studentName.trim()}>
+            {saving ? <span className="spinner" /> : strings.savePolicyButton}
           </button>
         </div>
       </form>

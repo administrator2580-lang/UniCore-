@@ -65,6 +65,7 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.AuditLog
 import com.example.data.model.Course
 import com.example.data.model.RoleInvite
+import com.example.data.model.StudentRosterEntry
 import com.example.data.model.SupportMessage
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
@@ -94,6 +95,7 @@ fun SecurityConsoleScreen(
     supportMessagesState: UiState<List<SupportMessage>>,
     departmentsState: UiState<List<AcademicDepartment>> = UiState.Success(emptyList()),
     coursesState: UiState<List<Course>> = UiState.Success(emptyList()),
+    studentRosterState: UiState<List<StudentRosterEntry>> = UiState.Success(emptyList()),
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetSystemNotifications: (Boolean) -> Unit,
@@ -112,10 +114,16 @@ fun SecurityConsoleScreen(
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
     onDeleteUser: (UserProfile) -> Unit = {},
+    onUpdateStudentPlacement: (UserProfile, String?, String, String, String, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onUpsertRosterEntry: (String, String, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onImportRosterUri: (Uri) -> Unit = {},
+    onDownloadRosterTemplate: () -> Unit = {},
+    onUnlinkRosterClaim: (String) -> Unit = {},
+    onDeleteRosterEntry: (String) -> Unit = {},
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?, String?, Boolean, List<String>) -> Unit,
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit,
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -528,7 +536,23 @@ fun SecurityConsoleScreen(
                     onDemoteDoctor = onDemoteDoctor,
                     onToggleAccountDisabled = onToggleAccountDisabled,
                     onTimedBanUser = onTimedBanUser,
-                    onDeleteUser = onDeleteUser
+                    onDeleteUser = onDeleteUser,
+                    onUpdateStudentPlacement = onUpdateStudentPlacement
+                )
+            }
+        }
+
+        // Student Code Roster Management (SUPER_ADMIN only)
+        if (userRole == UserRole.SUPER_ADMIN) {
+            item {
+                StudentRosterManagementCard(
+                    rosterState = studentRosterState,
+                    departments = departments,
+                    onUpsertRosterEntry = onUpsertRosterEntry,
+                    onImportRosterUri = onImportRosterUri,
+                    onDownloadRosterTemplate = onDownloadRosterTemplate,
+                    onUnlinkRosterClaim = onUnlinkRosterClaim,
+                    onDeleteRosterEntry = onDeleteRosterEntry
                 )
             }
         }
@@ -652,7 +676,7 @@ fun SecurityConsoleScreen(
 @Composable
 private fun SuperAdminControlsCard(
     settings: SystemSettings,
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?, String?, Boolean, List<String>) -> Unit
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit
 ) {
     val strings = LocalAppStrings.current
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
@@ -661,11 +685,18 @@ private fun SuperAdminControlsCard(
     var writeLimitText by remember(settings.dailyWriteLimitPerUser) { mutableStateOf(settings.dailyWriteLimitPerUser.toString()) }
     var tutorialTitle by remember(settings.tutorialVideoTitle) { mutableStateOf(settings.tutorialVideoTitle.orEmpty()) }
     var tutorialUrl by remember(settings.tutorialVideoUrl) { mutableStateOf(settings.tutorialVideoUrl.orEmpty()) }
+    var scheduleImportUrl by remember(settings.scheduleImportUrl) { mutableStateOf(settings.scheduleImportUrl.orEmpty()) }
     var pomodoroFocusText by remember(settings.pomodoroFocusMinutes) {
         mutableStateOf(settings.pomodoroFocusMinutes.coerceIn(1L, 180L).toString())
     }
     var pomodoroBreakText by remember(settings.pomodoroBreakMinutes) {
         mutableStateOf(settings.pomodoroBreakMinutes.coerceIn(1L, 60L).toString())
+    }
+    var showAttendanceInProgress by remember(settings.showAttendanceInProgress) {
+        mutableStateOf(settings.showAttendanceInProgress)
+    }
+    var attendanceWeightText by remember(settings.progressAttendanceWeight) {
+        mutableStateOf(settings.progressAttendanceWeight.coerceIn(0L, 60L).toString())
     }
     var footerDevelopedBy by remember(settings.footerDevelopedBy) { mutableStateOf(settings.footerDevelopedBy.orEmpty()) }
     var footerPoweredBy by remember(settings.footerPoweredBy) { mutableStateOf(settings.footerPoweredBy.orEmpty()) }
@@ -789,6 +820,46 @@ private fun SuperAdminControlsCard(
             )
 
             OutlinedTextField(
+                value = scheduleImportUrl,
+                onValueChange = { scheduleImportUrl = it },
+                label = { Text(strings.scheduleImportUrlLabel) },
+                placeholder = { Text("https://docs.google.com/spreadsheets/...") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("schedule_import_url_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.showAttendanceInProgressLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = showAttendanceInProgress,
+                    onCheckedChange = { showAttendanceInProgress = it },
+                    modifier = Modifier.testTag("show_attendance_progress_switch")
+                )
+            }
+
+            if (showAttendanceInProgress) {
+                OutlinedTextField(
+                    value = attendanceWeightText,
+                    onValueChange = { attendanceWeightText = it.filter(Char::isDigit).take(2) },
+                    label = { Text(strings.progressAttendanceWeightLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("progress_attendance_weight_input")
+                )
+            }
+
+            OutlinedTextField(
                 value = footerDevelopedBy,
                 onValueChange = { footerDevelopedBy = it },
                 label = { Text(strings.footerDevelopedByLabel) },
@@ -879,8 +950,11 @@ private fun SuperAdminControlsCard(
                         zeroCostLock,
                         tutorialUrl.trim().ifBlank { null },
                         tutorialTitle.trim().ifBlank { null },
+                        scheduleImportUrl.trim().ifBlank { null },
                         (pomodoroFocusText.toLongOrNull() ?: 25L).coerceIn(1L, 180L),
                         (pomodoroBreakText.toLongOrNull() ?: 5L).coerceIn(1L, 60L),
+                        showAttendanceInProgress,
+                        (attendanceWeightText.toLongOrNull() ?: 25L).coerceIn(0L, 60L),
                         footerDevelopedBy.trim().ifBlank { null },
                         footerPoweredBy.trim().ifBlank { null },
                         footerDirectedBy.trim().ifBlank { null },

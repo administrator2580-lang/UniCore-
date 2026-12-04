@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayCircle
@@ -96,6 +95,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.Course
 import com.example.data.model.DriveFolderLink
 import com.example.data.model.DriveSyncedFile
@@ -105,7 +106,6 @@ import com.example.data.model.QuizAttempt
 import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
-import com.example.data.model.VerifiedFileRecord
 import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.components.UniCoreCreditsBanner
@@ -123,7 +123,6 @@ fun CoursesScreen(
     departmentsState: UiState<List<AcademicDepartment>>,
     driveFoldersState: UiState<List<DriveFolderLink>>,
     driveFilesState: UiState<List<DriveSyncedFile>>,
-    filesState: UiState<List<VerifiedFileRecord>> = UiState.Success(emptyList()),
     systemSettings: SystemSettings = SystemSettings(),
     isDriveRefreshing: Boolean,
     downloadedDriveFileIds: Set<String> = emptySet(),
@@ -138,8 +137,6 @@ fun CoursesScreen(
     onDeleteCourse: (String) -> Unit,
     onOpenCourseAttachment: (Course) -> Unit,
     onToggleFavoriteCourse: (String) -> Unit = {},
-    onPickVaultFile: (Uri) -> Unit = {},
-    onDeleteVaultFile: (VerifiedFileRecord) -> Unit = {},
     onSaveDepartment: (String?, String, List<String>) -> Unit,
     onDeleteDepartment: (String) -> Unit,
     onLinkDriveFolder: (String, String, String?, String?, String?, String?) -> Unit,
@@ -153,6 +150,8 @@ fun CoursesScreen(
     assignmentsState: UiState<List<AssignmentItem>> = UiState.Success(emptyList()),
     quizzesState: UiState<List<Quiz>> = UiState.Success(emptyList()),
     attemptsState: UiState<List<QuizAttempt>> = UiState.Success(emptyList()),
+    attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
+    allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList()),
     onToggleWatchedLecture: (String) -> Unit = {},
     onMarkLectureWatched: (String) -> Unit = {}
 ) {
@@ -168,7 +167,6 @@ fun CoursesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf<MaterialType?>(null) }
     var favoritesOnly by remember { mutableStateOf(false) }
-    var showPersonalVault by remember { mutableStateOf(false) }
     var selectedDepartmentId by remember { mutableStateOf<String?>(null) }
     var selectedYear by remember { mutableStateOf<String?>(null) }
 
@@ -218,192 +216,141 @@ fun CoursesScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Sub-navigation toggle between Library/Courses & Personal File Vault
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = !showPersonalVault,
-                onClick = { showPersonalVault = false },
-                leadingIcon = { Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(strings.navCourses) },
-                modifier = Modifier.testTag("courses_subtab_library")
-            )
-            FilterChip(
-                selected = showPersonalVault,
-                onClick = { showPersonalVault = true },
-                leadingIcon = { Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(strings.navFiles) },
-                modifier = Modifier.testTag("courses_subtab_vault")
-            )
-        }
-
-        if (showPersonalVault) {
-            SecureFilesVaultScreen(
-                filesState = filesState,
-                onFilePicked = onPickVaultFile,
-                onDeleteFile = onDeleteVaultFile
-            )
-            return@Column
-        }
-
-        // Search + Department/Year Filter + Admin Controls
+        // Search + Compact Management Bar + Unified Single-Row Filters
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text(strings.searchCoursesHint) },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1f)
-                )
-                if (canManage) {
-                    Button(
-                        onClick = { showCreateDialog = true },
-                        modifier = Modifier.testTag("add_course_button")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(strings.publishCourse)
-                    }
-                }
-            }
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text(strings.searchCoursesHint) },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth()
+            )
 
-            // Academic Departments & Years Selector
-            if (canManage || (!userProfile?.placementCompleted.let { it == true } && departments.isNotEmpty())) {
+            if (canManage) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = strings.departmentsTitle,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Button(
+                        onClick = { showCreateDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("add_course_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(strings.publishCourse, maxLines = 1)
+                    }
                     if (isGovernanceAdmin) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (selectedDept != null) {
-                                TextButton(
-                                    onClick = {
-                                        editingDepartment = selectedDept
-                                        showDepartmentDialog = true
-                                    },
-                                    modifier = Modifier.testTag("edit_department_button")
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text(strings.editCourseAction)
-                                }
-                            }
-                            FilledTonalButton(
+                        FilledTonalButton(
+                            onClick = {
+                                editingDepartment = null
+                                showDepartmentDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("add_department_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.addDepartmentAction, maxLines = 1)
+                        }
+                        if (selectedDept != null) {
+                            OutlinedButton(
                                 onClick = {
-                                    editingDepartment = null
+                                    editingDepartment = selectedDept
                                     showDepartmentDialog = true
                                 },
-                                modifier = Modifier.testTag("add_department_button")
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("edit_department_button")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(strings.editCourseAction, maxLines = 1)
+                            }
+                        }
+                        if (departments.isEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSaveDepartment(
+                                        null,
+                                        "طاقة متجددة",
+                                        listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("quick_renewable_dept_preset")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.size(4.dp))
-                                Text(strings.addDepartmentAction)
+                                Text(strings.quickRenewablePreset, maxLines = 1)
                             }
-                        }
-                    }
-                }
-
-                if (departments.isEmpty() && isGovernanceAdmin) {
-                    OutlinedButton(
-                        onClick = {
-                            onSaveDepartment(
-                                null,
-                                "طاقة متجددة",
-                                listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("quick_renewable_dept_preset")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(strings.quickRenewablePreset)
-                    }
-                }
-
-                if (departments.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedDepartmentId == null,
-                            onClick = {
-                                selectedDepartmentId = null
-                                selectedYear = null
-                            },
-                            label = { Text(strings.allDepartments) },
-                            modifier = Modifier.testTag("dept_chip_all")
-                        )
-                        departments.forEach { dept ->
-                            FilterChip(
-                                selected = selectedDepartmentId == dept.id,
-                                onClick = {
-                                    if (selectedDepartmentId == dept.id) {
-                                        selectedDepartmentId = null
-                                        selectedYear = null
-                                    } else {
-                                        selectedDepartmentId = dept.id
-                                        selectedYear = null
-                                    }
-                                },
-                                label = { Text(dept.name) },
-                                modifier = Modifier.testTag("dept_chip_${dept.id}")
-                            )
-                        }
-                    }
-                }
-
-                val yearsForSelectedDept = selectedDept?.years.orEmpty()
-                if (yearsForSelectedDept.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedYear == null,
-                            onClick = { selectedYear = null },
-                            label = { Text(strings.allYears) }
-                        )
-                        yearsForSelectedDept.forEach { yearLabel ->
-                            FilterChip(
-                                selected = selectedYear == yearLabel,
-                                onClick = {
-                                    selectedYear = if (selectedYear == yearLabel) null else yearLabel
-                                },
-                                label = { Text(yearLabel) }
-                            )
                         }
                     }
                 }
             }
 
+            // Single Clean Horizontally Scrollable Filter Row
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (canManage && departments.isNotEmpty()) {
+                    FilterChip(
+                        selected = selectedDepartmentId == null,
+                        onClick = {
+                            selectedDepartmentId = null
+                            selectedYear = null
+                        },
+                        label = { Text(strings.allDepartments) },
+                        modifier = Modifier.testTag("dept_chip_all")
+                    )
+                    departments.forEach { dept ->
+                        FilterChip(
+                            selected = selectedDepartmentId == dept.id,
+                            onClick = {
+                                if (selectedDepartmentId == dept.id) {
+                                    selectedDepartmentId = null
+                                    selectedYear = null
+                                } else {
+                                    selectedDepartmentId = dept.id
+                                    selectedYear = null
+                                }
+                            },
+                            label = { Text(dept.name) },
+                            modifier = Modifier.testTag("dept_chip_${dept.id}")
+                        )
+                    }
+                    selectedDept?.years.orEmpty().forEach { yearLabel ->
+                        FilterChip(
+                            selected = selectedYear == yearLabel,
+                            onClick = {
+                                selectedYear = if (selectedYear == yearLabel) null else yearLabel
+                            },
+                            label = { Text(yearLabel) }
+                        )
+                    }
+                }
+
+                FilterChip(
+                    selected = selectedFilter == null && !favoritesOnly,
+                    onClick = {
+                        selectedFilter = null
+                        favoritesOnly = false
+                    },
+                    label = { Text(strings.allTypes) }
+                )
                 FilterChip(
                     selected = favoritesOnly,
                     onClick = { favoritesOnly = !favoritesOnly },
@@ -411,22 +358,23 @@ fun CoursesScreen(
                         Icon(
                             imageVector = if (favoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     },
                     label = { Text("${strings.favoritesFilter} (${favoriteIds.size})") },
                     modifier = Modifier.testTag("courses_favorites_filter")
                 )
-                FilterChip(
-                    selected = selectedFilter == null,
-                    onClick = { selectedFilter = null },
-                    label = { Text(strings.allTypes) }
-                )
                 MaterialType.entries.forEach { type ->
+                    val typeLabel = when (type) {
+                        MaterialType.FILE -> if (strings.language == AppLanguage.ARABIC) "ملفات" else "Files"
+                        MaterialType.NOTES -> if (strings.language == AppLanguage.ARABIC) "ملاحظات" else "Notes"
+                        MaterialType.PDF_LINK -> if (strings.language == AppLanguage.ARABIC) "روابط PDF" else "PDF Links"
+                        MaterialType.ONEDRIVE_LINK -> "OneDrive"
+                    }
                     FilterChip(
                         selected = selectedFilter == type,
                         onClick = { selectedFilter = if (selectedFilter == type) null else type },
-                        label = { Text(type.name.replace("_", " ")) }
+                        label = { Text(typeLabel) }
                     )
                 }
             }
@@ -480,7 +428,7 @@ fun CoursesScreen(
             (isSuperAdmin && driveFilesState is UiState.Error)
 
         LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -488,10 +436,13 @@ fun CoursesScreen(
                 item(key = "student_progress_dashboard") {
                     StudentProgressDashboardCard(
                         userProfile = userProfile,
+                        systemSettings = systemSettings,
                         courses = (coursesState as? UiState.Success)?.data.orEmpty(),
                         assignments = (assignmentsState as? UiState.Success)?.data.orEmpty(),
                         quizzes = (quizzesState as? UiState.Success)?.data.orEmpty(),
-                        attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
+                        attempts = (attemptsState as? UiState.Success)?.data.orEmpty(),
+                        attendanceSessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty(),
+                        attendanceRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
                     )
                 }
             }
@@ -861,21 +812,24 @@ private fun StudyLibrarySectionCard(
                         filteredFiles.count { !it.isSubFolder && it.fileId !in downloadedDriveFileIds }
                     }
                     if (pendingOfflineCount > 0) {
-                        FilledTonalButton(
-                            onClick = { onDownloadAllOffline(filteredFiles) },
-                            enabled = !isBatchDownloadingOffline,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("drive_download_all_offline_button")
-                        ) {
-                            if (isBatchDownloadingOffline) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.size(8.dp))
-                                Text(strings.downloadingLabel)
-                            } else {
-                                Icon(Icons.Default.DownloadForOffline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text("${strings.saveAllOfflineAction} ($pendingOfflineCount)")
+                        Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
+                            FilledTonalButton(
+                                onClick = { onDownloadAllOffline(filteredFiles) },
+                                enabled = !isBatchDownloadingOffline,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("drive_download_all_offline_button")
+                            ) {
+                                if (isBatchDownloadingOffline) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(strings.downloadingLabel)
+                                } else {
+                                    Icon(Icons.Default.DownloadForOffline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("${strings.saveAllOfflineAction} ($pendingOfflineCount)", maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -1906,148 +1860,6 @@ private fun DepartmentEditorDialog(
             TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
         }
     )
-}
-
-@Composable
-fun SecureFilesVaultScreen(
-    filesState: UiState<List<VerifiedFileRecord>>,
-    onFilePicked: (Uri) -> Unit,
-    onDeleteFile: (VerifiedFileRecord) -> Unit
-) {
-    val strings = LocalAppStrings.current
-    val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) onFilePicked(uri)
-    }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) onFilePicked(uri)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = strings.filesVaultTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Text(
-                    text = strings.filesVaultSub,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-                        modifier = Modifier.testTag("pick_pdf_button")
-                    ) {
-                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(strings.verifyPdf)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.testTag("pick_image_button")
-                    ) {
-                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(strings.verifyImage)
-                    }
-                }
-            }
-        }
-
-        when (filesState) {
-            is UiState.Loading -> CircularProgressIndicator()
-            is UiState.Error -> ErrorBannerCard(filesState.message)
-            is UiState.Success -> {
-                if (filesState.data.isEmpty()) {
-                    EmptyStateCard(
-                        icon = Icons.Default.AttachFile,
-                        title = strings.noFilesTitle,
-                        subtitle = strings.noFilesSub
-                    )
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(filesState.data, key = { it.id }) { file ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Verified,
-                                                contentDescription = file.originalName,
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = file.originalName,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = "${file.mimeType} • ${(file.sizeBytes / 1024).coerceAtLeast(1)} KB",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onDeleteFile(file) },
-                                        modifier = Modifier.testTag("delete_file_${file.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = strings.deleteLabel,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

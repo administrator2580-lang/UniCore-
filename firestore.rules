@@ -230,8 +230,11 @@ service cloud.firestore {
         data.zeroCostLockActive is bool &&
         (!('tutorialVideoUrl' in data) || data.tutorialVideoUrl == null || isValidHttpsUrl(data.tutorialVideoUrl)) &&
         (!('tutorialVideoTitle' in data) || data.tutorialVideoTitle == null || (data.tutorialVideoTitle is string && data.tutorialVideoTitle.size() <= 120)) &&
+        (!('scheduleImportUrl' in data) || data.scheduleImportUrl == null || isValidHttpsUrl(data.scheduleImportUrl)) &&
         (!('pomodoroFocusMinutes' in data) || (data.pomodoroFocusMinutes is int && data.pomodoroFocusMinutes >= 1 && data.pomodoroFocusMinutes <= 180)) &&
         (!('pomodoroBreakMinutes' in data) || (data.pomodoroBreakMinutes is int && data.pomodoroBreakMinutes <= 60 && data.pomodoroBreakMinutes >= 1)) &&
+        (!('showAttendanceInProgress' in data) || data.showAttendanceInProgress is bool) &&
+        (!('progressAttendanceWeight' in data) || (data.progressAttendanceWeight is int && data.progressAttendanceWeight >= 0 && data.progressAttendanceWeight <= 60)) &&
         (!('footerDevelopedBy' in data) || data.footerDevelopedBy == null || (data.footerDevelopedBy is string && data.footerDevelopedBy.size() <= 120)) &&
         (!('footerPoweredBy' in data) || data.footerPoweredBy == null || (data.footerPoweredBy is string && data.footerPoweredBy.size() <= 120)) &&
         (!('footerDirectedBy' in data) || data.footerDirectedBy == null || (data.footerDirectedBy is string && data.footerDirectedBy.size() <= 120)) &&
@@ -252,6 +255,7 @@ service cloud.firestore {
         (!('accountDisabled' in data) || data.accountDisabled is bool) &&
         (!('banUntilMillis' in data) || (data.banUntilMillis is int && data.banUntilMillis >= 0)) &&
         (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 200)) &&
+        (!('studentCode' in data) || (data.studentCode is string && data.studentCode.size() >= 2 && data.studentCode.size() <= 40)) &&
         (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40)) &&
@@ -607,6 +611,11 @@ service cloud.firestore {
           'LECTURE_STATUS_CHANGED',
           'INSTRUCTION_PUBLISHED',
           'USER_SECTION_UPDATED',
+          'USER_PLACEMENT_UPDATED',
+          'ROSTER_IMPORTED',
+          'ATTENDANCE_SESSION_STARTED',
+          'ATTENDANCE_SESSION_ENDED',
+          'SCHEDULE_IMPORTED',
           'USER_DELETED',
           'TUTORIAL_UPDATED',
           'SECTION_MESSAGE_SENT',
@@ -760,7 +769,9 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
+          'scheduleImportUrl',
           'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'showAttendanceInProgress', 'progressAttendanceWeight',
           'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
           'creditsTypewriterEnabled', 'creditsPlacements',
           'updatedBy', 'createdAt', 'updatedAt'
@@ -774,7 +785,9 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
+          'scheduleImportUrl',
           'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'showAttendanceInProgress', 'progressAttendanceWeight',
           'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
           'creditsTypewriterEnabled', 'creditsPlacements',
           'updatedBy', 'updatedAt'
@@ -794,7 +807,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
-          'accountDisabled', 'banUntilMillis', 'banReason',
+          'accountDisabled', 'banUntilMillis', 'banReason', 'studentCode',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
           'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
@@ -825,7 +838,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'userId', 'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
-          'accountDisabled', 'banUntilMillis', 'banReason',
+          'accountDisabled', 'banUntilMillis', 'banReason', 'studentCode',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
           'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
@@ -834,7 +847,7 @@ service cloud.firestore {
         ]) &&
         isValidUserProfile(incoming());
 
-      // Owner self-update (with one-time student placement lock; role & teaching scopes are strictly immutable)
+      // Owner self-update (with one-time student placement + studentCode lock; role & teaching scopes are strictly immutable)
       allow update: if isOwner(userId) &&
         isValidId(userId) &&
         isOwnerActive() &&
@@ -846,7 +859,7 @@ service cloud.firestore {
           !(existing().role in ['STUDENT', 'student']) ||
           existing().get('placementCompleted', false) != true ||
           !incoming().diff(existing()).affectedKeys().hasAny([
-            'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted'
+            'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted', 'studentCode'
           ])
         ) &&
         isValidUserUpdateBase() &&
@@ -1764,6 +1777,235 @@ service cloud.firestore {
         existing().senderUid == request.auth.uid ||
         isAdmin() ||
         (isDoctor() && isDoctorScopedData(existing()))
+      );
+    }
+
+    // --- Approved Student Roster (Student Code & Name Verification) ---
+    function isValidStudentCodeId(code) {
+      return code is string && code.size() >= 2 && code.size() <= 40 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStudentRoster(data) {
+      return data.studentCode is string && isValidStudentCodeId(data.studentCode) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        data.normalizedName is string && data.normalizedName.size() >= 2 && data.normalizedName.size() <= 100 &&
+        (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&
+        (!('claimedByUid' in data) || data.claimedByUid == null || data.claimedByUid == '' || isValidId(data.claimedByUid)) &&
+        (!('claimedAtMillis' in data) || data.claimedAtMillis == null || (data.claimedAtMillis is int && data.claimedAtMillis >= 0)) &&
+        data.updatedBy is string && isValidId(data.updatedBy) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /student_roster/{studentCode} {
+      // Students may only look up their exact code by doc ID (never list classmates)
+      allow get: if isSignedIn() && isActiveAccount() && isValidStudentCodeId(studentCode);
+      allow list: if isSignedIn() && isActiveAccount() && isStaff();
+      allow create: if isSuperAdmin() && isActiveAccount() &&
+        isValidStudentCodeId(studentCode) &&
+        incoming().studentCode == studentCode &&
+        incoming().updatedBy == request.auth.uid &&
+        (!('claimedByUid' in incoming()) || incoming().claimedByUid == null || incoming().claimedByUid == '') &&
+        incoming().keys().hasAll(['studentCode', 'studentName', 'normalizedName', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'studentCode', 'studentName', 'normalizedName',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'claimedByUid', 'claimedAtMillis', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStudentRoster(incoming());
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidStudentCodeId(studentCode) &&
+        incoming().studentCode == existing().studentCode &&
+        incoming().createdAt == existing().createdAt &&
+        isValidStudentRoster(incoming()) && (
+          (
+            isSuperAdmin() &&
+            incoming().updatedBy == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'studentName', 'normalizedName',
+              'departmentId', 'departmentName', 'academicYear', 'sectionName',
+              'claimedByUid', 'claimedAtMillis', 'updatedBy', 'updatedAt'
+            ])
+          ) || (
+            (
+              existing().get('claimedByUid', null) == null ||
+              existing().get('claimedByUid', '') == '' ||
+              existing().get('claimedByUid', '') == request.auth.uid
+            ) &&
+            incoming().claimedByUid == request.auth.uid &&
+            incoming().claimedAtMillis is int && incoming().claimedAtMillis >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'claimedByUid', 'claimedAtMillis', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidStudentCodeId(studentCode);
+    }
+
+    // --- Smart Dynamic One-Time QR Attendance Sessions & Records ---
+    function isValidQrToken(token) {
+      return token is string && token.size() >= 8 && token.size() <= 128 && token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAttendanceSession(data) {
+      return data.courseId is string && isValidId(data.courseId) &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+        (!('lectureId' in data) || data.lectureId == null || isValidId(data.lectureId)) &&
+        (!('scheduleItemId' in data) || data.scheduleItemId == null || isValidId(data.scheduleItemId)) &&
+        data.hostUid is string && isValidId(data.hostUid) &&
+        data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 60 &&
+        (!('hostEmail' in data) || data.hostEmail == null || (data.hostEmail is string && data.hostEmail.size() <= 120)) &&
+        (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
+        data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
+        data.sessionDateKey is string && data.sessionDateKey.size() >= 8 && data.sessionDateKey.size() <= 16 &&
+        data.startedAtMillis is int && data.startedAtMillis >= 0 &&
+        (!('endedAtMillis' in data) || data.endedAtMillis == null || (data.endedAtMillis is int && data.endedAtMillis >= 0)) &&
+        data.status in ['active', 'ended'] &&
+        isValidQrToken(data.activeToken) &&
+        (!('previousToken' in data) || data.previousToken == null || data.previousToken == '' || isValidQrToken(data.previousToken)) &&
+        data.tokenSeq is int && data.tokenSeq >= 1 &&
+        data.tokenExpiresAtMillis is int && data.tokenExpiresAtMillis >= 0 &&
+        (!('archiveReportName' in data) || data.archiveReportName == null || (data.archiveReportName is string && data.archiveReportName.size() <= 140)) &&
+        (!('attendanceCount' in data) || (data.attendanceCount is int && data.attendanceCount >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.sessionId is string && isValidId(data.sessionId) &&
+        data.courseId is string && isValidId(data.courseId) &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+        data.userId is string && isValidId(data.userId) &&
+        data.studentCode is string && isValidStudentCodeId(data.studentCode) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
+        data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
+        data.checkInMillis is int && data.checkInMillis >= 0 &&
+        data.status in ['PRESENT', 'LATE', 'EXCUSED'] &&
+        (!('scannedToken' in data) || data.scannedToken == null || isValidQrToken(data.scannedToken)) &&
+        (!('deviceId' in data) || data.deviceId == null || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+        (!('recordedByUid' in data) || data.recordedByUid == null || isValidId(data.recordedByUid)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /attendance_sessions/{sessionId} {
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
+        isStaff() || matchesStudentYear(existing())
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() || matchesStudentYear(resource.data)
+      );
+      allow create: if isSignedIn() && isActiveAccount() &&
+        isValidId(sessionId) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().keys().hasAll([
+          'courseId', 'courseName', 'hostUid', 'hostName',
+          'academicYear', 'sectionName', 'sessionDateKey',
+          'startedAtMillis', 'status', 'activeToken', 'tokenSeq', 'tokenExpiresAtMillis',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'courseId', 'courseName', 'lectureId', 'scheduleItemId',
+          'hostUid', 'hostName', 'hostEmail',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'sessionDateKey', 'startedAtMillis', 'endedAtMillis', 'status',
+          'activeToken', 'previousToken', 'tokenSeq', 'tokenExpiresAtMillis',
+          'archiveReportName', 'attendanceCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidAttendanceSession(incoming()) && (
+          isSuperAdmin() ||
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidId(sessionId) &&
+        isValidAttendanceSession(incoming()) &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().courseId == existing().courseId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'endedAtMillis', 'activeToken', 'previousToken', 'tokenSeq',
+          'tokenExpiresAtMillis', 'archiveReportName', 'attendanceCount', 'updatedAt'
+        ]) && (
+          isSuperAdmin() ||
+          isAdmin() ||
+          (isDoctor() && (existing().hostUid == request.auth.uid || isDoctorScopedData(existing())))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
+        isSuperAdmin() || isAdmin()
+      );
+
+      match /records/{userId} {
+        allow get, list: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
+          isStaff() || userId == request.auth.uid
+        );
+        allow create: if isSignedIn() && isActiveAccount() &&
+          isValidId(sessionId) &&
+          isValidId(userId) &&
+          incoming().sessionId == sessionId &&
+          incoming().userId == userId &&
+          isValidAttendanceRecord(incoming()) &&
+          exists(/databases/$(database)/documents/attendance_sessions/$(sessionId)) && (
+            (
+              userId == request.auth.uid &&
+              incoming().status in ['PRESENT', 'LATE'] &&
+              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+              ('studentCode' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentCode is string &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentCode.size() >= 2 &&
+              incoming().studentCode == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentCode &&
+              get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.status == 'active' &&
+              (
+                incoming().scannedToken == get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.activeToken ||
+                incoming().scannedToken == get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.get('previousToken', '')
+              ) &&
+              request.time.toMillis() <= get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.tokenExpiresAtMillis + 5000 &&
+              matchesStudentYear(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data)
+            ) || (
+              'recordedByUid' in incoming() &&
+              incoming().recordedByUid == request.auth.uid && (
+                isSuperAdmin() ||
+                isAdmin() ||
+                (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data))
+              )
+            )
+          );
+        allow update, delete: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && isValidId(userId) && (
+          isSuperAdmin() ||
+          isAdmin() ||
+          (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data))
+        );
+      }
+
+      // Single-device lock per attendance session (write-once; prevents same device multi-account check-in without exposing peer IDs)
+      match /devices/{deviceHash} {
+        allow get, list: if isStaff() && isActiveAccount();
+        allow create: if isSignedIn() && isActiveAccount() &&
+          isValidId(sessionId) &&
+          isValidId(deviceHash) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          exists(/databases/$(database)/documents/attendance_sessions/$(sessionId)) &&
+          get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.status == 'active';
+        allow update: if false;
+        allow delete: if isSuperAdmin() || isAdmin();
+      }
+    }
+
+    match /{path=**}/records/{userId} {
+      allow get, list: if isSignedIn() && isActiveAccount() && (
+        isStaff() || resource.data.userId == request.auth.uid
       );
     }
   }

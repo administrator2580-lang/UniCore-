@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,15 +17,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,6 +59,7 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.Course
 import com.example.data.model.InviteStatus
 import com.example.data.model.RoleInvite
+import com.example.data.model.StudentRosterEntry
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
@@ -81,7 +89,8 @@ fun AccountsManagementCard(
     onDemoteDoctor: (String) -> Unit = {},
     onToggleAccountDisabled: (UserProfile, Boolean) -> Unit,
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
-    onDeleteUser: (UserProfile) -> Unit = {}
+    onDeleteUser: (UserProfile) -> Unit = {},
+    onUpdateStudentPlacement: (UserProfile, String?, String, String, String, String?) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -90,11 +99,18 @@ fun AccountsManagementCard(
     var banTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var deleteTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var doctorScopeTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var studentPlacementTargetUser by remember { mutableStateOf<UserProfile?>(null) }
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val filteredUsers = remember(users, searchQuery) {
         if (searchQuery.isBlank()) users
-        else users.filter { it.displayName.contains(searchQuery.trim(), ignoreCase = true) }
+        else {
+            val q = searchQuery.trim()
+            users.filter {
+                it.displayName.contains(q, ignoreCase = true) ||
+                    (it.studentCode?.contains(q, ignoreCase = true) == true)
+            }
+        }
     }
     val invites = (invitesState as? UiState.Success)?.data.orEmpty()
     val nowMillis = remember(users) { System.currentTimeMillis() }
@@ -272,6 +288,7 @@ fun AccountsManagementCard(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 val placementSummary = listOfNotNull(
+                                    user.studentCode?.takeIf { it.isNotBlank() }?.let { "#$it" },
                                     user.departmentName?.takeIf { it.isNotBlank() },
                                     user.academicYear?.takeIf { it.isNotBlank() },
                                     user.sectionName?.takeIf { it.isNotBlank() }
@@ -375,6 +392,14 @@ fun AccountsManagementCard(
                                 if (currentRole == UserRole.SUPER_ADMIN && user.userId != currentUserId) {
                                     when (roleEnum) {
                                         UserRole.STUDENT -> {
+                                            OutlinedButton(
+                                                onClick = { studentPlacementTargetUser = user },
+                                                modifier = Modifier.testTag("edit_student_placement_${user.userId}")
+                                            ) {
+                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text(strings.editStudentPlacementAction)
+                                            }
                                             OutlinedButton(
                                                 onClick = { onPromoteUser(user) },
                                                 modifier = Modifier.testTag("promote_admin_${user.userId}")
@@ -532,6 +557,19 @@ fun AccountsManagementCard(
             onConfirm = { minutes, reason ->
                 onTimedBanUser(targetBan, minutes, reason)
                 banTargetUser = null
+            }
+        )
+    }
+
+    val placementTarget = studentPlacementTargetUser
+    if (placementTarget != null) {
+        EditStudentPlacementDialog(
+            targetUser = placementTarget,
+            departments = departments,
+            onDismiss = { studentPlacementTargetUser = null },
+            onConfirm = { deptId, deptName, year, section, code ->
+                onUpdateStudentPlacement(placementTarget, deptId, deptName, year, section, code)
+                studentPlacementTargetUser = null
             }
         )
     }
@@ -938,3 +976,472 @@ private fun formatScopeSummary(
     }
     return parts.joinToString(" • ")
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun StudentRosterManagementCard(
+    rosterState: UiState<List<StudentRosterEntry>>,
+    departments: List<AcademicDepartment>,
+    onUpsertRosterEntry: (String, String, String?, String?, String?, String?) -> Unit,
+    onImportRosterUri: (Uri) -> Unit,
+    onDownloadRosterTemplate: () -> Unit,
+    onUnlinkRosterClaim: (String) -> Unit,
+    onDeleteRosterEntry: (String) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var searchQuery by remember { mutableStateOf("") }
+    var editingEntry by remember { mutableStateOf<StudentRosterEntry?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportRosterUri(uri)
+    }
+
+    val entries = (rosterState as? UiState.Success)?.data.orEmpty()
+    val filtered = remember(entries, searchQuery) {
+        if (searchQuery.isBlank()) entries
+        else {
+            val q = searchQuery.trim()
+            entries.filter {
+                it.studentCode.contains(q, ignoreCase = true) ||
+                    it.studentName.contains(q, ignoreCase = true) ||
+                    (it.sectionName?.contains(q, ignoreCase = true) == true)
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Badge, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "${strings.rosterManagementTitle} (${entries.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "*/*"
+                            )
+                        )
+                    },
+                    modifier = Modifier.testTag("import_roster_excel_btn")
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(strings.importRosterAction)
+                }
+
+                OutlinedButton(
+                    onClick = onDownloadRosterTemplate,
+                    modifier = Modifier.testTag("download_roster_template_btn")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(strings.downloadRosterTemplateAction)
+                }
+
+                OutlinedButton(
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier.testTag("add_roster_entry_btn")
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(strings.addRosterEntryAction)
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text(if (isAr) "ابحث بالكود أو الاسم أو السكشن..." else "Search by code, name, or section...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = if (isAr) "لا توجد سجلات في كشف الطلاب بعد." else "No student roster entries yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                filtered.take(40).forEach { entry ->
+                    val isClaimed = !entry.claimedByUid.isNullOrBlank()
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${entry.studentName} (#${entry.studentCode})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val sub = listOfNotNull(
+                                        entry.departmentName?.takeIf { it.isNotBlank() },
+                                        entry.academicYear?.takeIf { it.isNotBlank() },
+                                        entry.sectionName?.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = if (isClaimed) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Text(
+                                        text = if (isClaimed) strings.rosterClaimedByLabel else strings.rosterUnclaimedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isClaimed) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                OutlinedButton(onClick = { editingEntry = entry }) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(strings.editCourseAction)
+                                }
+                                if (isClaimed) {
+                                    OutlinedButton(onClick = { onUnlinkRosterClaim(entry.studentCode) }) {
+                                        Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(strings.unlinkRosterClaimAction)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onDeleteRosterEntry(entry.studentCode) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    )
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(strings.deleteLabel)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (filtered.size > 40) {
+                    Text(
+                        text = if (isAr) "يظهر أول 40 سجل فقط — استخدم البحث للوصول السريع." else "Showing first 40 entries — use search to filter.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddDialog || editingEntry != null) {
+        UpsertRosterDialog(
+            initialEntry = editingEntry,
+            departments = departments,
+            onDismiss = {
+                showAddDialog = false
+                editingEntry = null
+            },
+            onConfirm = { code, name, deptId, deptName, year, section ->
+                onUpsertRosterEntry(code, name, deptId, deptName, year, section)
+                showAddDialog = false
+                editingEntry = null
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditStudentPlacementDialog(
+    targetUser: UserProfile,
+    departments: List<AcademicDepartment>,
+    onDismiss: () -> Unit,
+    onConfirm: (String?, String, String, String, String?) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var selectedDeptId by remember(targetUser.userId) { mutableStateOf(targetUser.departmentId) }
+    var deptName by remember(targetUser.userId) { mutableStateOf(targetUser.departmentName.orEmpty()) }
+    var academicYear by remember(targetUser.userId) {
+        mutableStateOf(targetUser.academicYear.orEmpty().ifBlank { "الفرقة الأولى" })
+    }
+    var sectionName by remember(targetUser.userId) { mutableStateOf(targetUser.sectionName.orEmpty()) }
+    var studentCode by remember(targetUser.userId) { mutableStateOf(targetUser.studentCode.orEmpty()) }
+
+    val availableYears = remember(selectedDeptId, departments) {
+        departments.firstOrNull { it.id == selectedDeptId }?.years
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${strings.editStudentPlacementAction}: ${targetUser.displayName}") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = studentCode,
+                    onValueChange = { studentCode = it },
+                    label = { Text(strings.studentCodeLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_edit_student_code_input")
+                )
+                if (departments.isNotEmpty()) {
+                    Text(strings.placementDepartmentHint, style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        departments.forEach { dept ->
+                            FilterChip(
+                                selected = selectedDeptId == dept.id || deptName.equals(dept.name, ignoreCase = true),
+                                onClick = {
+                                    selectedDeptId = dept.id
+                                    deptName = dept.name
+                                },
+                                label = { Text(dept.name) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = deptName,
+                    onValueChange = {
+                        deptName = it
+                        selectedDeptId = departments.firstOrNull { d -> d.name.equals(it.trim(), ignoreCase = true) }?.id
+                    },
+                    label = { Text(strings.placementDepartmentHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(strings.placementYearHint, style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    availableYears.forEach { yr ->
+                        FilterChip(
+                            selected = academicYear == yr,
+                            onClick = { academicYear = yr },
+                            label = { Text(yr) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text(strings.placementSectionHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_edit_student_section_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        selectedDeptId,
+                        deptName.trim(),
+                        academicYear.trim(),
+                        sectionName.trim(),
+                        studentCode.trim().ifBlank { null }
+                    )
+                },
+                enabled = deptName.isNotBlank() && academicYear.isNotBlank() && sectionName.isNotBlank(),
+                modifier = Modifier.testTag("confirm_edit_student_placement")
+            ) {
+                Text(if (isAr) "حفظ" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UpsertRosterDialog(
+    initialEntry: StudentRosterEntry?,
+    departments: List<AcademicDepartment>,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String?, String?, String?, String?) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var studentCode by remember(initialEntry) { mutableStateOf(initialEntry?.studentCode.orEmpty()) }
+    var studentName by remember(initialEntry) { mutableStateOf(initialEntry?.studentName.orEmpty()) }
+    var selectedDeptId by remember(initialEntry) { mutableStateOf(initialEntry?.departmentId) }
+    var deptName by remember(initialEntry) { mutableStateOf(initialEntry?.departmentName.orEmpty()) }
+    var academicYear by remember(initialEntry) { mutableStateOf(initialEntry?.academicYear.orEmpty()) }
+    var sectionName by remember(initialEntry) { mutableStateOf(initialEntry?.sectionName.orEmpty()) }
+
+    val availableYears = remember(selectedDeptId, departments) {
+        departments.firstOrNull { it.id == selectedDeptId }?.years
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (initialEntry == null) strings.addRosterEntryAction else strings.editStudentPlacementAction)
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = studentCode,
+                    onValueChange = { studentCode = it },
+                    enabled = initialEntry == null,
+                    label = { Text(strings.studentCodeLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("roster_code_input")
+                )
+                OutlinedTextField(
+                    value = studentName,
+                    onValueChange = { studentName = it },
+                    label = { Text(strings.fullNameConfirmLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("roster_name_input")
+                )
+                if (departments.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        departments.forEach { dept ->
+                            FilterChip(
+                                selected = selectedDeptId == dept.id || deptName.equals(dept.name, ignoreCase = true),
+                                onClick = {
+                                    selectedDeptId = dept.id
+                                    deptName = dept.name
+                                },
+                                label = { Text(dept.name) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = deptName,
+                    onValueChange = {
+                        deptName = it
+                        selectedDeptId = departments.firstOrNull { d -> d.name.equals(it.trim(), ignoreCase = true) }?.id
+                    },
+                    label = { Text(strings.placementDepartmentHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    availableYears.forEach { yr ->
+                        FilterChip(
+                            selected = academicYear == yr,
+                            onClick = { academicYear = yr },
+                            label = { Text(yr) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text(strings.placementSectionHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        studentCode.trim(),
+                        studentName.trim(),
+                        selectedDeptId,
+                        deptName.trim().ifBlank { null },
+                        academicYear.trim().ifBlank { null },
+                        sectionName.trim().ifBlank { null }
+                    )
+                },
+                enabled = studentCode.isNotBlank() && studentName.isNotBlank(),
+                modifier = Modifier.testTag("confirm_upsert_roster")
+            ) {
+                Text(if (isAr) "حفظ" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+

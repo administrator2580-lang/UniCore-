@@ -2866,6 +2866,331 @@ test("30. Monthly quiz archive metadata and LECTURE/CHALLENGE deep-link notifica
   );
 });
 
+test("31. Student Roster verification, single-claim lock, and Super Admin placement/code editing", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true })
+    .firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  // Regular Admin and Students CANNOT create/modify/delete student_roster
+  await assertFails(
+    adminDb.collection("student_roster").doc("2026001").set({
+      studentCode: "2026001",
+      studentName: "أحمد علي محمد",
+      normalizedName: "احمد علي محمد",
+      updatedBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("student_roster").doc("2026001").set({
+      studentCode: "2026001",
+      studentName: "Alice Student",
+      normalizedName: "alice student",
+      updatedBy: STUDENT_A,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Super Admin creates roster entry for Alice
+  await assertSucceeds(
+    superDb.collection("student_roster").doc("2026001").set({
+      studentCode: "2026001",
+      studentName: "أليس طارق محمد",
+      normalizedName: "اليس طارق محمد",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      updatedBy: SUPER_ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT list entire roster, but CAN get exact code doc
+  await assertFails(aliceDb.collection("student_roster").get());
+  await assertSucceeds(aliceDb.collection("student_roster").doc("2026001").get());
+
+  // Alice claims 2026001 once and completes placement
+  await assertSucceeds(
+    aliceDb.collection("student_roster").doc("2026001").update({
+      claimedByUid: STUDENT_A,
+      claimedAtMillis: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      studentCode: "2026001",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      placementCompleted: true,
+      updatedAt: pastDate(40),
+    })
+  );
+
+  // Bob CANNOT hijack Alice's claimed studentCode
+  await assertFails(
+    bobDb.collection("student_roster").doc("2026001").update({
+      claimedByUid: STUDENT_B,
+      claimedAtMillis: Date.now(),
+      updatedAt: pastDate(20),
+    })
+  );
+
+  // Alice CANNOT alter her studentCode or placement once completed
+  await assertFails(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      studentCode: "9999999",
+      updatedAt: pastDate(10),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(STUDENT_A).update({
+      sectionName: "سيكشن 4",
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Super Admin CAN update student's department, academicYear, sectionName, and studentCode
+  await assertSucceeds(
+    superDb.collection("users").doc(STUDENT_A).update({
+      departmentId: "dept_cs",
+      departmentName: "تكنولوجيا المعلومات",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 3",
+      studentCode: "2026099",
+      updatedAt: pastDate(5),
+    })
+  );
+});
+
+test("32. Dynamic 15s QR Attendance sessions, token expiry/replay guard, single-device lock, and Doctor scoping", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_omar";
+  const superDb = testEnv
+    .authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true })
+    .firestore();
+  const doctorDb = testEnv.authenticatedContext(DOCTOR_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate(15000);
+    await db.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. Omar",
+      role: "DOCTOR",
+      academicYear: "الفرقة الأولى",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-04",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: "omar@unicore.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(STUDENT_A).update({
+      studentCode: "2026001",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      placementCompleted: true,
+    });
+    await db.collection("users").doc(STUDENT_B).update({
+      studentCode: "2026002",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      placementCompleted: true,
+    });
+  });
+
+  // Super Admin updates progress attendance settings & schedule link
+  await assertSucceeds(
+    superDb.collection("system_settings").doc("global").update({
+      showAttendanceInProgress: true,
+      progressAttendanceWeight: 30,
+      scheduleImportUrl: "https://docs.google.com/spreadsheets/d/e/sample/pub?output=csv",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Doctor starts active dynamic QR attendance session for Year 1 course
+  const futureExp = Date.now() + 25000;
+  await assertSucceeds(
+    doctorDb.collection("attendance_sessions").doc("att_sess_1").set({
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      hostUid: DOCTOR_UID,
+      hostName: "Dr. Omar",
+      hostEmail: "omar@unicore.edu",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      sessionDateKey: "2026-12-04",
+      startedAtMillis: Date.now() - 2000,
+      status: "active",
+      activeToken: "tok_live_0001",
+      previousToken: "",
+      tokenSeq: 1,
+      tokenExpiresAtMillis: futureExp,
+      attendanceCount: 0,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Student CANNOT start a QR attendance session
+  await assertFails(
+    aliceDb.collection("attendance_sessions").doc("att_fake").set({
+      courseId: "course_y1_doc",
+      courseName: "Fake",
+      hostUid: STUDENT_A,
+      hostName: "Alice Student",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      sessionDateKey: "2026-12-04",
+      startedAtMillis: Date.now(),
+      status: "active",
+      activeToken: "tok_fake_0001",
+      tokenSeq: 1,
+      tokenExpiresAtMillis: futureExp,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Wrong token is REJECTED
+  await assertFails(
+    aliceDb.collection("attendance_sessions").doc("att_sess_1").collection("records").doc(STUDENT_A).set({
+      sessionId: "att_sess_1",
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      userId: STUDENT_A,
+      studentCode: "2026001",
+      studentName: "Alice Student",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      checkInMillis: Date.now(),
+      status: "PRESENT",
+      scannedToken: "wrong_token_999",
+      deviceId: "dev_hash_alice",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Out-of-scope Year 2 student Bob is REJECTED even with valid token
+  await assertFails(
+    bobDb.collection("attendance_sessions").doc("att_sess_1").collection("records").doc(STUDENT_B).set({
+      sessionId: "att_sess_1",
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      userId: STUDENT_B,
+      studentCode: "2026002",
+      studentName: "Bob Student",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سيكشن 2",
+      checkInMillis: Date.now(),
+      status: "PRESENT",
+      scannedToken: "tok_live_0001",
+      deviceId: "dev_hash_bob",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Valid check-in + write-once device lock SUCCEED for Alice
+  await assertSucceeds(
+    aliceDb.collection("attendance_sessions").doc("att_sess_1").collection("devices").doc("dev_hash_alice").set({
+      userId: STUDENT_A,
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("attendance_sessions").doc("att_sess_1").collection("records").doc(STUDENT_A).set({
+      sessionId: "att_sess_1",
+      courseId: "course_y1_doc",
+      courseName: "Solar Thermal Lab",
+      userId: STUDENT_A,
+      studentCode: "2026001",
+      studentName: "Alice Student",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      checkInMillis: Date.now(),
+      status: "PRESENT",
+      scannedToken: "tok_live_0001",
+      deviceId: "dev_hash_alice",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Same device CANNOT be reused by another student in the same session
+  await assertFails(
+    bobDb.collection("attendance_sessions").doc("att_sess_1").collection("devices").doc("dev_hash_alice").set({
+      userId: STUDENT_B,
+      createdAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT update or delete their own record after check-in
+  await assertFails(
+    aliceDb.collection("attendance_sessions").doc("att_sess_1").collection("records").doc(STUDENT_A).update({
+      status: "EXCUSED",
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("attendance_sessions").doc("att_sess_1").collection("records").doc(STUDENT_A).delete()
+  );
+
+  // Doctor rotates QR token & later ends session
+  await assertSucceeds(
+    doctorDb.collection("attendance_sessions").doc("att_sess_1").update({
+      previousToken: "tok_live_0001",
+      activeToken: "tok_live_0002",
+      tokenSeq: 2,
+      tokenExpiresAtMillis: Date.now() + 25000,
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertSucceeds(
+    doctorDb.collection("attendance_sessions").doc("att_sess_1").update({
+      status: "ended",
+      endedAtMillis: Date.now(),
+      attendanceCount: 1,
+      archiveReportName: "Solar_Thermal_2026-12-04.xlsx",
+      updatedAt: pastDate(10),
+    })
+  );
+});
+
+
 
 
 

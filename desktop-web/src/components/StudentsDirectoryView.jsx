@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  QrCode,
   Search,
   Users,
   Video,
@@ -68,6 +69,7 @@ export default function StudentsDirectoryView({
   strings,
   userRole,
   userProfile,
+  systemSettings = null,
   usersDirectory = [],
   courses = [],
   assignments = [],
@@ -75,7 +77,9 @@ export default function StudentsDirectoryView({
   quizzes = [],
   attempts = [],
   lectures = [],
-  lectureAttendances = []
+  lectureAttendances = [],
+  attendanceSessions = [],
+  attendanceRecords = []
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedYear, setSelectedYear] = useState(null);
@@ -83,6 +87,8 @@ export default function StudentsDirectoryView({
   const [atRiskOnly, setAtRiskOnly] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [detailCourseId, setDetailCourseId] = useState(null);
+  const showAttendance = systemSettings?.showAttendanceInProgress !== false;
+  const attendanceWeight = systemSettings?.progressAttendanceWeight ?? 25;
 
   const doctorScopeProfile = userRole === 'DOCTOR' ? userProfile : null;
 
@@ -129,6 +135,10 @@ export default function StudentsDirectoryView({
           allAttempts: attempts,
           allLectures: lectures,
           allLectureAttendances: lectureAttendances,
+          allAttendanceSessions: attendanceSessions,
+          allAttendanceRecords: attendanceRecords,
+          showAttendanceInProgress: showAttendance,
+          progressAttendanceWeight: attendanceWeight,
           doctorProfile: doctorScopeProfile
         })
       }))
@@ -136,7 +146,13 @@ export default function StudentsDirectoryView({
         if (selectedYear && student.academicYear !== selectedYear) return false;
         if (selectedSection && student.sectionName !== selectedSection) return false;
         if (atRiskOnly && !summary.isAtRisk) return false;
-        if (q && !String(student.displayName || '').toLowerCase().includes(q)) return false;
+        if (
+          q &&
+          !String(student.displayName || '').toLowerCase().includes(q) &&
+          !String(student.studentCode || '').toLowerCase().includes(q)
+        ) {
+          return false;
+        }
         return true;
       })
       .sort((a, b) => Number(b.summary.isAtRisk) - Number(a.summary.isAtRisk) || b.summary.overallPct - a.summary.overallPct);
@@ -149,6 +165,10 @@ export default function StudentsDirectoryView({
     attempts,
     lectures,
     lectureAttendances,
+    attendanceSessions,
+    attendanceRecords,
+    showAttendance,
+    attendanceWeight,
     doctorScopeProfile,
     selectedYear,
     selectedSection,
@@ -167,6 +187,10 @@ export default function StudentsDirectoryView({
       allAttempts: attempts,
       allLectures: lectures,
       allLectureAttendances: lectureAttendances,
+      allAttendanceSessions: attendanceSessions,
+      allAttendanceRecords: attendanceRecords,
+      showAttendanceInProgress: showAttendance,
+      progressAttendanceWeight: attendanceWeight,
       doctorProfile: doctorScopeProfile,
       filterCourseId: detailCourseId
     });
@@ -179,6 +203,10 @@ export default function StudentsDirectoryView({
     attempts,
     lectures,
     lectureAttendances,
+    attendanceSessions,
+    attendanceRecords,
+    showAttendance,
+    attendanceWeight,
     doctorScopeProfile,
     detailCourseId
   ]);
@@ -194,6 +222,10 @@ export default function StudentsDirectoryView({
       allAttempts: attempts,
       allLectures: lectures,
       allLectureAttendances: lectureAttendances,
+      allAttendanceSessions: attendanceSessions,
+      allAttendanceRecords: attendanceRecords,
+      showAttendanceInProgress: showAttendance,
+      progressAttendanceWeight: attendanceWeight,
       doctorProfile: doctorScopeProfile
     }).scopedCourses;
   }, [
@@ -205,6 +237,10 @@ export default function StudentsDirectoryView({
     attempts,
     lectures,
     lectureAttendances,
+    attendanceSessions,
+    attendanceRecords,
+    showAttendance,
+    attendanceWeight,
     doctorScopeProfile
   ]);
 
@@ -305,7 +341,10 @@ export default function StudentsDirectoryView({
           >
             <div className="row-between" style={{ flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 800, fontSize: '1.04rem' }}>{student.displayName}</div>
+                <div style={{ fontWeight: 800, fontSize: '1.04rem' }}>
+                  {student.displayName}
+                  {student.studentCode ? ` (#${student.studentCode})` : ''}
+                </div>
                 <div className="muted" style={{ fontSize: '0.82rem' }}>
                   {[student.departmentName, student.academicYear, student.sectionName].filter(Boolean).join(' • ') ||
                     strings.unassignedDept}
@@ -342,6 +381,11 @@ export default function StudentsDirectoryView({
               <span className="pill pill-secondary">
                 {strings.progressLecturesLabel}: {summary.followedLectures}/{summary.totalLectures}
               </span>
+              {summary.totalQrSessions > 0 ? (
+                <span className="pill pill-primary">
+                  {strings.attendanceRateLabel}: {summary.qrAttendancePct}% ({summary.attendedQrSessions}/{summary.totalQrSessions})
+                </span>
+              ) : null}
               {summary.overdueAssignments > 0 ? (
                 <span className="pill pill-error">
                   {strings.overdueAssignmentsCountLabel}: {summary.overdueAssignments}
@@ -365,7 +409,10 @@ export default function StudentsDirectoryView({
           >
             <div className="row-between">
               <div>
-                <h3 style={{ margin: 0 }}>{selectedStudent.displayName}</h3>
+                <h3 style={{ margin: 0 }}>
+                  {selectedStudent.displayName}
+                  {selectedStudent.studentCode ? ` (#${selectedStudent.studentCode})` : ''}
+                </h3>
                 <div className="muted" style={{ fontSize: '0.82rem' }}>
                   {[selectedStudent.departmentName, selectedStudent.academicYear, selectedStudent.sectionName]
                     .filter(Boolean)
@@ -438,6 +485,14 @@ export default function StudentsDirectoryView({
                 <span className="muted" style={{ fontSize: '0.78rem' }}>{strings.progressLecturesLabel}</span>
                 <strong style={{ fontSize: '1.1rem' }}>
                   {detailProgress.followedLectures} / {detailProgress.totalLectures}
+                </strong>
+              </div>
+              <div className="m3-subsurface">
+                <span className="muted" style={{ fontSize: '0.78rem' }}>{strings.attendanceRateLabel}</span>
+                <strong style={{ fontSize: '1.1rem', color: 'var(--gold)' }}>
+                  {detailProgress.totalQrSessions > 0
+                    ? `${detailProgress.qrAttendancePct}% (${detailProgress.attendedQrSessions}/${detailProgress.totalQrSessions})`
+                    : '—'}
                 </strong>
               </div>
             </div>
@@ -517,6 +572,37 @@ export default function StudentsDirectoryView({
                     </div>
                     <span className={`pill ${attended ? 'pill-secondary' : 'pill-error'}`}>
                       {attended ? strings.attendedBadge : strings.notAttendedBadge}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+
+            {/* QR Attendance Sessions */}
+            <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
+              <QrCode size={16} style={{ color: 'var(--gold)' }} />
+              <span>{strings.qrAttendanceHistoryTitle} ({detailProgress.attendedQrSessions}/{detailProgress.totalQrSessions})</span>
+            </div>
+            {detailProgress.scopedAttendanceSessions.length === 0 ? (
+              <div className="muted" style={{ fontSize: '0.85rem' }}>{strings.noAttendanceSessionsYet}</div>
+            ) : (
+              detailProgress.scopedAttendanceSessions.map((sess) => {
+                const rec = detailProgress.studentQrRecords.find((r) => r.sessionId === sess.id);
+                const statusBadge = rec
+                  ? rec.status === 'LATE'
+                    ? strings.statusLate
+                    : rec.status === 'EXCUSED'
+                      ? strings.statusExcused
+                      : strings.statusPresent
+                  : strings.notAttendedBadge;
+                return (
+                  <div key={sess.id} className="m3-subsurface" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{sess.courseName}</div>
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>{sess.sessionDateKey}</div>
+                    </div>
+                    <span className={`pill ${rec ? 'pill-secondary' : 'pill-error'}`}>
+                      {statusBadge}
                     </span>
                   </div>
                 );

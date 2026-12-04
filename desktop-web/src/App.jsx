@@ -6,7 +6,6 @@ import {
   CalendarDays,
   ClipboardList,
   Clock,
-  FolderKanban,
   Home,
   LogOut,
   Menu,
@@ -29,8 +28,10 @@ import {
   normalizeUserRole,
   recordLectureAttendance,
   regenerateLectureRoom,
+  subscribeAllAttendanceRecords,
   subscribeAssignments,
   subscribeAssignmentSubmissions,
+  subscribeAttendanceSessions,
   subscribeAuditLogs,
   subscribeCourses,
   subscribeDepartments,
@@ -43,11 +44,18 @@ import {
   subscribeQuizzes,
   subscribeRoleInvites,
   subscribeScheduleItems,
+  subscribeSessionAttendanceRecords,
+  subscribeStudentRoster,
   subscribeSupportMessages,
   subscribeSystemSettings,
   subscribeUserProfile,
   subscribeUsersDirectory,
-  subscribeVerifiedFiles
+  startAttendanceSession,
+  rotateAttendanceToken,
+  endAttendanceSession,
+  submitQrAttendanceCheckIn,
+  upsertManualAttendanceRecord,
+  fetchUserEmailForReport
 } from './data/firestoreService';
 import { currentRoundId } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
@@ -62,8 +70,8 @@ import ChallengesView from './components/ChallengesView';
 import PlacementModal from './components/PlacementModal';
 import LiveLectureModal from './components/LiveLectureModal';
 import AiTutorView from './components/AiTutorView';
-import FilesVaultView from './components/FilesVaultView';
 import AccountConsoleView from './components/AccountConsoleView';
+import { HostAttendanceQrModal, StudentQrScannerModal } from './components/AttendanceQrModals';
 import ChatView from './components/ChatView';
 import NotificationsDrawer from './components/NotificationsDrawer';
 import StudentsDirectoryView from './components/StudentsDirectoryView';
@@ -297,7 +305,12 @@ function AuthenticatedShell({
   const [isBatchDownloadingOffline, setIsBatchDownloadingOffline] = useState(false);
   const [quizzes, setQuizzes] = useState([]);
   const [attempts, setAttempts] = useState([]);
-  const [files, setFiles] = useState([]);
+  const [attendanceSessions, setAttendanceSessions] = useState([]);
+  const [attendanceRecords, setAttendanceRecords] = useState([]);
+  const [studentRoster, setStudentRoster] = useState([]);
+  const [activeHostSessionId, setActiveHostSessionId] = useState(null);
+  const [activeSessionRecords, setActiveSessionRecords] = useState([]);
+  const [showStudentQrModal, setShowStudentQrModal] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [supportMessages, setSupportMessages] = useState([]);
   const [usersDirectory, setUsersDirectory] = useState([]);
@@ -394,7 +407,8 @@ function AuthenticatedShell({
       ),
       subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))),
       subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))),
-      subscribeVerifiedFiles(db, uid, setFiles, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync vault files.'))),
+      subscribeAttendanceSessions(db, isAdmin, studentYear, setAttendanceSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync QR attendance sessions.'))),
+      subscribeAllAttendanceRecords(db, uid, isAdmin, setAttendanceRecords, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync attendance records.'))),
       subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.'))),
       subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync support messages.')))
     ];
@@ -407,11 +421,23 @@ function AuthenticatedShell({
     }
     if (userRole === 'SUPER_ADMIN') {
       unsubs.push(subscribeAuditLogs(db, setAuditLogs, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync audit logs.'))));
+      unsubs.push(subscribeStudentRoster(db, setStudentRoster, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync student roster.'))));
     } else {
       setAuditLogs([]);
+      setStudentRoster([]);
     }
     return () => unsubs.forEach((u) => u && u());
   }, [db, uid, userRole, isAdmin, isBlockedNonSuper, studentYear]);
+
+  useEffect(() => {
+    if (!activeHostSessionId) {
+      setActiveSessionRecords([]);
+      return undefined;
+    }
+    return subscribeSessionAttendanceRecords(db, activeHostSessionId, setActiveSessionRecords, (e) =>
+      onShowToast(safeUserErrorMessage(e, 'Unable to sync session attendance.'))
+    );
+  }, [db, activeHostSessionId]);
 
   const refreshDriveNow = async (foldersToSync = driveFolders) => {
     if (!window.unicoreDesktop?.syncDriveFolders) return;
@@ -794,7 +820,6 @@ function AuthenticatedShell({
       'CHAT',
       ...(userRole !== 'STUDENT' ? ['STUDENTS'] : []),
       'AI_TUTOR',
-      'VAULT',
       'ACCOUNT'
     ]);
     let dest = notif?.targetRoute && allowed.has(notif.targetRoute) ? notif.targetRoute : null;
@@ -887,7 +912,6 @@ function AuthenticatedShell({
     { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
     ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : []),
     { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
-    { id: 'VAULT', label: strings.navFiles, icon: FolderKanban },
     { id: 'ACCOUNT', label: strings.navProfile, icon: User }
   ];
 
@@ -915,8 +939,7 @@ function AuthenticatedShell({
     { id: 'CAMPUS', label: strings.navCampus, icon: CalendarDays },
     { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
     ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : []),
-    { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
-    { id: 'VAULT', label: strings.navFiles, icon: FolderKanban }
+    { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles }
   ];
 
   return (
@@ -957,18 +980,24 @@ function AuthenticatedShell({
               </span>
               <span className="topbar-role-pill">{roleLabel}</span>
             </div>
-            {(userProfile?.academicYear || userProfile?.sectionName) ? (
+            {(userProfile?.departmentName || userProfile?.academicYear || userProfile?.sectionName || userProfile?.studentCode) ? (
               <span
                 style={{
-                  fontSize: '0.72rem',
+                  fontSize: '0.74rem',
                   color: 'var(--text-secondary)',
                   fontWeight: 600,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis'
+                  whiteSpace: 'normal',
+                  lineHeight: 1.35
                 }}
               >
-                {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
+                {[
+                  userProfile.departmentName,
+                  userProfile.academicYear,
+                  userProfile.sectionName,
+                  userProfile.studentCode ? `#${userProfile.studentCode}` : null
+                ]
+                  .filter(Boolean)
+                  .join(' • ')}
               </span>
             ) : null}
           </div>
@@ -1051,6 +1080,7 @@ function AuthenticatedShell({
                 language={prefs.language}
                 userRole={userRole}
                 userProfile={userProfile}
+                systemSettings={systemSettings}
                 courses={courses}
                 assignments={assignments}
                 submissions={submissions}
@@ -1059,7 +1089,10 @@ function AuthenticatedShell({
                 scheduleItems={scheduleItems}
                 lectures={lectures}
                 lectureAttendances={lectureAttendances}
+                attendanceSessions={attendanceSessions}
+                attendanceRecords={attendanceRecords}
                 onJoinLecture={handleJoinLecture}
+                onOpenQrScanner={() => setShowStudentQrModal(true)}
                 onNavigateTab={setTab}
               />
             ) : null}
@@ -1071,11 +1104,14 @@ function AuthenticatedShell({
                 auth={auth}
                 userRole={userRole}
                 userProfile={userProfile}
+                systemSettings={systemSettings}
                 courses={courses}
                 departments={departments}
                 assignments={assignments}
                 quizzes={quizzes}
                 attempts={attempts}
+                attendanceSessions={attendanceSessions}
+                attendanceRecords={attendanceRecords}
                 driveFolders={driveFolders}
                 driveFiles={driveFiles}
                 isDriveRefreshing={isDriveRefreshing}
@@ -1121,12 +1157,25 @@ function AuthenticatedShell({
                 assignments={assignments}
                 lectures={lectures}
                 lectureAttendances={lectureAttendances}
+                attendanceSessions={attendanceSessions}
                 instructions={instructions}
                 pomodoroState={pomodoroState}
                 onStartPomodoro={handleStartPomodoro}
                 onPausePomodoro={handlePausePomodoro}
                 onResetPomodoro={handleResetPomodoro}
                 onJoinLecture={handleJoinLecture}
+                onOpenQrScanner={() => setShowStudentQrModal(true)}
+                onStartAttendanceQr={async (opts) => {
+                  try {
+                    const session = await startAttendanceSession(db, auth, opts);
+                    setActiveHostSessionId(session.id);
+                  } catch (err) {
+                    onShowToast(safeUserErrorMessage(err, 'Could not start QR attendance.'));
+                  }
+                }}
+                onOpenAttendanceSession={(session) => {
+                  if (session?.id) setActiveHostSessionId(session.id);
+                }}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -1171,6 +1220,7 @@ function AuthenticatedShell({
                 strings={strings}
                 userRole={userRole}
                 userProfile={userProfile}
+                systemSettings={systemSettings}
                 usersDirectory={usersDirectory}
                 courses={courses}
                 assignments={assignments}
@@ -1179,6 +1229,8 @@ function AuthenticatedShell({
                 attempts={attempts}
                 lectures={lectures}
                 lectureAttendances={lectureAttendances}
+                attendanceSessions={attendanceSessions}
+                attendanceRecords={attendanceRecords}
               />
             ) : null}
 
@@ -1191,17 +1243,6 @@ function AuthenticatedShell({
                 systemSettings={systemSettings}
                 courses={courses}
                 driveFiles={driveFiles}
-                vaultFiles={files}
-                onShowToast={onShowToast}
-              />
-            ) : null}
-
-            {tab === 'VAULT' ? (
-              <FilesVaultView
-                strings={strings}
-                db={db}
-                auth={auth}
-                files={files}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -1230,6 +1271,7 @@ function AuthenticatedShell({
                 departments={departments}
                 courses={courses}
                 usersDirectory={usersDirectory}
+                studentRoster={studentRoster}
                 roleInvites={roleInvites}
                 supportMessages={supportMessages}
                 auditLogs={auditLogs}
@@ -1331,6 +1373,59 @@ function AuthenticatedShell({
             }
           }}
           onLeave={() => setActiveLecture(null)}
+        />
+      ) : null}
+
+      {activeHostSessionId ? (
+        <HostAttendanceQrModal
+          session={attendanceSessions.find((s) => s.id === activeHostSessionId) || null}
+          records={activeSessionRecords}
+          t={strings}
+          onRotateToken={async (session) => {
+            try {
+              await rotateAttendanceToken(db, session);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not rotate QR code.'));
+            }
+          }}
+          onManualAdd={async (session, code, name, status) => {
+            try {
+              await upsertManualAttendanceRecord(db, auth, {
+                session,
+                rawStudentCode: code,
+                rawStudentName: name,
+                status
+              });
+              onShowToast(`${strings.manualCheckInAction}: ${name}`);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not record manual attendance.'));
+            }
+          }}
+          onEndSession={async (session, count, archiveName) => {
+            try {
+              await endAttendanceSession(db, auth, session, count, archiveName);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not close attendance session.'));
+            }
+          }}
+          onResolveHostEmail={(session) => fetchUserEmailForReport(db, session?.hostUid || uid)}
+          onClose={() => setActiveHostSessionId(null)}
+        />
+      ) : null}
+
+      {showStudentQrModal ? (
+        <StudentQrScannerModal
+          t={strings}
+          onQrScanned={async (rawPayload) => {
+            try {
+              await submitQrAttendanceCheckIn(db, auth, rawPayload, userProfile);
+              setShowStudentQrModal(false);
+              onShowToast(strings.attendedBadge);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not record QR attendance.'));
+            }
+          }}
+          onClose={() => setShowStudentQrModal(false)}
         />
       ) : null}
     </div>

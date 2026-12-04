@@ -5,8 +5,9 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
-  FolderKanban,
   MessageSquare,
+  QrCode,
+  School,
   Sparkles,
   Users,
   Video
@@ -41,6 +42,7 @@ export default function HomeDashboardView({
   language,
   userRole,
   userProfile,
+  systemSettings = null,
   courses = [],
   assignments = [],
   submissions = [],
@@ -49,7 +51,10 @@ export default function HomeDashboardView({
   scheduleItems = [],
   lectures = [],
   lectureAttendances = [],
+  attendanceSessions = [],
+  attendanceRecords = [],
   onJoinLecture,
+  onOpenQrScanner,
   onNavigateTab
 }) {
   const isArabic = language !== 'ENGLISH';
@@ -61,6 +66,7 @@ export default function HomeDashboardView({
     return () => clearInterval(id);
   }, []);
 
+  const showAttendance = systemSettings?.showAttendanceInProgress !== false;
   const progress = useMemo(
     () =>
       computeStudentProgress({
@@ -72,9 +78,27 @@ export default function HomeDashboardView({
         allAttempts: attempts,
         allLectures: lectures,
         allLectureAttendances: lectureAttendances,
+        allAttendanceSessions: attendanceSessions,
+        allAttendanceRecords: attendanceRecords,
+        showAttendanceInProgress: showAttendance,
+        progressAttendanceWeight: systemSettings?.progressAttendanceWeight ?? 25,
         nowMs
       }),
-    [userProfile, courses, assignments, submissions, quizzes, attempts, lectures, lectureAttendances, nowMs]
+    [
+      userProfile,
+      courses,
+      assignments,
+      submissions,
+      quizzes,
+      attempts,
+      lectures,
+      lectureAttendances,
+      attendanceSessions,
+      attendanceRecords,
+      showAttendance,
+      systemSettings?.progressAttendanceWeight,
+      nowMs
+    ]
   );
 
   // Combined lecture schedule: embedded live lectures first, then published schedule items, then recent courses
@@ -151,11 +175,14 @@ export default function HomeDashboardView({
   const strokeDashoffset = circumference * (1 - Math.max(0, Math.min(100, progress.overallPct)) / 100);
 
   const quickHubItems = [
+    ...(userRole === 'STUDENT' && onOpenQrScanner
+      ? [{ id: 'QR_SCAN', label: strings.scanAttendanceQrAction, icon: QrCode, onClick: onOpenQrScanner }]
+      : []),
+    { id: 'COURSES', label: strings.navCourses, icon: School },
     { id: 'DUE', label: strings.navDue, icon: CalendarDays },
     { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
     { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
     { id: 'CAMPUS', label: strings.navCampus, icon: Video },
-    { id: 'VAULT', label: strings.navFiles, icon: FolderKanban },
     ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : [])
   ];
 
@@ -235,7 +262,7 @@ export default function HomeDashboardView({
               </div>
               <div className="m3-subsurface" style={{ padding: '7px 8px', alignItems: 'center', background: 'rgba(255,255,255,0.07)', borderColor: 'rgba(245,158,11,0.18)' }}>
                 <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#FDE047' }}>
-                  {progress.avgQuizScorePct}%
+                  {progress.avgQuizScore !== null ? `${progress.avgQuizScore}%` : '—'}
                 </span>
                 <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.74)', whiteSpace: 'nowrap' }}>
                   {strings.avgQuizScoreLabel}
@@ -243,10 +270,14 @@ export default function HomeDashboardView({
               </div>
               <div className="m3-subsurface" style={{ padding: '7px 8px', alignItems: 'center', background: 'rgba(255,255,255,0.07)', borderColor: 'rgba(245,158,11,0.18)' }}>
                 <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#FDE047' }}>
-                  {progress.overdueTasksCount}
+                  {showAttendance && progress.totalQrSessions > 0
+                    ? `${progress.qrAttendancePct}%`
+                    : progress.overdueAssignments}
                 </span>
                 <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.74)', whiteSpace: 'nowrap' }}>
-                  {strings.overdueAssignmentsCountLabel}
+                  {showAttendance && progress.totalQrSessions > 0
+                    ? strings.attendanceRateLabel
+                    : strings.overdueAssignmentsCountLabel}
                 </span>
               </div>
             </div>
@@ -440,7 +471,7 @@ export default function HomeDashboardView({
               key={hub.id}
               type="button"
               className="quick-hub-chip"
-              onClick={() => onNavigateTab(hub.id)}
+              onClick={() => (hub.onClick ? hub.onClick() : onNavigateTab(hub.id))}
             >
               <HubIcon size={16} style={{ color: 'var(--gold)' }} />
               <span>{hub.label}</span>

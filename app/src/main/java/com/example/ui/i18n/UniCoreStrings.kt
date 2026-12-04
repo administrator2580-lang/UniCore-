@@ -361,6 +361,71 @@ interface UniCoreStrings {
     val restartRoomAction: String
     val jitsiWaitingStudentNote: String
     val jitsiWaitingHostNote: String
+    // Comprehensive 6-part upgrade strings
+    val studentCodeLabel: String
+    val fullNameConfirmLabel: String
+    val studentCodeRosterHelp: String
+    val rosterManagementTitle: String
+    val importRosterAction: String
+    val addRosterEntryAction: String
+    val unlinkRosterClaimAction: String
+    val downloadRosterTemplateAction: String
+    val rosterClaimedByLabel: String
+    val rosterUnclaimedLabel: String
+    val editStudentPlacementAction: String
+    val importScheduleAction: String
+    val syncScheduleAction: String
+    val downloadScheduleTemplateAction: String
+    val scheduleImportUrlLabel: String
+    val startAttendanceQrAction: String
+    val scanAttendanceQrAction: String
+    val attendanceSessionTitle: String
+    val attendanceQrCodeDesc: String
+    val qrAutoRotateNote: String
+    val refreshQrAction: String
+    val attendeesCountLabel: String
+    val manualCheckInAction: String
+    val statusPresent: String
+    val statusLate: String
+    val statusExcused: String
+    val noAttendeesYet: String
+    val endAndExportAttendanceAction: String
+    val exportAttendanceReportAction: String
+    val scanQrInstructions: String
+    val cameraPermissionDeniedNote: String
+    val cameraPermissionPromptNote: String
+    val grantCameraPermissionAction: String
+    val qrPasteFallbackHint: String
+    val confirmAction: String
+    val attendanceRateLabel: String
+    val showAttendanceInProgressLabel: String
+    val progressAttendanceWeightLabel: String
+    val qrAttendanceHistoryTitle: String
+    val noAttendanceSessionsYet: String
+
+    val scanQrAttendanceAction: String get() = scanAttendanceQrAction
+    val startQrAttendanceAction: String get() = startAttendanceQrAction
+    val attendanceStatLabel: String get() = attendanceRateLabel
+    val attendancePresent: String get() = statusPresent
+    val attendanceLate: String get() = statusLate
+    val attendanceExcused: String get() = statusExcused
+    val scheduleUrlLabel: String get() = scheduleImportUrlLabel
+    val downloadExcelTemplateAction: String get() = downloadScheduleTemplateAction
+    val uploadExcelCsvAction: String
+        get() = if (language == AppLanguage.ARABIC) "استيراد ملف Excel / CSV" else "Upload Excel / CSV"
+    val studentCodePlaceholder: String get() = "20250123"
+    val verifyRosterAction: String
+        get() = if (language == AppLanguage.ARABIC) "مطابقة" else "Verify"
+    val attendanceActiveBadge: String
+        get() = if (language == AppLanguage.ARABIC) "مفتوح الآن" else "Active"
+    val attendanceEndedBadge: String
+        get() = if (language == AppLanguage.ARABIC) "منتهي" else "Ended"
+    val scheduleImportHint: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "ارفع ملف Excel (.xlsx) أو CSV بأعمدة الجدول، أو الصق رابط Google Sheet / CSV للمزامنة."
+        } else {
+            "Upload an Excel (.xlsx) or CSV schedule file, or paste a Google Sheet / CSV link to sync."
+        }
 }
 
 @Immutable
@@ -719,6 +784,46 @@ object EnglishStrings : UniCoreStrings {
     override val restartRoomAction = "Restart Room"
     override val jitsiWaitingStudentNote = "Waiting for the Doctor/Moderator to start the conference. If Jitsi pauses for moderator arrival, stay here or tap Retry / Refresh."
     override val jitsiWaitingHostNote = "You are Host/Moderator. If Jitsi asks for moderator log-in or stalls, tap Restart Room to launch a fresh room for everyone."
+    override val studentCodeLabel = "Student Code / University ID"
+    override val fullNameConfirmLabel = "Full Name (as registered in sheet)"
+    override val studentCodeRosterHelp = "Enter your official Student Code and full name to match your university roster."
+    override val rosterManagementTitle = "Student Code & Name Roster"
+    override val importRosterAction = "Import Roster (Excel/CSV)"
+    override val addRosterEntryAction = "Add Student Record"
+    override val unlinkRosterClaimAction = "Unlink Device/Account"
+    override val downloadRosterTemplateAction = "Download Roster Template (.xlsx)"
+    override val rosterClaimedByLabel = "Claimed"
+    override val rosterUnclaimedLabel = "Unclaimed"
+    override val editStudentPlacementAction = "Edit Dept / Year / Section / Code"
+    override val importScheduleAction = "Import Schedule (Excel / Link)"
+    override val syncScheduleAction = "Refresh / Sync Schedule"
+    override val downloadScheduleTemplateAction = "Download Template (.xlsx)"
+    override val scheduleImportUrlLabel = "Direct Schedule Link (Google Sheet / CSV URL)"
+    override val startAttendanceQrAction = "Start QR Attendance"
+    override val scanAttendanceQrAction = "Scan Attendance QR"
+    override val attendanceSessionTitle = "Smart QR Attendance"
+    override val attendanceQrCodeDesc = "Dynamic Attendance QR Code"
+    override val qrAutoRotateNote = "Auto-rotates every 15s"
+    override val refreshQrAction = "Rotate Now"
+    override val attendeesCountLabel = "Attendees"
+    override val manualCheckInAction = "Manual Check-in"
+    override val statusPresent = "Present"
+    override val statusLate = "Late"
+    override val statusExcused = "Excused"
+    override val noAttendeesYet = "No students scanned yet."
+    override val endAndExportAttendanceAction = "End Attendance & Export Report"
+    override val exportAttendanceReportAction = "Export Report (.xlsx)"
+    override val scanQrInstructions = "Point the camera at your instructor’s dynamic QR code."
+    override val cameraPermissionDeniedNote = "Camera permission denied or unavailable. Grant permission or paste payload below."
+    override val cameraPermissionPromptNote = "Camera permission is needed to scan the live attendance QR code."
+    override val grantCameraPermissionAction = "Enable Camera"
+    override val qrPasteFallbackHint = "Or paste QR payload"
+    override val confirmAction = "Confirm"
+    override val attendanceRateLabel = "QR Attendance"
+    override val showAttendanceInProgressLabel = "Include QR Attendance in Home Progress"
+    override val progressAttendanceWeightLabel = "Attendance Weight in Progress (%)"
+    override val qrAttendanceHistoryTitle = "QR Attendance Sessions"
+    override val noAttendanceSessionsYet = "No QR attendance sessions recorded yet."
 }
 
 @Immutable
@@ -1077,6 +1182,46 @@ object ArabicStrings : UniCoreStrings {
     override val restartRoomAction = "تجديد الغرفة"
     override val jitsiWaitingStudentNote = "في انتظار بدء البث من الدكتور أو المشرف. إذا ظهرت شاشة انتظار المشرف من Jitsi يمكنك الانتظار أو الضغط على إعادة المحاولة."
     override val jitsiWaitingHostNote = "أنت مضيف المحاضرة. إذا طلب خادم Jitsi تسجيل دخول المشرف أو علقت الجلسة اضغط «تجديد الغرفة» لفتح غرفة جديدة للجميع فوراً."
+    override val studentCodeLabel = "كود الطالب / الرقم الجامعي"
+    override val fullNameConfirmLabel = "الاسم الكامل (كما بالكشف)"
+    override val studentCodeRosterHelp = "أدخل كودك الجامعي واسمك الكامل للمطابقة مع كشف الطلاب المعتمد."
+    override val rosterManagementTitle = "كشف أكواد وأسماء الطلاب"
+    override val importRosterAction = "استيراد الكشف (Excel / CSV)"
+    override val addRosterEntryAction = "إضافة طالب للكشف"
+    override val unlinkRosterClaimAction = "فك ارتباط الحساب/الجهاز"
+    override val downloadRosterTemplateAction = "تحميل نموذج الكشف (.xlsx)"
+    override val rosterClaimedByLabel = "مربوط بحساب"
+    override val rosterUnclaimedLabel = "غير مربوط"
+    override val editStudentPlacementAction = "تعديل القسم / الفرقة / السكشن / الكود"
+    override val importScheduleAction = "استيراد جدول (Excel / رابط)"
+    override val syncScheduleAction = "تحديث / مزامنة الجدول"
+    override val downloadScheduleTemplateAction = "تحميل قالب الجدول (.xlsx)"
+    override val scheduleImportUrlLabel = "رابط جدول مباشر (Google Sheet / CSV URL)"
+    override val startAttendanceQrAction = "بدء تسجيل الحضور (QR)"
+    override val scanAttendanceQrAction = "مسح كود الحضور"
+    override val attendanceSessionTitle = "تسجيل الحضور الذكي (QR)"
+    override val attendanceQrCodeDesc = "كود الحضور المتغير"
+    override val qrAutoRotateNote = "يتجدد تلقائياً كل ١٥ ثانية"
+    override val refreshQrAction = "تجديد الكود الآن"
+    override val attendeesCountLabel = "عدد الحضور"
+    override val manualCheckInAction = "تسجيل يدوي"
+    override val statusPresent = "حاضر"
+    override val statusLate = "متأخر"
+    override val statusExcused = "بعذر"
+    override val noAttendeesYet = "لم يتم مسح أي طالب بعد."
+    override val endAndExportAttendanceAction = "إنهاء الحضور وتصدير التقرير"
+    override val exportAttendanceReportAction = "تصدير تقرير الحضور (.xlsx)"
+    override val scanQrInstructions = "وجّه الكاميرا نحو كود الحضور الظاهر لدى المحاضر."
+    override val cameraPermissionDeniedNote = "صلاحية الكاميرا مرفوضة أو غير متاحة. فعّل الصلاحية أو الصق الكود أدناه."
+    override val cameraPermissionPromptNote = "صلاحية الكاميرا مطلوبة لمسح كود الحضور المباشر."
+    override val grantCameraPermissionAction = "تفعيل الكاميرا"
+    override val qrPasteFallbackHint = "أو الصق نص الكود يدوياً"
+    override val confirmAction = "تأكيد"
+    override val attendanceRateLabel = "حضور QR"
+    override val showAttendanceInProgressLabel = "تضمين نسبة حضور QR في تقدم الرئيسية"
+    override val progressAttendanceWeightLabel = "وزن الحضور في نسبة التقدم (%)"
+    override val qrAttendanceHistoryTitle = "جلسات حضور QR"
+    override val noAttendanceSessionsYet = "لا توجد جلسات حضور QR مسجلة بعد."
 }
 
 fun stringsFor(language: AppLanguage): UniCoreStrings = when (language) {

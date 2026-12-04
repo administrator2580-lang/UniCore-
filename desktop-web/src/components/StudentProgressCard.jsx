@@ -1,18 +1,22 @@
 import React, { useMemo } from 'react';
-import { AlertTriangle, BookOpenCheck, CheckCircle2, ClipboardCheck, TrendingUp } from 'lucide-react';
+import { AlertTriangle, BookOpenCheck, CheckCircle2, ClipboardCheck, QrCode, TrendingUp } from 'lucide-react';
 import { computeStudentProgress } from '../data/progressCalculator';
 
 export default function StudentProgressCard({
   strings,
   userProfile,
+  systemSettings = null,
   courses = [],
   assignments = [],
   submissions = [],
   quizzes = [],
   attempts = [],
   lectures = [],
-  lectureAttendances = []
+  lectureAttendances = [],
+  attendanceSessions = [],
+  attendanceRecords = []
 }) {
+  const showAttendance = systemSettings?.showAttendanceInProgress !== false;
   const summary = useMemo(
     () =>
       computeStudentProgress({
@@ -23,9 +27,26 @@ export default function StudentProgressCard({
         allQuizzes: quizzes,
         allAttempts: attempts,
         allLectures: lectures,
-        allLectureAttendances: lectureAttendances
+        allLectureAttendances: lectureAttendances,
+        allAttendanceSessions: attendanceSessions,
+        allAttendanceRecords: attendanceRecords,
+        showAttendanceInProgress: showAttendance,
+        progressAttendanceWeight: systemSettings?.progressAttendanceWeight ?? 25
       }),
-    [userProfile, courses, assignments, submissions, quizzes, attempts, lectures, lectureAttendances]
+    [
+      userProfile,
+      courses,
+      assignments,
+      submissions,
+      quizzes,
+      attempts,
+      lectures,
+      lectureAttendances,
+      attendanceSessions,
+      attendanceRecords,
+      showAttendance,
+      systemSettings?.progressAttendanceWeight
+    ]
   );
 
   return (
@@ -61,7 +82,7 @@ export default function StudentProgressCard({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
           gap: '10px'
         }}
       >
@@ -94,6 +115,18 @@ export default function StudentProgressCard({
             {summary.followedLectures} / {summary.totalLectures}
           </div>
         </div>
+
+        {showAttendance && summary.totalQrSessions > 0 ? (
+          <div className="m3-subsurface" style={{ background: 'var(--surface)', gap: '4px' }}>
+            <div className="row-gap" style={{ color: 'var(--gold)', fontWeight: 700, fontSize: '0.82rem' }}>
+              <QrCode size={15} />
+              <span>{strings.attendanceRateLabel}</span>
+            </div>
+            <div style={{ fontWeight: 800, fontSize: '1.15rem' }}>
+              {summary.qrAttendancePct}% ({summary.attendedQrSessions}/{summary.totalQrSessions})
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {summary.overdueAssignments > 0 || summary.avgQuizScore !== null || summary.avgAssignmentPct !== null ? (

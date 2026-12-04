@@ -1,0 +1,643 @@
+package com.example.util
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Xml
+import androidx.core.content.FileProvider
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
+import com.example.data.model.ScheduleItemType
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class ImportedRosterRow(
+    val studentCode: String,
+    val studentName: String,
+    val normalizedName: String,
+    val departmentName: String?,
+    val academicYear: String?,
+    val sectionName: String?
+)
+
+data class ImportedScheduleRow(
+    val title: String,
+    val itemType: ScheduleItemType,
+    val dayOfWeek: Int,
+    val startTimeText: String,
+    val endTimeText: String,
+    val locationOrMode: String,
+    val instructorName: String?,
+    val departmentName: String?,
+    val academicYear: String?,
+    val sectionName: String?,
+    val videoUrl: String?
+)
+
+object XlsxHelper {
+
+    fun normalizeScheduleImportUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val sheetMatch = Regex("^https://docs\\.google\\.com/spreadsheets/d/([a-zA-Z0-9_-]+)(/.*)?$")
+            .matchEntire(trimmed)
+        if (sheetMatch != null && !trimmed.contains("output=csv", ignoreCase = true) && !trimmed.contains("format=csv", ignoreCase = true)) {
+            val id = sheetMatch.groupValues[1]
+            val gidMatch = Regex("gid=(\\d+)").find(trimmed)
+            val gidSuffix = if (gidMatch != null) "&gid=${gidMatch.groupValues[1]}" else ""
+            return "https://docs.google.com/spreadsheets/d/$id/export?format=csv$gidSuffix"
+        }
+        return trimmed
+    }
+
+    fun readSpreadsheetRows(context: Context, uri: Uri): List<List<String>> {
+        val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+        val pathHint = uri.lastPathSegment.orEmpty().lowercase(Locale.ROOT)
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            readSpreadsheetStream(stream, mime.ifBlank { pathHint })
+        } ?: emptyList()
+    }
+
+    fun readSpreadsheetStream(input: InputStream, hint: String): List<List<String>> {
+        val bytes = BufferedInputStream(input).readBytes()
+        if (bytes.isEmpty()) return emptyList()
+        val isZipMagic = bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte()
+        return if (isZipMagic || hint.contains("spreadsheetml") || hint.endsWith(".xlsx")) {
+            parseXlsxBytes(bytes)
+        } else {
+            parseCsvBytes(bytes)
+        }
+    }
+
+    private fun parseXlsxBytes(bytes: ByteArray): List<List<String>> {
+        val entries = mutableMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val lower = entry.name.lowercase(Locale.ROOT)
+                    if (lower == "xl/sharedstrings.xml" || lower.startsWith("xl/worksheets/sheet")) {
+                        entries[lower] = zis.readBytes()
+                    }
+                }
+                entry = zis.nextEntry
+            }
+        }
+        val sharedStrings = entries["xl/sharedstrings.xml"]?.let { parseSharedStrings(it) }.orEmpty()
+        val sheetBytes = entries["xl/worksheets/sheet1.xml"]
+            ?: entries.entries.sortedBy { it.key }.firstOrNull { it.key.startsWith("xl/worksheets/sheet") }?.value
+            ?: return emptyList()
+        return parseWorksheetXml(sheetBytes, sharedStrings)
+    }
+
+    private fun parseSharedStrings(bytes: ByteArray): List<String> {
+        val list = mutableListOf<String>()
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+        var inSi = false
+        var inT = false
+        var current = StringBuilder()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "si" -> {
+                            inSi = true
+                            current = StringBuilder()
+                        }
+                        "t" -> if (inSi) inT = true
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inSi && inT) current.append(parser.text ?: "")
+                }
+                XmlPullParser.END_TAG -> {
+                    when (parser.name) {
+                        "t" -> inT = false
+                        "si" -> {
+                            list.add(current.toString())
+                            inSi = false
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return list
+    }
+
+    private fun parseWorksheetXml(bytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+
+        var currentRow: MutableMap<Int, String>? = null
+        var currentColIdx = 0
+        var currentCellType = ""
+        var inV = false
+        var inT = false
+        var cellText = StringBuilder()
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "row" -> {
+                            currentRow = sortedMapOf()
+                            currentColIdx = 0
+                        }
+                        "c" -> {
+                            val ref = parser.getAttributeValue(null, "r")
+                            currentColIdx = if (!ref.isNullOrBlank()) colLettersToIndex(ref) else currentColIdx
+                            currentCellType = parser.getAttributeValue(null, "t").orEmpty()
+                            cellText = StringBuilder()
+                        }
+                        "v" -> inV = true
+                        "t" -> inT = true
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inV || inT) cellText.append(parser.text ?: "")
+                }
+                XmlPullParser.END_TAG -> {
+                    when (parser.name) {
+                        "v" -> inV = false
+                        "t" -> inT = false
+                        "c" -> {
+                            val raw = cellText.toString().trim()
+                            val resolved = when (currentCellType) {
+                                "s" -> raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: ""
+                                "b" -> if (raw == "1") "TRUE" else "FALSE"
+                                else -> raw
+                            }
+                            if (resolved.isNotBlank()) {
+                                currentRow?.put(currentColIdx, resolved.trim())
+                            }
+                            currentColIdx++
+                        }
+                        "row" -> {
+                            val map = currentRow
+                            if (map != null && map.isNotEmpty()) {
+                                val maxCol = map.keys.maxOrNull() ?: 0
+                                val list = (0..maxCol).map { map[it].orEmpty() }
+                                if (list.any { it.isNotBlank() }) {
+                                    rows.add(list)
+                                }
+                            }
+                            currentRow = null
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return rows
+    }
+
+    private fun colLettersToIndex(cellRef: String): Int {
+        var idx = 0
+        for (ch in cellRef) {
+            if (ch in 'A'..'Z') {
+                idx = idx * 26 + (ch.code - 'A'.code + 1)
+            } else if (ch in 'a'..'z') {
+                idx = idx * 26 + (ch.code - 'a'.code + 1)
+            } else {
+                break
+            }
+        }
+        return (idx - 1).coerceAtLeast(0)
+    }
+
+    private fun parseCsvBytes(bytes: ByteArray): List<List<String>> {
+        var text = bytes.toString(Charsets.UTF_8)
+        if (text.startsWith("\uFEFF")) text = text.substring(1)
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        val delimiter = if (firstLine.count { it == ';' } > firstLine.count { it == ',' }) ';' else ','
+
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (inQuotes) {
+                if (ch == '"') {
+                    if (i + 1 < text.length && text[i + 1] == '"') {
+                        field.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(ch)
+                }
+            } else {
+                when (ch) {
+                    '"' -> inQuotes = true
+                    delimiter -> {
+                        row.add(field.toString().trim())
+                        field.clear()
+                    }
+                    '\n' -> {
+                        row.add(field.toString().trim())
+                        field.clear()
+                        if (row.any { it.isNotBlank() }) rows.add(row)
+                        row = mutableListOf()
+                    }
+                    '\r' -> Unit
+                    else -> field.append(ch)
+                }
+            }
+            i++
+        }
+        row.add(field.toString().trim())
+        if (row.any { it.isNotBlank() }) rows.add(row)
+        return rows
+    }
+
+    fun parseRosterRows(rawRows: List<List<String>>): List<ImportedRosterRow> {
+        if (rawRows.isEmpty()) return emptyList()
+        val header = rawRows.first().map { ArabicNormalizer.normalizeArabicName(it) }
+        fun findCol(vararg aliases: String): Int {
+            return header.indexOfFirst { col -> aliases.any { alias -> col == alias || col.contains(alias) } }
+        }
+        val codeIdx = findCol("كود", "studentcode", "code", "الرقم الجامعي", "id")
+        val nameIdx = findCol("اسم الطالب", "الاسم", "studentname", "name")
+        val deptIdx = findCol("القسم", "التخصص", "department", "dept")
+        val yearIdx = findCol("الفرقة", "الفرقه", "السنة", "السنه", "year", "academicyear")
+        val secIdx = findCol("السكشن", "الشعبة", "الشعبه", "section")
+
+        val hasHeader = codeIdx >= 0 || nameIdx >= 0
+        val startIndex = if (hasHeader) 1 else 0
+        val effCodeIdx = if (codeIdx >= 0) codeIdx else 0
+        val effNameIdx = if (nameIdx >= 0) nameIdx else 1
+        val effDeptIdx = if (deptIdx >= 0) deptIdx else if (hasHeader) -1 else 2
+        val effYearIdx = if (yearIdx >= 0) yearIdx else if (hasHeader) -1 else 3
+        val effSecIdx = if (secIdx >= 0) secIdx else if (hasHeader) -1 else 4
+
+        val out = mutableListOf<ImportedRosterRow>()
+        for (i in startIndex until rawRows.size) {
+            val r = rawRows[i]
+            val rawCode = r.getOrNull(effCodeIdx).orEmpty()
+            val rawName = r.getOrNull(effNameIdx).orEmpty().trim()
+            val cleanCode = ArabicNormalizer.normalizeStudentCode(rawCode)
+            val normName = ArabicNormalizer.normalizeArabicName(rawName)
+            if (cleanCode.length < 2 || normName.length < 2) continue
+            out.add(
+                ImportedRosterRow(
+                    studentCode = cleanCode,
+                    studentName = rawName.take(80),
+                    normalizedName = normName.take(80),
+                    departmentName = effDeptIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(80) },
+                    academicYear = effYearIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(40) },
+                    sectionName = effSecIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(40) }
+                )
+            )
+        }
+        return out.distinctBy { it.studentCode }
+    }
+
+    fun parseScheduleRows(rawRows: List<List<String>>): List<ImportedScheduleRow> {
+        if (rawRows.isEmpty()) return emptyList()
+        val header = rawRows.first().map { ArabicNormalizer.normalizeArabicName(it) }
+        fun findCol(vararg aliases: String): Int {
+            return header.indexOfFirst { col -> aliases.any { alias -> col == alias || col.contains(alias) } }
+        }
+        val titleIdx = findCol("الماده", "المادة", "العنوان", "المقرر", "title", "course", "subject")
+        val typeIdx = findCol("النوع", "نوع الحصه", "type")
+        val dayIdx = findCol("اليوم", "day")
+        val startIdx = findCol("من", "البدايه", "البداية", "وقت البدء", "start")
+        val endIdx = findCol("الي", "إلى", "النهايه", "النهاية", "وقت الانتهاء", "end")
+        val locIdx = findCol("المدرج", "المعمل", "المكان", "القاعه", "القاعة", "location", "hall", "room")
+        val instIdx = findCol("الدكتور", "المحاضر", "المعيد", "instructor", "doctor", "lecturer", "ta")
+        val deptIdx = findCol("القسم", "التخصص", "department", "dept")
+        val yearIdx = findCol("الفرقه", "الفرقة", "year", "academicyear")
+        val secIdx = findCol("السكشن", "الشعبه", "الشعبة", "section")
+        val urlIdx = findCol("الرابط", "رابط", "link", "url")
+
+        val hasHeader = titleIdx >= 0 || dayIdx >= 0 || startIdx >= 0
+        val startRow = if (hasHeader) 1 else 0
+        val cTitle = if (titleIdx >= 0) titleIdx else 0
+        val cType = if (typeIdx >= 0) typeIdx else if (hasHeader) -1 else 1
+        val cDay = if (dayIdx >= 0) dayIdx else 2
+        val cStart = if (startIdx >= 0) startIdx else 3
+        val cEnd = if (endIdx >= 0) endIdx else 4
+        val cLoc = if (locIdx >= 0) locIdx else 5
+        val cInst = if (instIdx >= 0) instIdx else 6
+        val cDept = if (deptIdx >= 0) deptIdx else if (hasHeader) -1 else 7
+        val cYear = if (yearIdx >= 0) yearIdx else if (hasHeader) -1 else 8
+        val cSec = if (secIdx >= 0) secIdx else if (hasHeader) -1 else 9
+        val cUrl = if (urlIdx >= 0) urlIdx else -1
+
+        val out = mutableListOf<ImportedScheduleRow>()
+        for (i in startRow until rawRows.size) {
+            val r = rawRows[i]
+            val title = r.getOrNull(cTitle).orEmpty().trim()
+            if (title.length < 2) continue
+            val rawType = if (cType >= 0) r.getOrNull(cType).orEmpty() else ""
+            val itemType = parseScheduleType(rawType)
+            val dayOfWeek = parseDayOfWeek(r.getOrNull(cDay).orEmpty())
+            val startTime = ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cStart).orEmpty()).trim().ifBlank { "09:00" }
+            val endTime = ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cEnd).orEmpty()).trim().ifBlank { "11:00" }
+            val loc = r.getOrNull(cLoc).orEmpty().trim().ifBlank { if (itemType == ScheduleItemType.SECTION) "معمل / سكشن" else "مدرج" }
+            val inst = r.getOrNull(cInst)?.trim()?.takeIf { it.isNotBlank() }?.take(80)
+            val dept = if (cDept >= 0) r.getOrNull(cDept)?.trim()?.takeIf { it.isNotBlank() }?.take(80) else null
+            val year = if (cYear >= 0) r.getOrNull(cYear)?.trim()?.takeIf { it.isNotBlank() }?.take(40) else null
+            val sec = if (cSec >= 0) r.getOrNull(cSec)?.trim()?.takeIf { it.isNotBlank() }?.take(40) else null
+            val url = if (cUrl >= 0) r.getOrNull(cUrl)?.trim()?.takeIf { it.startsWith("https://") } else null
+            out.add(
+                ImportedScheduleRow(
+                    title = title.take(120),
+                    itemType = itemType,
+                    dayOfWeek = dayOfWeek,
+                    startTimeText = startTime.take(30),
+                    endTimeText = endTime.take(30),
+                    locationOrMode = loc.take(100),
+                    instructorName = inst,
+                    departmentName = dept,
+                    academicYear = year,
+                    sectionName = sec,
+                    videoUrl = url
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseScheduleType(raw: String): ScheduleItemType {
+        val norm = ArabicNormalizer.normalizeArabicName(raw)
+        return when {
+            norm.contains("سكشن") || norm.contains("معمل") || norm.contains("section") || norm.contains("lab") -> ScheduleItemType.SECTION
+            norm.contains("اسينمنت") || norm.contains("تكليف") || norm.contains("واجب") || norm.contains("assignment") -> ScheduleItemType.ASSIGNMENT
+            norm.contains("امتحان") || norm.contains("اختبار") || norm.contains("exam") || norm.contains("quiz") -> ScheduleItemType.EXAM
+            else -> ScheduleItemType.LECTURE
+        }
+    }
+
+    private fun parseDayOfWeek(raw: String): Int {
+        val norm = ArabicNormalizer.normalizeArabicName(raw)
+        norm.toIntOrNull()?.let { if (it in 0..6) return it }
+        return when {
+            norm.contains("سبت") || norm.contains("sat") -> 0
+            norm.contains("احد") || norm.contains("sun") -> 1
+            norm.contains("اثنين") || norm.contains("mon") -> 2
+            norm.contains("ثلاث") || norm.contains("tue") -> 3
+            norm.contains("اربع") || norm.contains("wed") -> 4
+            norm.contains("خميس") || norm.contains("thu") -> 5
+            norm.contains("جمع") || norm.contains("fri") -> 6
+            else -> 0
+        }
+    }
+
+    fun writeXlsxFile(
+        targetFile: File,
+        sheetName: String,
+        headers: List<String>,
+        rows: List<List<String>>
+    ): File {
+        targetFile.parentFile?.mkdirs()
+        val safeSheet = sheetName.replace(Regex("[\\\\/*?:\\[\\]]"), " ").trim().take(28).ifBlank { "Sheet1" }
+
+        fun escXml(raw: String): String = raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+        fun colName(zeroBased: Int): String {
+            var n = zeroBased + 1
+            val sb = StringBuilder()
+            while (n > 0) {
+                val rem = (n - 1) % 26
+                sb.append(('A'.code + rem).toChar())
+                n = (n - 1) / 26
+            }
+            return sb.reverse().toString()
+        }
+
+        val allRows = listOf(headers) + rows
+        val sheetXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+            append("""<sheetData>""")
+            allRows.forEachIndexed { rIdx, cols ->
+                val rowNum = rIdx + 1
+                val styleAttr = if (rIdx == 0) """ s="1"""" else ""
+                append("""<row r="$rowNum">""")
+                cols.forEachIndexed { cIdx, value ->
+                    val ref = "${colName(cIdx)}$rowNum"
+                    append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">${escXml(value)}</t></is></c>""")
+                }
+                append("</row>")
+            }
+            append("</sheetData></worksheet>")
+        }
+
+        val contentTypesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>"""
+
+        val rootRelsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"""
+
+        val workbookXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets><sheet name="${escXml(safeSheet)}" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"""
+
+        val workbookRelsXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"""
+
+        val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF13172A"/></patternFill></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>
+</styleSheet>"""
+
+        ZipOutputStream(FileOutputStream(targetFile)).use { zos ->
+            fun addEntry(name: String, xml: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(xml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            addEntry("[Content_Types].xml", contentTypesXml)
+            addEntry("_rels/.rels", rootRelsXml)
+            addEntry("xl/workbook.xml", workbookXml)
+            addEntry("xl/_rels/workbook.xml.rels", workbookRelsXml)
+            addEntry("xl/styles.xml", stylesXml)
+            addEntry("xl/worksheets/sheet1.xml", sheetXml)
+        }
+        return targetFile
+    }
+
+    fun generateScheduleTemplateXlsx(context: Context): File {
+        val dir = File(context.cacheDir, "shared_attachments").apply { mkdirs() }
+        val file = File(dir, "unicore_schedule_template.xlsx")
+        val headers = listOf("المادة", "النوع", "اليوم", "من", "إلى", "المدرج / المعمل", "المحاضر / المعيد", "القسم", "الفرقة", "السكشن")
+        val rows = listOf(
+            listOf("طاقة شمسية", "محاضرة", "السبت", "09:00", "11:00", "مدرج 1", "د. أحمد علي", "طاقة متجددة", "الفرقة الثالثة", "ALL"),
+            listOf("تطبيقات دوائر قوى", "سكشن", "الأحد", "11:30", "01:00", "معمل 3", "م. سارة محمود", "طاقة متجددة", "الفرقة الثالثة", "سكشن 1")
+        )
+        writeXlsxFile(file, "Schedule", headers, rows)
+        saveToDownloads(context, file)
+        return file
+    }
+
+    fun generateRosterTemplateXlsx(context: Context): File {
+        val dir = File(context.cacheDir, "shared_attachments").apply { mkdirs() }
+        val file = File(dir, "unicore_student_roster_template.xlsx")
+        val headers = listOf("كود الطالب", "اسم الطالب", "القسم", "الفرقة", "السكشن")
+        val rows = listOf(
+            listOf("2023001", "أحمد محمد علي", "طاقة متجددة", "الفرقة الثالثة", "سكشن 1"),
+            listOf("2023002", "فاطمة حسن إبراهيم", "طاقة متجددة", "الفرقة الثالثة", "سكشن 2")
+        )
+        writeXlsxFile(file, "Roster", headers, rows)
+        saveToDownloads(context, file)
+        return file
+    }
+
+    fun generateAttendanceReportXlsx(
+        context: Context,
+        session: AttendanceSession,
+        records: List<AttendanceRecord>,
+        isArabic: Boolean
+    ): File {
+        val dir = File(context.cacheDir, "shared_attachments").apply { mkdirs() }
+        val safeCourse = session.courseName.replace(Regex("[^A-Za-z0-9\\u0600-\\u06FF_-]"), "_").take(24).ifBlank { "attendance" }
+        val dateStamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date(session.startedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()))
+        val file = File(dir, "UniCore_Attendance_${safeCourse}_$dateStamp.xlsx")
+
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+        val headers = if (isArabic) {
+            listOf("كود الطالب", "اسم الطالب", "القسم", "السكشن", "المادة", "التاريخ", "وقت الحضور", "الحالة")
+        } else {
+            listOf("Student Code", "Student Name", "Department", "Section", "Course", "Date", "Check-in Time", "Status")
+        }
+        val rows = records.sortedBy { it.checkInMillis }.map { rec ->
+            val ms = rec.checkInMillis.takeIf { it > 0L } ?: session.startedAtMillis
+            val statusLabel = when (rec.status.uppercase(Locale.US)) {
+                "LATE" -> if (isArabic) "متأخر" else "Late"
+                "EXCUSED" -> if (isArabic) "بعذر" else "Excused"
+                else -> if (isArabic) "حاضر" else "Present"
+            }
+            listOf(
+                rec.studentCode.ifBlank { "-" },
+                rec.studentName,
+                rec.departmentName?.takeIf { it.isNotBlank() } ?: session.departmentName.orEmpty().ifBlank { "-" },
+                rec.sectionName.ifBlank { session.sectionName.ifBlank { "-" } },
+                session.courseName,
+                dateFmt.format(Date(ms)),
+                timeFmt.format(Date(ms)),
+                statusLabel
+            )
+        }
+        writeXlsxFile(file, "Attendance", headers, rows)
+        saveToDownloads(context, file)
+        return file
+    }
+
+    fun saveToDownloads(context: Context, sourceFile: File) {
+        val xlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
+                    put(MediaStore.Downloads.MIME_TYPE, xlsxMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/UniCore")
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceFile.inputStream().use { it.copyTo(out) }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dl = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "UniCore")
+                dl.mkdirs()
+                sourceFile.copyTo(File(dl, sourceFile.name), overwrite = true)
+            }
+        }
+    }
+
+    fun launchEmailWithAttachment(
+        context: Context,
+        recipientEmail: String?,
+        subject: String,
+        body: String,
+        attachmentFile: File
+    ): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            attachmentFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            if (!recipientEmail.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail.trim()))
+            }
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(intent, subject).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareOrOpenXlsxFile(context: Context, file: File): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

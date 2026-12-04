@@ -1,11 +1,16 @@
 package com.example.data.repository
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.provider.Settings
 import com.example.R
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
+import com.example.data.model.AcademicDepartment
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AssignmentSubmission
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.AuditSeverity
 import com.example.data.model.Course
 import com.example.data.model.InstructionNotice
@@ -23,6 +28,8 @@ import com.example.data.model.ScheduleItem
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SectionMessage
 import com.example.data.model.SectionMessageType
+import com.example.data.model.StudentRosterEntry
+import com.example.data.model.StudyChatMessage
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
@@ -33,6 +40,9 @@ import com.example.security.ProfanityFilter
 import com.example.security.SecureFileValidator
 import com.example.security.UserValidationException
 import com.example.security.ZeroCostQuotaManager
+import com.example.util.ArabicNormalizer
+import com.example.util.ImportedScheduleRow
+import com.example.util.XlsxHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -1206,13 +1216,34 @@ class UniCoreRepository(
 
     // --- Academic Placement, Favorites & Personal Assignment Tracking ---
 
+    suspend fun fetchStudentRosterPreview(rawStudentCode: String): Result<StudentRosterEntry?> {
+        val code = ArabicNormalizer.normalizeStudentCode(rawStudentCode)
+        if (code.length < 2) return Result.success(null)
+        return try {
+            requireUserId()
+            val snap = db.collection("student_roster").document(code).get().await()
+            val entry = if (snap.exists()) snap.toObject(StudentRosterEntry::class.java) else null
+            Result.success(entry)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveUserAcademicPlacement(
+        studentCode: String,
+        enteredFullName: String? = null,
         departmentId: String?,
         departmentName: String,
         academicYear: String,
         sectionName: String,
         governance: UniCoreGovernanceRepository
     ): Result<Unit> {
+        val cleanCode = ArabicNormalizer.normalizeStudentCode(studentCode)
+        if (cleanCode.length < 2 || cleanCode.length > 40) {
+            return Result.failure(UserValidationException("أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل)."))
+        }
         val cleanDept = when (val r = InputValidator.validateBoundedText(departmentName, "Department", 2, 80)) {
             is InputValidator.ValidationResult.Valid -> r.value
             is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
@@ -1226,30 +1257,70 @@ class UniCoreRepository(
             is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
         val uid = requireUserId()
+        val rawNameForVerify = enteredFullName?.trim()?.takeIf { it.length >= 2 }
+            ?: auth.currentUser?.displayName?.trim().orEmpty()
+        val normEnteredName = ArabicNormalizer.normalizeArabicName(rawNameForVerify)
+        if (normEnteredName.length < 2) {
+            return Result.failure(UserValidationException("يرجى إدخال الاسم الكامل المطابق لكشف الكلية."))
+        }
+        val cleanDisplayName = InputValidator.sanitizeText(rawNameForVerify).take(60)
+            .takeIf { it.length >= 2 } ?: "Student"
+
         val docPath = "users/$uid"
         return try {
-            val updates = mutableMapOf<String, Any>(
-                "departmentName" to cleanDept,
-                "academicYear" to cleanYear,
-                "sectionName" to cleanSection,
-                "placementCompleted" to true,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (!departmentId.isNullOrBlank()) {
-                updates["departmentId"] = departmentId
-            } else {
-                updates["departmentId"] = ""
-            }
-            db.collection("users").document(uid).update(updates).await()
+            val rosterRef = db.collection("student_roster").document(cleanCode)
+            val userRef = db.collection("users").document(uid)
+            val nowMs = System.currentTimeMillis()
+
+            db.runTransaction { tx ->
+                val rosterSnap = tx.get(rosterRef)
+                if (!rosterSnap.exists()) {
+                    throw UserValidationException("كود الطالب ($cleanCode) غير مسجل في كشف الكلية. تواصل مع السوبر أدمن.")
+                }
+                val rosterNormName = rosterSnap.getString("normalizedName")
+                    ?.let { ArabicNormalizer.normalizeArabicName(it) }
+                    ?: ArabicNormalizer.normalizeArabicName(rosterSnap.getString("studentName").orEmpty())
+                if (rosterNormName.isBlank() || rosterNormName != normEnteredName) {
+                    throw UserValidationException("الاسم المدخل لا يطابق الاسم المسجل لهذا الكود في كشف الكلية.")
+                }
+                val existingClaimUid = rosterSnap.getString("claimedByUid")?.trim().orEmpty()
+                if (existingClaimUid.isNotBlank() && existingClaimUid != uid) {
+                    throw UserValidationException("هذا الكود الجامعي مستخدم ومرتبط بالفعل بحساب طالب آخر.")
+                }
+
+                tx.update(
+                    rosterRef,
+                    mapOf(
+                        "claimedByUid" to uid,
+                        "claimedAtMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val userUpdates = mutableMapOf<String, Any>(
+                    "studentCode" to cleanCode,
+                    "displayName" to cleanDisplayName,
+                    "departmentName" to cleanDept,
+                    "academicYear" to cleanYear,
+                    "sectionName" to cleanSection,
+                    "placementCompleted" to true,
+                    "departmentId" to (departmentId?.takeIf { it.isNotBlank() } ?: ""),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.update(userRef, userUpdates)
+                null
+            }.await()
+
             governance.logAuditEvent(
                 action = "USER_SECTION_UPDATED",
                 severity = AuditSeverity.INFO,
                 targetPath = docPath,
-                details = "Placement saved: $cleanDept / $cleanYear / $cleanSection"
+                details = "Verified code $cleanCode & saved placement: $cleanDept / $cleanYear / $cleanSection"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: UserValidationException) {
+            Result.failure(e)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
@@ -1766,6 +1837,509 @@ class UniCoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun bulkImportScheduleItems(
+        rows: List<ImportedScheduleRow>,
+        departments: List<AcademicDepartment>,
+        courses: List<Course>,
+        governance: UniCoreGovernanceRepository
+    ): Result<Int> {
+        if (rows.isEmpty()) {
+            return Result.failure(UserValidationException("لا توجد صفوف صالحة في ملف أو رابط الجدول."))
+        }
+        return try {
+            val uid = requireUserId()
+            var count = 0
+            val chunks = rows.chunked(350)
+            for (batchRows in chunks) {
+                val batch = db.batch()
+                for (row in batchRows) {
+                    val docRef = db.collection("schedule_items").document()
+                    val matchedDept = row.departmentName?.let { dName ->
+                        val normD = ArabicNormalizer.normalizeArabicName(dName)
+                        departments.firstOrNull { ArabicNormalizer.normalizeArabicName(it.name) == normD }
+                    }
+                    val matchedCourse = courses.firstOrNull {
+                        ArabicNormalizer.normalizeArabicName(it.title) == ArabicNormalizer.normalizeArabicName(row.title)
+                    }
+                    val safeYear = sanitizeYearOrAll(row.academicYear)
+                    val payload = mutableMapOf<String, Any>(
+                        "title" to InputValidator.sanitizeText(row.title).take(120),
+                        "itemType" to row.itemType.name,
+                        "dayOfWeek" to row.dayOfWeek.coerceIn(0, 6).toLong(),
+                        "startTimeText" to InputValidator.sanitizeText(row.startTimeText).take(20).ifBlank { "09:00" },
+                        "endTimeText" to InputValidator.sanitizeText(row.endTimeText).take(20).ifBlank { "11:00" },
+                        "locationOrMode" to InputValidator.sanitizeText(row.locationOrMode).take(100).ifBlank { "Hall" },
+                        "academicYear" to safeYear,
+                        "published" to true,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (!row.instructorName.isNullOrBlank()) {
+                        payload["instructorName"] = InputValidator.sanitizeText(row.instructorName).take(60)
+                    }
+                    if (matchedDept != null) payload["departmentId"] = matchedDept.id
+                    if (!row.departmentName.isNullOrBlank()) {
+                        payload["departmentName"] = InputValidator.sanitizeText(row.departmentName).take(80)
+                    }
+                    if (!row.sectionName.isNullOrBlank()) {
+                        payload["sectionName"] = InputValidator.sanitizeText(row.sectionName).take(40)
+                    }
+                    if (matchedCourse != null) payload["courseId"] = matchedCourse.id
+                    if (!row.videoUrl.isNullOrBlank()) {
+                        val validUrl = InputValidator.validateOptionalHttpsUrl(row.videoUrl)
+                        if (validUrl is InputValidator.ValidationResult.Valid && validUrl.value != null) {
+                            payload["videoUrl"] = validUrl.value
+                        }
+                    }
+                    batch.set(docRef, payload)
+                    count++
+                }
+                batch.commit().await()
+            }
+            incrementDailyCounter(uid, isAi = false)
+            governance.logAuditEvent(
+                action = "SCHEDULE_IMPORTED",
+                severity = AuditSeverity.INFO,
+                targetPath = "schedule_items",
+                details = "Imported $count schedule slots."
+            )
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "schedule_items")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncScheduleFromUrl(
+        rawUrl: String,
+        departments: List<AcademicDepartment>,
+        courses: List<Course>,
+        governance: UniCoreGovernanceRepository
+    ): Result<Int> {
+        val normalizedUrl = XlsxHelper.normalizeScheduleImportUrl(rawUrl)
+        val validUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedUrl)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+                ?: return Result.failure(UserValidationException("أدخل رابط جدول CSV / Google Sheet أولاً."))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        return try {
+            val rows = withContext(Dispatchers.IO) {
+                val conn = (java.net.URL(validUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 12_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw UserValidationException("تعذر جلب الجدول من الرابط (HTTP $code).")
+                }
+                val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+                val parsed = conn.inputStream.use { stream ->
+                    XlsxHelper.readSpreadsheetStream(stream, contentType.ifBlank { validUrl })
+                }
+                XlsxHelper.parseScheduleRows(parsed)
+            }
+            bulkImportScheduleItems(rows, departments, courses, governance)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UserValidationException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(UserValidationException("تعذر قراءة الجدول من الرابط. تأكد أن الملف متاح للعامة بصيغة CSV أو Excel."))
+        }
+    }
+
+    // --- Smart Dynamic 15s One-Time QR Attendance ---
+
+    fun observeAttendanceSessions(isStaff: Boolean, studentYear: String = ""): Flow<List<AttendanceSession>> = flow {
+        val uid = requireUserId()
+        val path = "attendance_sessions"
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isStaff -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path).whereEqualTo("academicYear", "ALL")
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(AttendanceSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.startedAtMillis }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAttendanceRecordsForSession(sessionId: String): Flow<List<AttendanceRecord>> = flow {
+        val uid = requireUserId()
+        if (sessionId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "attendance_sessions/$sessionId/records"
+        emitAll(
+            db.collection("attendance_sessions").document(sessionId).collection("records")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.checkInMillis }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAllAttendanceRecords(isStaff: Boolean): Flow<List<AttendanceRecord>> = flow {
+        val uid = requireUserId()
+        val path = "records"
+        val query = if (isStaff) {
+            db.collectionGroup(path)
+        } else {
+            db.collectionGroup(path).whereEqualTo("userId", uid)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.checkInMillis }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    private fun generateQrToken(): String =
+        "uc_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+    suspend fun startAttendanceSession(
+        courseId: String?,
+        courseName: String,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?,
+        hostEmail: String?,
+        lectureId: String? = null,
+        scheduleItemId: String? = null,
+        governance: UniCoreGovernanceRepository
+    ): Result<AttendanceSession> {
+        var docPath = "attendance_sessions"
+        return try {
+            val uid = requireUserId()
+            val cleanCourseName = when (val r = InputValidator.validateBoundedText(courseName, "Course name", 1, 120)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+            val safeCourseId = courseId?.trim()?.takeIf {
+                it.isNotBlank() && InputValidator.validateId(it) is InputValidator.ValidationResult.Valid
+            } ?: "general_course"
+            val hostName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Lecturer")
+                .take(60).ifBlank { "Lecturer" }.let { if (it.length < 2) "Lecturer" else it }
+            val safeYear = sanitizeYearOrAll(academicYear)
+            val safeSection = sectionName?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: "ALL"
+            val nowMs = System.currentTimeMillis()
+            val dateKey = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(nowMs))
+            val token = generateQrToken()
+            val expiresAt = nowMs + 20_000L
+
+            val docRef = db.collection("attendance_sessions").document()
+            docPath = docRef.path
+            val payload = mutableMapOf<String, Any>(
+                "courseId" to safeCourseId,
+                "courseName" to cleanCourseName,
+                "hostUid" to uid,
+                "hostName" to hostName,
+                "academicYear" to safeYear,
+                "sectionName" to safeSection,
+                "sessionDateKey" to dateKey,
+                "startedAtMillis" to nowMs,
+                "status" to "active",
+                "activeToken" to token,
+                "tokenSeq" to 1L,
+                "tokenExpiresAtMillis" to expiresAt,
+                "attendanceCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!hostEmail.isNullOrBlank()) payload["hostEmail"] = hostEmail.trim().take(120)
+            if (!lectureId.isNullOrBlank()) payload["lectureId"] = lectureId
+            if (!scheduleItemId.isNullOrBlank()) payload["scheduleItemId"] = scheduleItemId
+            if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
+            if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
+
+            docRef.set(payload).await()
+            incrementDailyCounter(uid, isAi = false)
+            governance.logAuditEvent(
+                action = "ATTENDANCE_SESSION_STARTED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Started dynamic QR attendance session for '$cleanCourseName' ($safeYear / $safeSection)."
+            )
+            Result.success(
+                AttendanceSession(
+                    id = docRef.id,
+                    courseId = safeCourseId,
+                    courseName = cleanCourseName,
+                    lectureId = lectureId,
+                    scheduleItemId = scheduleItemId,
+                    departmentId = departmentId,
+                    departmentName = departmentName,
+                    academicYear = safeYear,
+                    sectionName = safeSection,
+                    sessionDateKey = dateKey,
+                    hostUid = uid,
+                    hostName = hostName,
+                    hostEmail = hostEmail,
+                    status = "active",
+                    activeToken = token,
+                    tokenSeq = 1L,
+                    tokenExpiresAtMillis = expiresAt,
+                    startedAtMillis = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rotateAttendanceToken(session: AttendanceSession): Result<AttendanceSession> {
+        val docPath = "attendance_sessions/${session.id}"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val newToken = generateQrToken()
+            val newSeq = session.tokenSeq + 1L
+            val newExpires = nowMs + 20_000L
+            val updates = mutableMapOf<String, Any>(
+                "previousToken" to session.activeToken,
+                "activeToken" to newToken,
+                "tokenSeq" to newSeq,
+                "tokenExpiresAtMillis" to newExpires,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("attendance_sessions").document(session.id).update(updates).await()
+            Result.success(
+                session.copy(
+                    previousToken = session.activeToken,
+                    activeToken = newToken,
+                    tokenSeq = newSeq,
+                    tokenExpiresAtMillis = newExpires
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endAttendanceSession(
+        session: AttendanceSession,
+        archiveReportName: String,
+        attendanceCount: Long,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val docPath = "attendance_sessions/${session.id}"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            db.collection("attendance_sessions").document(session.id).update(
+                mapOf(
+                    "status" to "ended",
+                    "endedAtMillis" to nowMs,
+                    "archiveReportName" to archiveReportName.take(140),
+                    "attendanceCount" to attendanceCount.coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            governance.logAuditEvent(
+                action = "ATTENDANCE_SESSION_ENDED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Ended QR attendance session '${session.courseName}' ($attendanceCount attendees)."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    @SuppressLint("HardwareIds")
+    suspend fun submitQrAttendanceCheckIn(
+        context: Context,
+        rawQrPayload: String,
+        studentProfile: UserProfile,
+        governance: UniCoreGovernanceRepository
+    ): Result<AttendanceRecord> {
+        val parsed = ArabicNormalizer.parseQrAttendancePayload(rawQrPayload)
+            ?: return Result.failure(UserValidationException("رمز QR غير صالح أو لا يخص نظام حضور UniCore."))
+        val uid = requireUserId()
+        val studentCode = studentProfile.studentCode?.trim().orEmpty()
+        if (studentCode.length < 2) {
+            return Result.failure(UserValidationException("يجب توثيق كود الطالب الجامعي أولاً من شاشة البيانات الدراسية."))
+        }
+        val docPath = "attendance_sessions/${parsed.sessionId}/records/$uid"
+        return try {
+            val sessionRef = db.collection("attendance_sessions").document(parsed.sessionId)
+            val sessionSnap = sessionRef.get().await()
+            if (!sessionSnap.exists()) {
+                return Result.failure(UserValidationException("جلسة الحضور غير موجودة أو تم حذفها."))
+            }
+            val session = sessionSnap.toObject(AttendanceSession::class.java)
+                ?: return Result.failure(UserValidationException("تعذر قراءة بيانات جلسة الحضور."))
+            if (session.status != "active") {
+                return Result.failure(UserValidationException("تم إغلاق جلسة الحضور من قِبل المحاضر."))
+            }
+            val nowMs = System.currentTimeMillis()
+            val tokenMatched = parsed.token == session.activeToken ||
+                (!session.previousToken.isNullOrBlank() && parsed.token == session.previousToken)
+            if (!tokenMatched || nowMs > session.tokenExpiresAtMillis + 5_000L) {
+                return Result.failure(UserValidationException("انتهت صلاحية رمز QR المتجدد. امسح الرمز الحالي المعروض على الشاشة."))
+            }
+            val recordRef = sessionRef.collection("records").document(uid)
+            val existingRecord = runCatching { recordRef.get().await() }.getOrNull()
+            if (existingRecord != null && existingRecord.exists()) {
+                return Result.failure(UserValidationException("تم تسجيل حضورك بالفعل في هذه الجلسة."))
+            }
+
+            val androidId = runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: uid
+            val deviceHash = ArabicNormalizer.sha256Hex("${androidId}|${session.id}").take(64)
+            val deviceRef = sessionRef.collection("devices").document(deviceHash)
+
+            val cleanName = InputValidator.sanitizeText(studentProfile.displayName).take(80).ifBlank { "Student" }
+            val cleanDept = studentProfile.departmentName?.let { InputValidator.sanitizeText(it).take(80) }
+            val cleanYear = studentProfile.academicYear?.takeIf { it.isNotBlank() } ?: session.academicYear
+            val cleanSection = studentProfile.sectionName?.takeIf { it.isNotBlank() } ?: session.sectionName
+
+            val batch = db.batch()
+            batch.set(
+                deviceRef,
+                mapOf(
+                    "userId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val recordPayload = mutableMapOf<String, Any>(
+                "sessionId" to session.id,
+                "courseId" to session.courseId.ifBlank { "general_course" },
+                "courseName" to session.courseName.take(120),
+                "userId" to uid,
+                "studentCode" to studentCode,
+                "studentName" to cleanName,
+                "academicYear" to cleanYear.take(40),
+                "sectionName" to cleanSection.take(40),
+                "checkInMillis" to nowMs,
+                "status" to "PRESENT",
+                "scannedToken" to parsed.token,
+                "deviceId" to deviceHash,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!cleanDept.isNullOrBlank()) recordPayload["departmentName"] = cleanDept
+            batch.set(recordRef, recordPayload)
+            batch.commit().await()
+
+            runCatching { touchStudentLastActive(uid) }
+            Result.success(
+                AttendanceRecord(
+                    id = uid,
+                    sessionId = session.id,
+                    courseId = session.courseId,
+                    courseName = session.courseName,
+                    userId = uid,
+                    studentName = cleanName,
+                    studentCode = studentCode,
+                    departmentName = cleanDept,
+                    academicYear = cleanYear,
+                    sectionName = cleanSection,
+                    checkInMillis = nowMs,
+                    status = "PRESENT"
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                Result.failure(UserValidationException("تعذر التسجيل: ربما تم استخدام هذا الجهاز لحساب آخر أو انتهى وقت الرمز."))
+            } else {
+                handleFirestoreError(e, OperationType.CREATE, docPath)
+                Result.failure(e)
+            }
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertManualAttendanceRecord(
+        session: AttendanceSession,
+        targetStudent: UserProfile?,
+        rawStudentCode: String,
+        rawStudentName: String,
+        status: String
+    ): Result<Unit> {
+        val code = ArabicNormalizer.normalizeStudentCode(targetStudent?.studentCode ?: rawStudentCode)
+        if (code.length < 2) {
+            return Result.failure(UserValidationException("أدخل كود الطالب الصحيح."))
+        }
+        val cleanName = InputValidator.sanitizeText(targetStudent?.displayName ?: rawStudentName).take(80)
+        if (cleanName.length < 2) {
+            return Result.failure(UserValidationException("أدخل اسم الطالب."))
+        }
+        val safeStatus = status.trim().uppercase(Locale.US).takeIf { it in setOf("PRESENT", "LATE", "EXCUSED") } ?: "PRESENT"
+        val targetDocId = targetStudent?.userId?.takeIf { it.isNotBlank() } ?: "manual_$code"
+        val docPath = "attendance_sessions/${session.id}/records/$targetDocId"
+        return try {
+            val actorUid = requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val recRef = db.collection("attendance_sessions").document(session.id).collection("records").document(targetDocId)
+            val payload = mutableMapOf<String, Any>(
+                "sessionId" to session.id,
+                "courseId" to session.courseId.ifBlank { "general_course" },
+                "courseName" to session.courseName.take(120),
+                "userId" to targetDocId,
+                "studentCode" to code,
+                "studentName" to cleanName,
+                "academicYear" to (targetStudent?.academicYear?.takeIf { it.isNotBlank() } ?: session.academicYear).take(40),
+                "sectionName" to (targetStudent?.sectionName?.takeIf { it.isNotBlank() } ?: session.sectionName).take(40),
+                "checkInMillis" to nowMs,
+                "status" to safeStatus,
+                "recordedByUid" to actorUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val dept = targetStudent?.departmentName ?: session.departmentName
+            if (!dept.isNullOrBlank()) payload["departmentName"] = dept.take(80)
+            recRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

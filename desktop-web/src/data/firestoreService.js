@@ -11,10 +11,12 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import {
   assertCleanText,
@@ -33,6 +35,12 @@ import {
   validateOptionalHttpsUrl,
   validateSelectedUploadFile
 } from '../security/validators';
+import {
+  normalizeArabicName,
+  normalizeStudentCode,
+  parseQrAttendancePayload,
+  sha256HexString
+} from '../utils/arabicNormalize';
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'fvathyvhmed@gmail.com';
 const EMAIL_REGEX = /^[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -174,6 +182,9 @@ export const DEFAULT_SYSTEM_SETTINGS = {
   zeroCostLockActive: false,
   pomodoroFocusMinutes: 25,
   pomodoroBreakMinutes: 5,
+  scheduleImportUrl: '',
+  showAttendanceInProgress: true,
+  progressAttendanceWeight: 25,
   footerDevelopedBy: '',
   footerPoweredBy: 'Powered by UniCore',
   footerDirectedBy: '',
@@ -2258,8 +2269,11 @@ export async function updateSystemSettingsAsSuperAdmin(
     zeroCostLockActive,
     tutorialVideoUrl = '',
     tutorialVideoTitle = '',
+    scheduleImportUrl = '',
     pomodoroFocusMinutes = 25,
     pomodoroBreakMinutes = 5,
+    showAttendanceInProgress = true,
+    progressAttendanceWeight = 25,
     footerDevelopedBy = '',
     footerPoweredBy = '',
     footerDirectedBy = '',
@@ -2272,8 +2286,11 @@ export async function updateSystemSettingsAsSuperAdmin(
   const writeCap = Math.max(10, Math.min(500, Number(dailyWriteLimit) || 100));
   const focusMin = Math.max(1, Math.min(180, Math.trunc(Number(pomodoroFocusMinutes) || 25)));
   const breakMin = Math.max(1, Math.min(60, Math.trunc(Number(pomodoroBreakMinutes) || 5)));
+  const attWeight = Math.max(0, Math.min(60, Math.trunc(Number(progressAttendanceWeight ?? 25))));
   const tutUrlCheck = validateOptionalHttpsUrl(tutorialVideoUrl);
   if (!tutUrlCheck.valid) throw new UserValidationError(tutUrlCheck.reason);
+  const schedUrlCheck = validateOptionalHttpsUrl(scheduleImportUrl);
+  if (!schedUrlCheck.valid) throw new UserValidationError(schedUrlCheck.reason);
   const cleanTitle = sanitizeText(tutorialVideoTitle || '').slice(0, 120);
   assertCleanText(`${footerDevelopedBy || ''} ${footerPoweredBy || ''} ${footerDirectedBy || ''}`);
   const cleanDevelopedBy = sanitizeText(footerDevelopedBy || '').slice(0, 120);
@@ -2288,8 +2305,11 @@ export async function updateSystemSettingsAsSuperAdmin(
     zeroCostLockActive: Boolean(zeroCostLockActive),
     pomodoroFocusMinutes: focusMin,
     pomodoroBreakMinutes: breakMin,
+    showAttendanceInProgress: showAttendanceInProgress !== false,
+    progressAttendanceWeight: attWeight,
     tutorialVideoUrl: tutUrlCheck.value ? tutUrlCheck.value : deleteField(),
     tutorialVideoTitle: cleanTitle ? cleanTitle : deleteField(),
+    scheduleImportUrl: schedUrlCheck.value ? schedUrlCheck.value : deleteField(),
     footerDevelopedBy: cleanDevelopedBy ? cleanDevelopedBy : deleteField(),
     footerPoweredBy: cleanPoweredBy ? cleanPoweredBy : deleteField(),
     footerDirectedBy: cleanDirectedBy ? cleanDirectedBy : deleteField(),
@@ -2313,33 +2333,264 @@ export async function updateSystemSettingsAsSuperAdmin(
     'SETTINGS_CHANGED',
     'HIGH',
     'system_settings/global',
-    `Super Admin updated settings: aiLimit=${aiCap}, pomodoro=${focusMin}/${breakMin}m, aiEnabled=${Boolean(aiEnabled)}`
+    `Super Admin updated settings: aiLimit=${aiCap}, pomodoro=${focusMin}/${breakMin}m, attWeight=${attWeight}%`
   );
 }
 
-// --- Academic Placement, Favorites & Assignments Progress ---
+// --- Academic Placement + Student Roster Verification ---
+
+export async function fetchStudentRosterPreview(db, rawStudentCode) {
+  const code = normalizeStudentCode(rawStudentCode);
+  if (code.length < 2) return null;
+  const snap = await getDoc(doc(db, 'student_roster', code));
+  return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+}
 
 export async function saveUserAcademicPlacement(
   db,
   auth,
-  { departmentId, departmentName, academicYear, sectionName }
+  { studentCode, enteredFullName = '', departmentId, departmentName, academicYear, sectionName }
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new UserValidationError('Not authenticated.');
-  assertCleanText(`${departmentName || ''} ${academicYear || ''} ${sectionName || ''}`);
+  const cleanCode = normalizeStudentCode(studentCode);
+  if (cleanCode.length < 2 || cleanCode.length > 40) {
+    throw new UserValidationError('أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل).');
+  }
+  assertCleanText(`${enteredFullName || ''} ${departmentName || ''} ${academicYear || ''} ${sectionName || ''}`);
   const yRes = validateBoundedText(academicYear, 'Academic Year', 1, 40);
   if (!yRes.valid) throw new UserValidationError(yRes.reason);
   const sRes = validateBoundedText(sectionName, 'Section', 1, 40);
   if (!sRes.valid) throw new UserValidationError(sRes.reason);
   const cleanDeptName = sanitizeText(departmentName || 'General').slice(0, 80) || 'General';
+  const rawName = (enteredFullName || auth.currentUser?.displayName || '').trim();
+  const normEnteredName = normalizeArabicName(rawName);
+  if (normEnteredName.length < 2) {
+    throw new UserValidationError('يرجى إدخال الاسم الكامل المطابق لكشف الكلية.');
+  }
+  const cleanDisplayName = sanitizeText(rawName).slice(0, 60) || 'Student';
 
-  await updateDoc(doc(db, 'users', uid), {
+  const rosterRef = doc(db, 'student_roster', cleanCode);
+  const userRef = doc(db, 'users', uid);
+  const nowMs = Date.now();
+
+  await runTransaction(db, async (tx) => {
+    const rosterSnap = await tx.get(rosterRef);
+    if (!rosterSnap.exists()) {
+      throw new UserValidationError(`كود الطالب (${cleanCode}) غير مسجل في كشف الكلية. تواصل مع السوبر أدمن.`);
+    }
+    const rData = rosterSnap.data() || {};
+    const rosterNorm = normalizeArabicName(rData.normalizedName || rData.studentName || '');
+    if (!rosterNorm || rosterNorm !== normEnteredName) {
+      throw new UserValidationError('الاسم المدخل لا يطابق الاسم المسجل لهذا الكود في كشف الكلية.');
+    }
+    const claimed = String(rData.claimedByUid || '').trim();
+    if (claimed && claimed !== uid) {
+      throw new UserValidationError('هذا الكود الجامعي مستخدم ومرتبط بالفعل بحساب طالب آخر.');
+    }
+
+    tx.update(rosterRef, {
+      claimedByUid: uid,
+      claimedAtMillis: nowMs,
+      updatedAt: serverTimestamp()
+    });
+
+    tx.update(userRef, {
+      studentCode: cleanCode,
+      displayName: cleanDisplayName,
+      departmentId: departmentId && isValidId(departmentId) ? departmentId : '',
+      departmentName: cleanDeptName,
+      academicYear: yRes.value,
+      sectionName: sRes.value,
+      placementCompleted: true,
+      updatedAt: serverTimestamp()
+    });
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'USER_SECTION_UPDATED',
+    'INFO',
+    `users/${uid}`,
+    `Verified code ${cleanCode} & saved placement: ${cleanDeptName} / ${yRes.value} / ${sRes.value}`
+  );
+}
+
+export function subscribeStudentRoster(db, onData, onError) {
+  return onSnapshot(
+    collection(db, 'student_roster'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => String(a.studentCode || '').localeCompare(String(b.studentCode || '')));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export async function upsertRosterEntry(
+  db,
+  auth,
+  { studentCode, studentName, departmentId = null, departmentName = null, academicYear = null, sectionName = null }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  const code = normalizeStudentCode(studentCode);
+  if (code.length < 2 || code.length > 40) {
+    throw new UserValidationError('كود الطالب غير صالح.');
+  }
+  const nRes = validateBoundedText(studentName, 'Student Name', 2, 80);
+  if (!nRes.valid) throw new UserValidationError(nRes.reason);
+  const normName = normalizeArabicName(nRes.value).slice(0, 100);
+  if (normName.length < 2) throw new UserValidationError('أدخل اسم الطالب بشكل صحيح.');
+
+  const ref = doc(db, 'student_roster', code);
+  const existing = await getDoc(ref).catch(() => null);
+  const payload = {
+    studentName: nRes.value,
+    normalizedName: normName,
     departmentId: departmentId && isValidId(departmentId) ? departmentId : deleteField(),
-    departmentName: cleanDeptName,
+    departmentName: departmentName ? sanitizeText(departmentName).slice(0, 80) : deleteField(),
+    academicYear: academicYear ? sanitizeText(academicYear).slice(0, 40) : deleteField(),
+    sectionName: sectionName ? sanitizeText(sectionName).slice(0, 40) : deleteField(),
+    updatedBy: uid,
+    updatedAt: serverTimestamp()
+  };
+
+  if (existing && existing.exists()) {
+    await updateDoc(ref, payload);
+  } else {
+    const createDoc = {
+      studentCode: code,
+      studentName: nRes.value,
+      normalizedName: normName,
+      updatedBy: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (departmentId && isValidId(departmentId)) createDoc.departmentId = departmentId;
+    if (departmentName) createDoc.departmentName = sanitizeText(departmentName).slice(0, 80);
+    if (academicYear) createDoc.academicYear = sanitizeText(academicYear).slice(0, 40);
+    if (sectionName) createDoc.sectionName = sanitizeText(sectionName).slice(0, 40);
+    await setDoc(ref, createDoc);
+  }
+}
+
+export async function bulkImportRoster(db, auth, rows, departments = []) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new UserValidationError('الملف فارغ أو لا يحتوي على أعمدة (كود الطالب، اسم الطالب).');
+  }
+
+  let count = 0;
+  for (let i = 0; i < rows.length; i += 350) {
+    const slice = rows.slice(i, i + 350);
+    const batch = writeBatch(db);
+    for (const row of slice) {
+      const ref = doc(db, 'student_roster', row.studentCode);
+      const snap = await getDoc(ref).catch(() => null);
+      const matchedDept = row.departmentName
+        ? departments.find((d) => normalizeArabicName(d.name) === normalizeArabicName(row.departmentName))
+        : null;
+      if (snap && snap.exists()) {
+        const up = {
+          studentName: row.studentName.slice(0, 80),
+          normalizedName: row.normalizedName.slice(0, 100),
+          updatedBy: uid,
+          updatedAt: serverTimestamp()
+        };
+        if (matchedDept) up.departmentId = matchedDept.id;
+        if (row.departmentName) up.departmentName = row.departmentName.slice(0, 80);
+        if (row.academicYear) up.academicYear = row.academicYear.slice(0, 40);
+        if (row.sectionName) up.sectionName = row.sectionName.slice(0, 40);
+        batch.update(ref, up);
+      } else {
+        const data = {
+          studentCode: row.studentCode,
+          studentName: row.studentName.slice(0, 80),
+          normalizedName: row.normalizedName.slice(0, 100),
+          updatedBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        };
+        if (matchedDept) data.departmentId = matchedDept.id;
+        if (row.departmentName) data.departmentName = row.departmentName.slice(0, 80);
+        if (row.academicYear) data.academicYear = row.academicYear.slice(0, 40);
+        if (row.sectionName) data.sectionName = row.sectionName.slice(0, 40);
+        batch.set(ref, data);
+      }
+      count += 1;
+    }
+    await batch.commit();
+  }
+
+  await logAuditEvent(db, auth, 'ROSTER_IMPORTED', 'INFO', 'student_roster', `Imported/updated ${count} roster entries.`);
+  return count;
+}
+
+export async function unlinkRosterClaim(db, auth, studentCode) {
+  const uid = auth.currentUser?.uid;
+  const code = normalizeStudentCode(studentCode);
+  await updateDoc(doc(db, 'student_roster', code), {
+    claimedByUid: deleteField(),
+    claimedAtMillis: deleteField(),
+    updatedBy: uid,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function deleteRosterEntry(db, studentCode) {
+  const code = normalizeStudentCode(studentCode);
+  await deleteDoc(doc(db, 'student_roster', code));
+}
+
+export async function updateStudentPlacementAsSuperAdmin(
+  db,
+  auth,
+  targetUser,
+  { departmentId, departmentName, academicYear, sectionName, studentCode }
+) {
+  const cleanUid = targetUser?.userId || targetUser?.id;
+  if (!isValidId(cleanUid)) throw new UserValidationError('Invalid user ID.');
+  const dRes = validateBoundedText(departmentName, 'Department', 2, 80);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
+  const yRes = validateBoundedText(academicYear, 'Academic Year', 1, 40);
+  if (!yRes.valid) throw new UserValidationError(yRes.reason);
+  const sRes = validateBoundedText(sectionName, 'Section', 1, 40);
+  if (!sRes.valid) throw new UserValidationError(sRes.reason);
+  const cleanCode = studentCode && String(studentCode).trim()
+    ? normalizeStudentCode(studentCode)
+    : '';
+  if (cleanCode && (cleanCode.length < 2 || cleanCode.length > 40)) {
+    throw new UserValidationError('كود الطالب غير صالح.');
+  }
+
+  await updateDoc(doc(db, 'users', cleanUid), {
+    departmentId: departmentId && isValidId(departmentId) ? departmentId : '',
+    departmentName: dRes.value,
     academicYear: yRes.value,
     sectionName: sRes.value,
+    studentCode: cleanCode ? cleanCode : deleteField(),
     placementCompleted: true,
     updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'USER_PLACEMENT_UPDATED',
+    'HIGH',
+    `users/${cleanUid}`,
+    `Super Admin updated placement for ${targetUser.displayName}: ${dRes.value} / ${yRes.value} / ${sRes.value} (code=${cleanCode || '-'}).`
+  );
+  await sendNotification(db, auth, {
+    title: 'تحديث البيانات الأكاديمية',
+    body: `تم تحديث بياناتك الدراسية: ${dRes.value} — ${yRes.value} — ${sRes.value}`,
+    category: 'ROLE',
+    targetUid: cleanUid
   });
 }
 
@@ -2766,9 +3017,348 @@ export async function createScheduleItem(
   await setDoc(docRef, payload);
 }
 
+export async function bulkImportScheduleItems(db, auth, rows, departments = [], courses = []) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new UserValidationError('لم يتم العثور على صفوف صالحة في ملف أو رابط الجدول.');
+  }
+  let count = 0;
+  for (let i = 0; i < rows.length; i += 350) {
+    const slice = rows.slice(i, i + 350);
+    const batch = writeBatch(db);
+    for (const row of slice) {
+      const matchedDept = row.departmentName
+        ? departments.find((d) => normalizeArabicName(d.name) === normalizeArabicName(row.departmentName))
+        : null;
+      const matchedCourse = courses.find((c) => normalizeArabicName(c.title) === normalizeArabicName(row.title));
+      const payload = {
+        title: row.title.slice(0, 120),
+        itemType: ['LECTURE', 'SECTION', 'ASSIGNMENT', 'EXAM'].includes(row.itemType) ? row.itemType : 'LECTURE',
+        dayOfWeek: Math.max(0, Math.min(6, Number(row.dayOfWeek) || 0)),
+        startTimeText: sanitizeText(row.startTimeText || '09:00').slice(0, 20),
+        endTimeText: sanitizeText(row.endTimeText || '11:00').slice(0, 20),
+        locationOrMode: sanitizeText(row.locationOrMode || 'Hall').slice(0, 100),
+        academicYear: sanitizeText(row.academicYear || 'ALL').slice(0, 40) || 'ALL',
+        published: true,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+      if (row.instructorName) payload.instructorName = sanitizeText(row.instructorName).slice(0, 60);
+      if (matchedCourse?.id) payload.courseId = matchedCourse.id;
+      if (matchedDept?.id) payload.departmentId = matchedDept.id;
+      if (row.departmentName) payload.departmentName = sanitizeText(row.departmentName).slice(0, 80);
+      if (row.sectionName) payload.sectionName = sanitizeText(row.sectionName).slice(0, 40);
+      if (row.videoUrl) payload.videoUrl = row.videoUrl;
+      batch.set(doc(collection(db, 'schedule_items')), payload);
+      count += 1;
+    }
+    await batch.commit();
+  }
+  await incrementDailyCounter(db, uid, false);
+  await logAuditEvent(db, auth, 'SCHEDULE_IMPORTED', 'INFO', 'schedule_items', `Imported ${count} schedule slots.`);
+  return count;
+}
+
 export async function deleteScheduleItem(db, id) {
   if (!isValidId(id)) throw new UserValidationError('Invalid schedule item ID.');
   await deleteDoc(doc(db, 'schedule_items', id));
+}
+
+// --- Smart Dynamic 15s QR Attendance ---
+
+export function subscribeAttendanceSessions(db, isStaff, studentYear, onData, onError) {
+  const q = isStaff
+    ? collection(db, 'attendance_sessions')
+    : query(
+        collection(db, 'attendance_sessions'),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (Number(b.startedAtMillis) || 0) - (Number(a.startedAtMillis) || 0));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export function subscribeSessionAttendanceRecords(db, sessionId, onData, onError) {
+  if (!sessionId) {
+    onData([]);
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, 'attendance_sessions', sessionId, 'records'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (Number(a.checkInMillis) || 0) - (Number(b.checkInMillis) || 0));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export function subscribeAllAttendanceRecords(db, uid, isStaff, onData, onError) {
+  const q = isStaff
+    ? collectionGroup(db, 'records')
+    : query(collectionGroup(db, 'records'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (Number(b.checkInMillis) || 0) - (Number(a.checkInMillis) || 0));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export async function fetchUserEmailForReport(db, uid) {
+  if (!uid) return '';
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'private', 'pii'));
+    const email = snap.data()?.email || '';
+    return email.includes('@') && !email.endsWith('@unicore.edu') ? email : '';
+  } catch {
+    return '';
+  }
+}
+
+function makeQrToken() {
+  const rand = crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '')
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  return `uc_${rand.slice(0, 16)}`;
+}
+
+export async function startAttendanceSession(
+  db,
+  auth,
+  {
+    courseId = 'general_course',
+    courseName,
+    departmentId = null,
+    departmentName = null,
+    academicYear = 'ALL',
+    sectionName = 'ALL',
+    lectureId = null,
+    scheduleItemId = null
+  }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  const cRes = validateBoundedText(courseName, 'Course name', 1, 120);
+  if (!cRes.valid) throw new UserValidationError(cRes.reason);
+  const safeCourseId = courseId && isValidId(courseId) ? courseId : 'general_course';
+  let hostName = sanitizeText(auth.currentUser?.displayName || 'Lecturer').slice(0, 60);
+  if (hostName.length < 2) hostName = 'Lecturer';
+  const hostEmail = await fetchUserEmailForReport(db, uid);
+  const nowMs = Date.now();
+  const dateKey = new Date(nowMs).toISOString().slice(0, 10);
+  const activeToken = makeQrToken();
+  const tokenExpiresAtMillis = nowMs + 20_000;
+  const safeYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
+  const safeSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
+
+  const docRef = doc(collection(db, 'attendance_sessions'));
+  const payload = {
+    courseId: safeCourseId,
+    courseName: cRes.value,
+    hostUid: uid,
+    hostName,
+    academicYear: safeYear,
+    sectionName: safeSection,
+    sessionDateKey: dateKey,
+    startedAtMillis: nowMs,
+    status: 'active',
+    activeToken,
+    tokenSeq: 1,
+    tokenExpiresAtMillis,
+    attendanceCount: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (hostEmail) payload.hostEmail = hostEmail;
+  if (lectureId && isValidId(lectureId)) payload.lectureId = lectureId;
+  if (scheduleItemId && isValidId(scheduleItemId)) payload.scheduleItemId = scheduleItemId;
+  if (departmentId && isValidId(departmentId)) payload.departmentId = departmentId;
+  if (departmentName) payload.departmentName = sanitizeText(departmentName).slice(0, 80);
+
+  await setDoc(docRef, payload);
+  await incrementDailyCounter(db, uid, false);
+  await logAuditEvent(
+    db,
+    auth,
+    'ATTENDANCE_SESSION_STARTED',
+    'INFO',
+    `attendance_sessions/${docRef.id}`,
+    `Started QR attendance session for ${cRes.value}.`
+  );
+  return { id: docRef.id, ...payload };
+}
+
+export async function rotateAttendanceToken(db, session) {
+  if (!session?.id) return null;
+  const nowMs = Date.now();
+  const newToken = makeQrToken();
+  const newSeq = (Number(session.tokenSeq) || 1) + 1;
+  const newExpires = nowMs + 20_000;
+  await updateDoc(doc(db, 'attendance_sessions', session.id), {
+    previousToken: session.activeToken || '',
+    activeToken: newToken,
+    tokenSeq: newSeq,
+    tokenExpiresAtMillis: newExpires,
+    updatedAt: serverTimestamp()
+  });
+  return {
+    ...session,
+    previousToken: session.activeToken,
+    activeToken: newToken,
+    tokenSeq: newSeq,
+    tokenExpiresAtMillis: newExpires
+  };
+}
+
+export async function endAttendanceSession(db, auth, session, attendanceCount, archiveReportName) {
+  if (!session?.id) return;
+  await updateDoc(doc(db, 'attendance_sessions', session.id), {
+    status: 'ended',
+    endedAtMillis: Date.now(),
+    attendanceCount: Math.max(0, Number(attendanceCount) || 0),
+    archiveReportName: sanitizeText(archiveReportName || '').slice(0, 140),
+    updatedAt: serverTimestamp()
+  });
+  await logAuditEvent(
+    db,
+    auth,
+    'ATTENDANCE_SESSION_ENDED',
+    'INFO',
+    `attendance_sessions/${session.id}`,
+    `Ended QR session (${attendanceCount} attendees).`
+  );
+}
+
+function getOrCreateWebDeviceId() {
+  try {
+    let id = localStorage.getItem('unicore_web_device_id_v1');
+    if (!id) {
+      id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem('unicore_web_device_id_v1', id);
+    }
+    return id;
+  } catch {
+    return 'web_device_fallback';
+  }
+}
+
+export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentProfile) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  const parsed = parseQrAttendancePayload(rawQrPayload);
+  if (!parsed) throw new UserValidationError('رمز QR غير صالح أو لا يخص نظام حضور UniCore.');
+  const studentCode = String(studentProfile?.studentCode || '').trim();
+  if (studentCode.length < 2) {
+    throw new UserValidationError('يجب توثيق كود الطالب الجامعي أولاً من شاشة البيانات الدراسية.');
+  }
+
+  const sessionRef = doc(db, 'attendance_sessions', parsed.sessionId);
+  const sessionSnap = await getDoc(sessionRef);
+  if (!sessionSnap.exists()) {
+    throw new UserValidationError('جلسة الحضور غير موجودة أو تم حذفها.');
+  }
+  const session = { id: sessionSnap.id, ...sessionSnap.data() };
+  if (session.status !== 'active') {
+    throw new UserValidationError('تم إغلاق جلسة الحضور من قِبل المحاضر.');
+  }
+  const nowMs = Date.now();
+  const tokenMatched =
+    parsed.token === session.activeToken ||
+    (session.previousToken && parsed.token === session.previousToken);
+  if (!tokenMatched || nowMs > Number(session.tokenExpiresAtMillis || 0) + 5000) {
+    throw new UserValidationError('انتهت صلاحية رمز QR المتجدد. امسح الرمز الحالي المعروض.');
+  }
+
+  const recordRef = doc(db, 'attendance_sessions', session.id, 'records', uid);
+  const existingRecord = await getDoc(recordRef).catch(() => null);
+  if (existingRecord && existingRecord.exists()) {
+    throw new UserValidationError('تم تسجيل حضورك بالفعل في هذه الجلسة.');
+  }
+
+  const deviceIdRaw = getOrCreateWebDeviceId();
+  const deviceHash = (await sha256HexString(`${deviceIdRaw}|${session.id}`)).slice(0, 64);
+  const deviceRef = doc(db, 'attendance_sessions', session.id, 'devices', deviceHash);
+
+  const cleanName = sanitizeText(studentProfile?.displayName || 'Student').slice(0, 80) || 'Student';
+  const cleanYear = sanitizeText(studentProfile?.academicYear || session.academicYear || 'ALL').slice(0, 40) || 'ALL';
+  const cleanSection = sanitizeText(studentProfile?.sectionName || session.sectionName || 'ALL').slice(0, 40) || 'ALL';
+
+  const batch = writeBatch(db);
+  batch.set(deviceRef, {
+    userId: uid,
+    createdAt: serverTimestamp()
+  });
+  const recordPayload = {
+    sessionId: session.id,
+    courseId: session.courseId || 'general_course',
+    courseName: session.courseName || 'Course',
+    userId: uid,
+    studentCode,
+    studentName: cleanName,
+    academicYear: cleanYear,
+    sectionName: cleanSection,
+    checkInMillis: nowMs,
+    status: 'PRESENT',
+    scannedToken: parsed.token,
+    deviceId: deviceHash,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (studentProfile?.departmentName) {
+    recordPayload.departmentName = sanitizeText(studentProfile.departmentName).slice(0, 80);
+  }
+  batch.set(recordRef, recordPayload);
+  await batch.commit();
+  return recordPayload;
+}
+
+export async function upsertManualAttendanceRecord(
+  db,
+  auth,
+  { session, targetStudent = null, rawStudentCode = '', rawStudentName = '', status = 'PRESENT' }
+) {
+  const actorUid = auth.currentUser?.uid;
+  if (!actorUid) throw new UserValidationError('Not authenticated.');
+  const code = normalizeStudentCode(targetStudent?.studentCode || rawStudentCode);
+  if (code.length < 2) throw new UserValidationError('أدخل كود الطالب الصحيح.');
+  const cleanName = sanitizeText(targetStudent?.displayName || rawStudentName).slice(0, 80);
+  if (cleanName.length < 2) throw new UserValidationError('أدخل اسم الطالب.');
+  const safeStatus = ['PRESENT', 'LATE', 'EXCUSED'].includes(status) ? status : 'PRESENT';
+  const targetDocId = targetStudent?.userId || `manual_${code}`;
+  const payload = {
+    sessionId: session.id,
+    courseId: session.courseId || 'general_course',
+    courseName: session.courseName || 'Course',
+    userId: targetDocId,
+    studentCode: code,
+    studentName: cleanName,
+    academicYear: targetStudent?.academicYear || session.academicYear || 'ALL',
+    sectionName: targetStudent?.sectionName || session.sectionName || 'ALL',
+    checkInMillis: Date.now(),
+    status: safeStatus,
+    recordedByUid: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  const dept = targetStudent?.departmentName || session.departmentName;
+  if (dept) payload.departmentName = sanitizeText(dept).slice(0, 80);
+  await setDoc(doc(db, 'attendance_sessions', session.id, 'records', targetDocId), payload);
 }
 
 // --- Embedded Live Lectures (Jitsi Meet) & Attendance ---

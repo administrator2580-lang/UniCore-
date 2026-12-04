@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { GraduationCap, X } from 'lucide-react';
-import { saveUserAcademicPlacement } from '../data/firestoreService';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, GraduationCap, X } from 'lucide-react';
+import { fetchStudentRosterPreview, saveUserAcademicPlacement } from '../data/firestoreService';
 import { safeUserErrorMessage } from '../security/validators';
 
 const DEFAULT_YEARS = ['الفرقة الأولى', 'الفرقة الثانية', 'الفرقة الثالثة', 'الفرقة الرابعة'];
@@ -16,10 +16,49 @@ export default function PlacementModal({
   onClose,
   onShowToast
 }) {
+  const [studentCode, setStudentCode] = useState(userProfile?.studentCode || '');
+  const [enteredFullName, setEnteredFullName] = useState(
+    userProfile?.displayName || auth.currentUser?.displayName || ''
+  );
+  const [rosterMatch, setRosterMatch] = useState(null);
   const [selectedDeptId, setSelectedDeptId] = useState(userProfile?.departmentId || departments[0]?.id || '');
   const [academicYear, setAcademicYear] = useState(userProfile?.academicYear || '');
   const [sectionName, setSectionName] = useState(userProfile?.sectionName || '');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const clean = studentCode.trim();
+    if (clean.length < 2) {
+      setRosterMatch(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchStudentRosterPreview(db, clean)
+        .then((entry) => {
+          if (cancelled) return;
+          setRosterMatch(entry);
+          if (entry) {
+            if (entry.departmentId) setSelectedDeptId(entry.departmentId);
+            else if (entry.departmentName) {
+              const foundDept = departments.find(
+                (d) => d.name.trim().toLowerCase() === String(entry.departmentName).trim().toLowerCase()
+              );
+              if (foundDept) setSelectedDeptId(foundDept.id);
+            }
+            if (entry.academicYear) setAcademicYear(entry.academicYear);
+            if (entry.sectionName) setSectionName(entry.sectionName);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setRosterMatch(null);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [studentCode, db, departments]);
 
   const selectedDept = useMemo(
     () => departments.find((d) => d.id === selectedDeptId) || null,
@@ -35,12 +74,14 @@ export default function PlacementModal({
     e.preventDefault();
     const chosenYear = (academicYear || yearOptions[0] || '').trim();
     const chosenSection = (sectionName || DEFAULT_SECTIONS[0]).trim();
-    if (!chosenYear || !chosenSection) return;
+    if (!studentCode.trim() || !enteredFullName.trim() || !chosenYear || !chosenSection) return;
     setSaving(true);
     try {
       await saveUserAcademicPlacement(db, auth, {
+        studentCode: studentCode.trim(),
+        enteredFullName: enteredFullName.trim(),
         departmentId: selectedDept?.id || null,
-        departmentName: selectedDept?.name || strings.unassignedDept,
+        departmentName: selectedDept?.name || rosterMatch?.departmentName || strings.unassignedDept,
         academicYear: chosenYear,
         sectionName: chosenSection
       });
@@ -71,8 +112,36 @@ export default function PlacementModal({
         </div>
 
         <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
-          {strings.academicPlacementSub}
+          {strings.studentCodeRosterHelp}
         </p>
+
+        <div className="field-group">
+          <label className="field-label">{strings.studentCodeLabel}</label>
+          <input
+            className="m3-input"
+            placeholder="2023001"
+            value={studentCode}
+            onChange={(e) => setStudentCode(e.target.value)}
+            required
+          />
+          {rosterMatch ? (
+            <div className="pill pill-secondary" style={{ width: 'fit-content' }}>
+              <CheckCircle2 size={14} />
+              <span>{rosterMatch.studentName}</span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="field-group">
+          <label className="field-label">{strings.fullNameConfirmLabel}</label>
+          <input
+            className="m3-input"
+            placeholder={strings.inviteNameLabel}
+            value={enteredFullName}
+            onChange={(e) => setEnteredFullName(e.target.value)}
+            required
+          />
+        </div>
 
         {departments.length > 0 ? (
           <div className="field-group">
@@ -154,7 +223,13 @@ export default function PlacementModal({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={saving || !academicYear.trim() || !sectionName.trim()}
+            disabled={
+              saving ||
+              studentCode.trim().length < 2 ||
+              enteredFullName.trim().length < 2 ||
+              !academicYear.trim() ||
+              !sectionName.trim()
+            }
           >
             {saving ? <span className="spinner" /> : strings.savePlacementAction}
           </button>

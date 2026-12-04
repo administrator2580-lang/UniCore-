@@ -48,11 +48,14 @@ export default function CoursesView({
   auth,
   userRole,
   userProfile,
+  systemSettings = null,
   courses,
   departments,
   assignments = [],
   quizzes = [],
   attempts = [],
+  attendanceSessions = [],
+  attendanceRecords = [],
   driveFolders,
   driveFiles,
   isDriveRefreshing,
@@ -315,16 +318,19 @@ export default function CoursesView({
         <StudentProgressCard
           strings={strings}
           userProfile={userProfile}
+          systemSettings={systemSettings}
           courses={courses}
           assignments={assignments}
           quizzes={quizzes}
           attempts={attempts}
+          attendanceSessions={attendanceSessions}
+          attendanceRecords={attendanceRecords}
         />
       ) : null}
 
-      {/* Top Search & Add Course */}
-      <div className="row-between" style={{ flexWrap: 'wrap' }}>
-        <div style={{ position: 'relative', flex: '1 1 280px' }}>
+      {/* Top Search & Compact Management Actions */}
+      <div className="row-between" style={{ flexWrap: 'wrap', gap: '10px' }}>
+        <div style={{ position: 'relative', flex: '1 1 260px' }}>
           <Search
             size={18}
             style={{
@@ -344,121 +350,79 @@ export default function CoursesView({
           />
         </div>
         {canManage ? (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setShowCreateCourse(true)}
-          >
-            <Plus size={18} />
-            <span>{strings.publishCourse}</span>
-          </button>
+          <div className="row-gap" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            {isGovernanceAdmin ? (
+              <button
+                type="button"
+                className="btn btn-tonal"
+                style={{ minHeight: '42px', padding: '8px 14px' }}
+                onClick={() => {
+                  setEditingDept(selectedDept || null);
+                  setShowDeptModal(true);
+                }}
+              >
+                {selectedDept ? <Pencil size={15} /> : <Plus size={15} />}
+                <span>{selectedDept ? strings.editDepartmentAction : strings.addDepartmentAction}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ minHeight: '42px', padding: '8px 14px' }}
+              onClick={() => setShowCreateCourse(true)}
+            >
+              <Plus size={16} />
+              <span>{strings.publishCourse}</span>
+            </button>
+          </div>
         ) : null}
       </div>
 
-      {/* Departments & Academic Years */}
-      {(canManage || (!userProfile?.placementCompleted && departments.length > 0)) ? (
-        <div className="m3-card" style={{ gap: '10px', padding: '14px' }}>
-          <div className="row-between">
-            <span style={{ fontWeight: 700, color: 'var(--primary)', fontSize: '0.92rem' }}>
-              {strings.departmentsTitle}
-            </span>
-            {isGovernanceAdmin ? (
-              <div className="row-gap">
-                {selectedDept ? (
-                  <button
-                    type="button"
-                    className="btn btn-text"
-                    onClick={() => {
-                      setEditingDept(selectedDept);
-                      setShowDeptModal(true);
-                    }}
-                  >
-                    <Pencil size={15} />
-                    <span>{strings.editCourseAction}</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-tonal"
-                  style={{ minHeight: '36px', padding: '6px 12px', fontSize: '0.84rem' }}
-                  onClick={() => {
-                    setEditingDept(null);
-                    setShowDeptModal(true);
-                  }}
-                >
-                  <Plus size={15} />
-                  <span>{strings.addDepartmentAction}</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-
-          {departments.length === 0 && isGovernanceAdmin ? (
-            <button type="button" className="btn btn-outlined" onClick={handleQuickRenewable}>
-              <Plus size={16} />
-              <span>{strings.quickRenewablePreset}</span>
+      {/* Unified Horizontal Filter Strip (Departments, Years & Material Types) */}
+      <div className="chip-scroll">
+        {(canManage || (!userProfile?.placementCompleted && departments.length > 0)) && departments.length > 0 ? (
+          <>
+            <button
+              type="button"
+              className={`m3-chip ${selectedDepartmentId === null ? 'selected' : ''}`}
+              onClick={() => {
+                setSelectedDepartmentId(null);
+                setSelectedYear(null);
+              }}
+            >
+              {strings.allDepartments}
             </button>
-          ) : null}
-
-          {departments.length > 0 ? (
-            <div className="chip-scroll">
+            {departments.map((dept) => (
               <button
+                key={dept.id}
                 type="button"
-                className={`m3-chip ${selectedDepartmentId === null ? 'selected' : ''}`}
+                className={`m3-chip ${selectedDepartmentId === dept.id ? 'selected' : ''}`}
                 onClick={() => {
-                  setSelectedDepartmentId(null);
-                  setSelectedYear(null);
+                  if (selectedDepartmentId === dept.id) {
+                    setSelectedDepartmentId(null);
+                    setSelectedYear(null);
+                  } else {
+                    setSelectedDepartmentId(dept.id);
+                    setSelectedYear(null);
+                  }
                 }}
               >
-                {strings.allDepartments}
+                {dept.name}
               </button>
-              {departments.map((dept) => (
-                <button
-                  key={dept.id}
-                  type="button"
-                  className={`m3-chip ${selectedDepartmentId === dept.id ? 'selected' : ''}`}
-                  onClick={() => {
-                    if (selectedDepartmentId === dept.id) {
-                      setSelectedDepartmentId(null);
-                      setSelectedYear(null);
-                    } else {
-                      setSelectedDepartmentId(dept.id);
-                      setSelectedYear(null);
-                    }
-                  }}
-                >
-                  {dept.name}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {selectedDept?.years?.length > 0 ? (
-            <div className="chip-scroll">
+            ))}
+            {selectedDept?.years?.map((yr) => (
               <button
+                key={yr}
                 type="button"
-                className={`m3-chip ${selectedYear === null ? 'selected' : ''}`}
-                onClick={() => setSelectedYear(null)}
+                className={`m3-chip ${selectedYear === yr ? 'selected' : ''}`}
+                onClick={() => setSelectedYear(selectedYear === yr ? null : yr)}
               >
-                {strings.allYears}
+                {yr}
               </button>
-              {selectedDept.years.map((yr) => (
-                <button
-                  key={yr}
-                  type="button"
-                  className={`m3-chip ${selectedYear === yr ? 'selected' : ''}`}
-                  onClick={() => setSelectedYear(selectedYear === yr ? null : yr)}
-                >
-                  {yr}
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+            ))}
+          </>
+        ) : null}
 
-      {/* Material Type & Favorites Chips */}
-      <div className="chip-scroll">
         <button
           type="button"
           className={`m3-chip ${selectedFilter === null && !favoritesOnly ? 'selected' : ''}`}
@@ -494,21 +458,22 @@ export default function CoursesView({
       {/* Study Files Library Card (Drive acts purely as hidden backend storage; only Super Admin manages links) */}
       {(isSuperAdmin || isDriveRefreshing || scopedDriveFiles.length > 0) ? (
         <div className="m3-card accent-secondary">
-          <div className="row-between" style={{ flexWrap: 'wrap' }}>
-            <div className="row-gap">
-              <Cloud size={22} style={{ color: 'var(--primary)' }} />
-              <div>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+            <div className="row-gap" style={{ minWidth: 0, flex: '1 1 220px' }}>
+              <Cloud size={22} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 700 }}>{strings.driveSyncTitle}</div>
                 <div className="muted" style={{ fontSize: '0.82rem' }}>
                   {strings.driveSyncSubtitle}
                 </div>
               </div>
             </div>
-            <div className="row-gap">
+            <div className="row-gap" style={{ flexWrap: 'wrap', padding: '2px 0' }}>
               {window.unicoreDesktop?.downloadAndOpenDriveFile && pendingOfflineFiles.length > 0 ? (
                 <button
                   type="button"
                   className="btn btn-tonal"
+                  style={{ minHeight: '38px', padding: '8px 14px', lineHeight: 1.25 }}
                   disabled={isBatchDownloadingOffline}
                   onClick={() => onDownloadAllOffline?.(filteredDriveFiles)}
                 >
@@ -527,6 +492,7 @@ export default function CoursesView({
                 <button
                   type="button"
                   className="btn btn-tonal"
+                  style={{ minHeight: '38px', padding: '8px 14px', lineHeight: 1.25 }}
                   onClick={() => setShowStorageManagerModal(true)}
                 >
                   <Settings size={16} />
@@ -604,9 +570,9 @@ export default function CoursesView({
                         <div
                           style={{
                             fontWeight: 600,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap'
+                            whiteSpace: 'normal',
+                            wordBreak: 'break-word',
+                            lineHeight: 1.35
                           }}
                         >
                           {item.name}
@@ -691,11 +657,13 @@ export default function CoursesView({
 
       {/* Courses Feed */}
       {filteredCourses.length === 0 ? (
-        <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '32px 20px' }}>
-          <School size={42} style={{ color: 'var(--primary)' }} />
-          <div style={{ fontWeight: 700, fontSize: '1.08rem' }}>{strings.noCoursesTitle}</div>
-          <div className="muted">{userRole === 'STUDENT' ? strings.noCoursesStudentSub : strings.noCoursesAdminSub}</div>
-        </div>
+        scopedDriveFiles.length === 0 ? (
+          <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '32px 20px' }}>
+            <School size={42} style={{ color: 'var(--primary)' }} />
+            <div style={{ fontWeight: 700, fontSize: '1.08rem' }}>{strings.noCoursesTitle}</div>
+            <div className="muted">{userRole === 'STUDENT' ? strings.noCoursesStudentSub : strings.noCoursesAdminSub}</div>
+          </div>
+        ) : null
       ) : (
         filteredCourses.map((course) => {
           const kb = Math.max(1, Math.floor((course.attachmentSizeBytes || 0) / 1024));

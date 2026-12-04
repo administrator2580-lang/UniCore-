@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -56,6 +57,8 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AssignmentSubmission
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.Course
 import com.example.data.model.Lecture
 import com.example.data.model.LectureAttendance
@@ -63,6 +66,7 @@ import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
 import com.example.data.model.StudentProgressCalculator
 import com.example.data.model.StudentProgressSummary
+import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
@@ -76,21 +80,29 @@ import java.util.Locale
 @Composable
 fun StudentProgressDashboardCard(
     userProfile: UserProfile?,
+    systemSettings: SystemSettings = SystemSettings(),
     courses: List<Course>,
     assignments: List<AssignmentItem>,
     quizzes: List<Quiz>,
     attempts: List<QuizAttempt>,
+    attendanceSessions: List<AttendanceSession> = emptyList(),
+    attendanceRecords: List<AttendanceRecord> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val profile = userProfile ?: return
-    val isAr = LocalAppStrings.current.language == AppLanguage.ARABIC
-    val summary = remember(profile, courses, assignments, quizzes, attempts) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    val summary = remember(profile, courses, assignments, quizzes, attempts, attendanceSessions, attendanceRecords, systemSettings) {
         StudentProgressCalculator.compute(
             studentProfile = profile,
             allCourses = courses,
             allAssignments = assignments,
             allQuizzes = quizzes,
-            allAttempts = attempts
+            allAttempts = attempts,
+            allAttendanceSessions = attendanceSessions,
+            allAttendanceRecords = attendanceRecords,
+            showAttendanceInProgress = systemSettings.showAttendanceInProgress,
+            progressAttendanceWeight = systemSettings.progressAttendanceWeight.toInt()
         )
     }
 
@@ -183,6 +195,14 @@ fun StudentProgressDashboardCard(
                     label = if (isAr) "محاضرات متابعة" else "Lectures",
                     modifier = Modifier.weight(1f)
                 )
+                if (systemSettings.showAttendanceInProgress) {
+                    ProgressMetricTile(
+                        icon = Icons.Default.QrCode2,
+                        value = "${summary.qrAttendancePct}%",
+                        label = strings.attendanceStatLabel,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             if (summary.overdueAssignments > 0) {
@@ -269,6 +289,7 @@ private data class StudentDirectoryRow(
 fun StudentsDirectoryScreen(
     userRole: UserRole,
     currentUserProfile: UserProfile?,
+    systemSettings: SystemSettings = SystemSettings(),
     usersState: UiState<List<UserProfile>>,
     departmentsState: UiState<List<AcademicDepartment>>,
     coursesState: UiState<List<Course>>,
@@ -277,7 +298,9 @@ fun StudentsDirectoryScreen(
     attemptsState: UiState<List<QuizAttempt>>,
     lecturesState: UiState<List<Lecture>> = UiState.Success(emptyList()),
     lectureAttendancesState: UiState<List<LectureAttendance>> = UiState.Success(emptyList()),
-    assignmentSubmissionsState: UiState<List<AssignmentSubmission>> = UiState.Success(emptyList())
+    assignmentSubmissionsState: UiState<List<AssignmentSubmission>> = UiState.Success(emptyList()),
+    attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
+    allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList())
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -297,6 +320,8 @@ fun StudentsDirectoryScreen(
     val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
     val lectureAttendances = (lectureAttendancesState as? UiState.Success)?.data.orEmpty()
     val assignmentSubmissions = (assignmentSubmissionsState as? UiState.Success)?.data.orEmpty()
+    val attendanceSessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
+    val attendanceRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
     val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
 
@@ -315,6 +340,7 @@ fun StudentsDirectoryScreen(
             student = selectedStudent,
             userRole = userRole,
             doctorProfile = currentUserProfile,
+            systemSettings = systemSettings,
             courses = courses,
             assignments = assignments,
             quizzes = quizzes,
@@ -322,6 +348,8 @@ fun StudentsDirectoryScreen(
             lectures = lectures,
             lectureAttendances = lectureAttendances,
             assignmentSubmissions = assignmentSubmissions,
+            attendanceSessions = attendanceSessions,
+            attendanceRecords = attendanceRecords,
             isAr = isAr,
             onBack = { selectedStudentId = null }
         )
@@ -344,11 +372,16 @@ fun StudentsDirectoryScreen(
         visibleStudents.mapNotNull { it.sectionName?.takeIf { s -> s.isNotBlank() } }.distinct().sorted()
     }
 
-    val rows = remember(visibleStudents, courses, assignments, quizzes, attempts, searchQuery, selectedYear, selectedSection, atRiskOnly) {
+    val rows = remember(
+        visibleStudents, courses, assignments, quizzes, attempts,
+        attendanceSessions, attendanceRecords, systemSettings,
+        searchQuery, selectedYear, selectedSection, atRiskOnly
+    ) {
         val q = searchQuery.trim()
         visibleStudents
             .filter { stu ->
-                (q.isBlank() || stu.displayName.contains(q, ignoreCase = true)) &&
+                (q.isBlank() || stu.displayName.contains(q, ignoreCase = true) ||
+                    (stu.studentCode?.contains(q, ignoreCase = true) == true)) &&
                     (selectedYear == null || stu.academicYear.equals(selectedYear, ignoreCase = true)) &&
                     (selectedSection == null || stu.sectionName.equals(selectedSection, ignoreCase = true))
             }
@@ -360,7 +393,11 @@ fun StudentsDirectoryScreen(
                         allCourses = courses,
                         allAssignments = assignments,
                         allQuizzes = quizzes,
-                        allAttempts = attempts
+                        allAttempts = attempts,
+                        allAttendanceSessions = attendanceSessions,
+                        allAttendanceRecords = attendanceRecords,
+                        showAttendanceInProgress = systemSettings.showAttendanceInProgress,
+                        progressAttendanceWeight = systemSettings.progressAttendanceWeight.toInt()
                     )
                 )
             }
@@ -599,6 +636,13 @@ fun StudentsDirectoryScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    Text(
+                                        text = if (isAr) "حضور QR: ${summary.attendedQrSessions}/${summary.totalQrSessions} (${summary.qrAttendancePct}%)"
+                                        else "QR Attendance: ${summary.attendedQrSessions}/${summary.totalQrSessions} (${summary.qrAttendancePct}%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                     if (summary.overdueAssignments > 0) {
                                         Text(
                                             text = if (isAr) "متأخر: ${summary.overdueAssignments}" else "Overdue: ${summary.overdueAssignments}",
@@ -623,6 +667,7 @@ private fun StudentProfileDetailScreen(
     student: UserProfile,
     userRole: UserRole,
     doctorProfile: UserProfile?,
+    systemSettings: SystemSettings = SystemSettings(),
     courses: List<Course>,
     assignments: List<AssignmentItem>,
     quizzes: List<Quiz>,
@@ -630,10 +675,13 @@ private fun StudentProfileDetailScreen(
     lectures: List<Lecture>,
     lectureAttendances: List<LectureAttendance>,
     assignmentSubmissions: List<AssignmentSubmission>,
+    attendanceSessions: List<AttendanceSession> = emptyList(),
+    attendanceRecords: List<AttendanceRecord> = emptyList(),
     isAr: Boolean,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+    val strings = LocalAppStrings.current
 
     var selectedCourseId by remember(student.userId) { mutableStateOf<String?>(null) }
 
@@ -668,6 +716,19 @@ private fun StudentProfileDetailScreen(
                 )
         }
     }
+    val doctorScopedAttendanceSessions = remember(attendanceSessions, userRole, doctorProfile) {
+        if (userRole != UserRole.DOCTOR) attendanceSessions
+        else attendanceSessions.filter { sess ->
+            sess.hostUid == doctorProfile?.userId ||
+                AcademicScopeFilter.canManageAcademicItem(
+                    userProfile = doctorProfile,
+                    userRole = userRole,
+                    itemCourseId = sess.courseId,
+                    itemDeptId = sess.departmentId,
+                    itemYear = sess.academicYear
+                )
+        }
+    }
 
     val studentCourses = remember(student, doctorScopedCourses) {
         doctorScopedCourses.filter { c ->
@@ -682,15 +743,39 @@ private fun StudentProfileDetailScreen(
         }
     }
 
-    val summary = remember(student, doctorScopedCourses, doctorScopedAssignments, doctorScopedQuizzes, attempts, selectedCourseId) {
+    val summary = remember(
+        student, doctorScopedCourses, doctorScopedAssignments, doctorScopedQuizzes,
+        attempts, doctorScopedAttendanceSessions, attendanceRecords, systemSettings, selectedCourseId
+    ) {
         StudentProgressCalculator.compute(
             studentProfile = student,
             allCourses = doctorScopedCourses,
             allAssignments = doctorScopedAssignments,
             allQuizzes = doctorScopedQuizzes,
             allAttempts = attempts,
+            allAttendanceSessions = doctorScopedAttendanceSessions,
+            allAttendanceRecords = attendanceRecords,
+            showAttendanceInProgress = systemSettings.showAttendanceInProgress,
+            progressAttendanceWeight = systemSettings.progressAttendanceWeight.toInt(),
             filterCourseId = selectedCourseId
         )
+    }
+
+    val scopedQrSessions = remember(student, doctorScopedAttendanceSessions, selectedCourseId) {
+        doctorScopedAttendanceSessions.filter { sess ->
+            AcademicScopeFilter.matchesStudentScope(
+                userProfile = student,
+                userRole = UserRole.STUDENT,
+                itemDeptId = sess.departmentId,
+                itemDeptName = sess.departmentName,
+                itemYear = sess.academicYear,
+                itemSection = sess.sectionName,
+                itemCourseId = sess.courseId
+            ) && (selectedCourseId == null || sess.courseId == selectedCourseId)
+        }
+    }
+    val studentQrRecordBySession = remember(attendanceRecords, student.userId) {
+        attendanceRecords.filter { it.userId == student.userId }.associateBy { it.sessionId }
     }
 
     val scopedAssignments = remember(student, doctorScopedAssignments, selectedCourseId) {
@@ -908,6 +993,12 @@ private fun StudentProfileDetailScreen(
                             label = if (isAr) "المحاضرات" else "Lectures",
                             modifier = Modifier.weight(1f)
                         )
+                        ProgressMetricTile(
+                            icon = Icons.Default.QrCode2,
+                            value = "${summary.qrAttendancePct}%",
+                            label = strings.attendanceStatLabel,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1015,6 +1106,65 @@ private fun StudentProfileDetailScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        if (scopedQrSessions.isNotEmpty()) {
+            item {
+                val qrPresentCount = scopedQrSessions.count { studentQrRecordBySession.containsKey(it.id) }
+                Text(
+                    text = if (isAr) "سجل حضور الباركود (QR) ($qrPresentCount/${scopedQrSessions.size})"
+                    else "QR Attendance Log ($qrPresentCount/${scopedQrSessions.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(scopedQrSessions, key = { "stu_qr_${it.id}" }) { sess ->
+                val rec = studentQrRecordBySession[sess.id]
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(sess.courseName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = listOfNotNull(
+                                    sess.sessionDateKey.takeIf { it.isNotBlank() },
+                                    sess.sectionName?.takeIf { it.isNotBlank() }
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            color = when (rec?.status) {
+                                "PRESENT" -> MaterialTheme.colorScheme.secondaryContainer
+                                "LATE", "EXCUSED" -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            val badgeLabel = when (rec?.status) {
+                                "PRESENT" -> strings.attendancePresent
+                                "LATE" -> strings.attendanceLate
+                                "EXCUSED" -> strings.attendanceExcused
+                                else -> if (isAr) "غائب" else "Absent"
+                            }
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

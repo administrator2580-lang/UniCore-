@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,23 +23,29 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,11 +77,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
@@ -112,6 +121,8 @@ fun CampusHubScreen(
     assignmentsState: UiState<List<AssignmentItem>>,
     lecturesState: UiState<List<Lecture>>,
     instructionsState: UiState<List<InstructionNotice>>,
+    attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
+    allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList()),
     onToggleAssignmentCompleted: (String) -> Unit,
     onCreateScheduleItem: (
         title: String,
@@ -129,6 +140,9 @@ fun CampusHubScreen(
         videoUrl: String?
     ) -> Unit,
     onDeleteScheduleItem: (String) -> Unit,
+    onImportScheduleUri: (Uri) -> Unit = {},
+    onSyncScheduleUrl: (String?) -> Unit = {},
+    onDownloadScheduleTemplate: () -> Unit = {},
     onCreateLecture: (
         title: String,
         courseName: String,
@@ -145,6 +159,18 @@ fun CampusHubScreen(
     onRegenerateLectureRoom: (Lecture) -> Unit = {},
     onJoinLecture: (Lecture) -> Unit,
     onDeleteLecture: (String) -> Unit,
+    onStartAttendanceSession: (
+        courseId: String?,
+        courseName: String,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?,
+        lectureId: String?,
+        scheduleItemId: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onOpenAttendanceSession: (String) -> Unit = {},
+    onOpenStudentQrScanner: () -> Unit = {},
     onCreateInstruction: (
         title: String,
         body: String,
@@ -197,8 +223,10 @@ fun CampusHubScreen(
         selectedSubTab = initialSubTab
     }
     var showCreateSchedule by remember { mutableStateOf(false) }
+    var showImportSchedule by remember { mutableStateOf(false) }
     var showCreateLecture by remember { mutableStateOf(false) }
     var showCreateInstruction by remember { mutableStateOf(false) }
+    var showStartQrDialog by remember { mutableStateOf(false) }
 
     val openHttps: (String) -> Unit = { rawUrl ->
         val valid = InputValidator.validateOptionalHttpsUrl(rawUrl)
@@ -262,11 +290,33 @@ fun CampusHubScreen(
                 canManage = canManage,
                 userRole = userRole,
                 userProfile = userProfile,
+                systemSettings = systemSettings,
                 scheduleState = scheduleItemsState,
                 assignmentsState = assignmentsState,
                 onToggleAssignmentCompleted = onToggleAssignmentCompleted,
                 onAddSlot = { showCreateSchedule = true },
+                onOpenImport = { showImportSchedule = true },
+                onSyncFromUrl = {
+                    val savedUrl = systemSettings.scheduleImportUrl?.trim().orEmpty()
+                    if (savedUrl.isNotBlank()) {
+                        onSyncScheduleUrl(savedUrl)
+                    } else {
+                        showImportSchedule = true
+                    }
+                },
                 onDeleteSlot = onDeleteScheduleItem,
+                onStartSlotAttendance = { slot ->
+                    onStartAttendanceSession(
+                        slot.courseId,
+                        slot.title,
+                        slot.departmentId,
+                        slot.departmentName,
+                        slot.academicYear,
+                        slot.sectionName,
+                        null,
+                        slot.id
+                    )
+                },
                 onOpenVideo = openHttps
             )
             CampusSubTab.LECTURES -> LiveLecturesSectionView(
@@ -275,7 +325,24 @@ fun CampusHubScreen(
                 userRole = userRole,
                 userProfile = userProfile,
                 lecturesState = lecturesState,
+                attendanceSessionsState = attendanceSessionsState,
+                allAttendanceRecordsState = allAttendanceRecordsState,
                 onAddLecture = { showCreateLecture = true },
+                onStartQuickAttendance = { showStartQrDialog = true },
+                onStartLectureAttendance = { lec ->
+                    onStartAttendanceSession(
+                        lec.courseId,
+                        lec.courseName.ifBlank { lec.title },
+                        lec.departmentId,
+                        lec.departmentName,
+                        lec.effectiveYear,
+                        lec.effectiveSection,
+                        lec.id,
+                        null
+                    )
+                },
+                onOpenAttendanceSession = onOpenAttendanceSession,
+                onOpenStudentQrScanner = onOpenStudentQrScanner,
                 onUpdateStatus = onUpdateLectureStatus,
                 onRestartRoom = onRegenerateLectureRoom,
                 onJoinLecture = onJoinLecture,
@@ -335,6 +402,43 @@ fun CampusHubScreen(
         )
     }
 
+    if (showImportSchedule) {
+        ImportScheduleDialog(
+            initialUrl = systemSettings.scheduleImportUrl.orEmpty(),
+            onDismiss = { showImportSchedule = false },
+            onPickFile = { uri ->
+                onImportScheduleUri(uri)
+                showImportSchedule = false
+            },
+            onSyncUrl = { url ->
+                onSyncScheduleUrl(url)
+                showImportSchedule = false
+            },
+            onDownloadTemplate = onDownloadScheduleTemplate
+        )
+    }
+
+    if (showStartQrDialog) {
+        StartAttendanceSessionDialog(
+            courses = scopedCourses,
+            departments = scopedDepartments,
+            onDismiss = { showStartQrDialog = false },
+            onConfirm = { courseId, courseName, dept, year, section ->
+                onStartAttendanceSession(
+                    courseId,
+                    courseName,
+                    dept?.id,
+                    dept?.name,
+                    year,
+                    section,
+                    null,
+                    null
+                )
+                showStartQrDialog = false
+            }
+        )
+    }
+
     if (showCreateInstruction) {
         CreateInstructionDialog(
             departments = scopedDepartments,
@@ -355,15 +459,20 @@ private fun ScheduleSectionView(
     canManage: Boolean,
     userRole: UserRole,
     userProfile: UserProfile?,
+    systemSettings: SystemSettings,
     scheduleState: UiState<List<ScheduleItem>>,
     assignmentsState: UiState<List<AssignmentItem>>,
     onToggleAssignmentCompleted: (String) -> Unit,
     onAddSlot: () -> Unit,
+    onOpenImport: () -> Unit,
+    onSyncFromUrl: () -> Unit,
     onDeleteSlot: (String) -> Unit,
+    onStartSlotAttendance: (ScheduleItem) -> Unit,
     onOpenVideo: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val isArabic = strings.language == AppLanguage.ARABIC
+    val isGovernanceAdmin = userRole == UserRole.ADMIN || userRole == UserRole.SUPER_ADMIN
     val dayNames = if (isArabic) {
         listOf("السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
     } else {
@@ -401,22 +510,56 @@ private fun ScheduleSectionView(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = strings.scheduleTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                if (canManage) {
-                    Button(onClick = onAddSlot, modifier = Modifier.testTag("add_schedule_button")) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(strings.addScheduleAction)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.scheduleTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canManage) {
+                        Button(
+                            onClick = onAddSlot,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("add_schedule_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.addScheduleAction, maxLines = 1)
+                        }
+                    }
+                }
+                if (isGovernanceAdmin) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onOpenImport,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("import_schedule_button")
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.importScheduleAction, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onSyncFromUrl,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("sync_schedule_button")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.syncScheduleAction, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -424,8 +567,11 @@ private fun ScheduleSectionView(
 
         item {
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
                     selected = selectedDay == null,
@@ -466,7 +612,9 @@ private fun ScheduleSectionView(
                 } else {
                     items(filtered, key = { it.id }) { slot ->
                         val dayLabel = dayNames.getOrElse(slot.dayOfWeek.toInt()) { dayNames.first() }
-                        val typeLabel = when (ScheduleItemType.fromRaw(slot.itemType)) {
+                        val itemTypeEnum = ScheduleItemType.fromRaw(slot.itemType)
+                        val isSection = itemTypeEnum == ScheduleItemType.SECTION
+                        val typeLabel = when (itemTypeEnum) {
                             ScheduleItemType.LECTURE -> strings.scheduleTypeLecture
                             ScheduleItemType.SECTION -> strings.scheduleTypeSection
                             ScheduleItemType.ASSIGNMENT -> strings.scheduleTypeAssignment
@@ -475,7 +623,11 @@ private fun ScheduleSectionView(
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSection) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outlineVariant
+                            )
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
@@ -491,8 +643,22 @@ private fun ScheduleSectionView(
                                         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
                                             Text(dayLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                                         }
-                                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
-                                            Text(typeLabel, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                        Surface(
+                                            color = if (isSection) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = MaterialTheme.shapes.small
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSection) Icons.Default.Groups else Icons.Default.School,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(typeLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                         val meta = listOfNotNull(slot.departmentName, slot.academicYear, slot.sectionName)
                                             .filter { it.isNotBlank() }.joinToString(" • ")
@@ -522,11 +688,23 @@ private fun ScheduleSectionView(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (!slot.videoUrl.isNullOrBlank()) {
-                                    FilledTonalButton(onClick = { onOpenVideo(slot.videoUrl) }) {
-                                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.size(6.dp))
-                                        Text(strings.watchVideoAction)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (!slot.videoUrl.isNullOrBlank()) {
+                                        FilledTonalButton(onClick = { onOpenVideo(slot.videoUrl) }) {
+                                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.size(6.dp))
+                                            Text(strings.watchVideoAction)
+                                        }
+                                    }
+                                    if (canManage) {
+                                        OutlinedButton(
+                                            onClick = { onStartSlotAttendance(slot) },
+                                            modifier = Modifier.testTag("start_qr_schedule_${slot.id}")
+                                        ) {
+                                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(strings.startQrAttendanceAction)
+                                        }
                                     }
                                 }
                             }
@@ -722,35 +900,153 @@ private fun LiveLecturesSectionView(
     userRole: UserRole,
     userProfile: UserProfile?,
     lecturesState: UiState<List<Lecture>>,
+    attendanceSessionsState: UiState<List<AttendanceSession>>,
+    allAttendanceRecordsState: UiState<List<AttendanceRecord>>,
     onAddLecture: () -> Unit,
+    onStartQuickAttendance: () -> Unit,
+    onStartLectureAttendance: (Lecture) -> Unit,
+    onOpenAttendanceSession: (String) -> Unit,
+    onOpenStudentQrScanner: () -> Unit,
     onUpdateStatus: (Lecture, LectureStatus) -> Unit,
     onRestartRoom: (Lecture) -> Unit,
     onJoinLecture: (Lecture) -> Unit,
     onDeleteLecture: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    val sessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
+    val allRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
+    val scopedSessions = remember(sessions, userProfile, userRole, currentUserId) {
+        sessions.filter { sess ->
+            if (userRole == UserRole.DOCTOR && sess.hostUid == currentUserId) true
+            else AcademicScopeFilter.matchesStudentScope(
+                userProfile = userProfile,
+                userRole = userRole,
+                itemDeptId = sess.departmentId,
+                itemDeptName = sess.departmentName,
+                itemYear = sess.academicYear,
+                itemSection = sess.sectionName,
+                itemCourseId = sess.courseId
+            )
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = strings.liveLecturesTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.liveLecturesTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canManage) {
+                        Button(onClick = onAddLecture, modifier = Modifier.testTag("add_lecture_button")) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.createLectureAction)
+                        }
+                    } else {
+                        Button(
+                            onClick = onOpenStudentQrScanner,
+                            modifier = Modifier.testTag("student_scan_qr_button")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(strings.scanQrAttendanceAction)
+                        }
+                    }
+                }
                 if (canManage) {
-                    Button(onClick = onAddLecture, modifier = Modifier.testTag("add_lecture_button")) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(strings.createLectureAction)
+                    FilledTonalButton(
+                        onClick = onStartQuickAttendance,
+                        modifier = Modifier.fillMaxWidth().testTag("start_qr_attendance_button")
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(strings.startQrAttendanceAction)
+                    }
+                }
+            }
+        }
+
+        if (scopedSessions.isNotEmpty()) {
+            item(key = "qr_sessions_header") {
+                Text(
+                    text = if (isAr) "جلسات الحضور بالباركود (${scopedSessions.size})" else "QR Attendance Sessions (${scopedSessions.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(scopedSessions.take(8), key = { "qr_sess_${it.id}" }) { sess ->
+                val isSessionActive = sess.status == "active"
+                val liveCount = allRecords.count { it.sessionId == sess.id }.coerceAtLeast(sess.attendanceCount.toInt())
+                val studentCheckedIn = allRecords.any { it.sessionId == sess.id && it.userId == currentUserId }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = if (isSessionActive) 1.5.dp else 1.dp,
+                        color = if (isSessionActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(sess.courseName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = listOfNotNull(
+                                    sess.sessionDateKey,
+                                    sess.hostName,
+                                    sess.sectionName,
+                                    if (isAr) "الحضور: $liveCount" else "Count: $liveCount"
+                                ).filter { it.isNotBlank() }.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (canManage) {
+                            OutlinedButton(
+                                onClick = { onOpenAttendanceSession(sess.id) },
+                                modifier = Modifier.testTag("open_qr_session_${sess.id}")
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (isSessionActive) (if (isAr) "عرض QR" else "Show QR") else (if (isAr) "التقرير" else "Report"))
+                            }
+                        } else {
+                            Surface(
+                                color = when {
+                                    studentCheckedIn -> MaterialTheme.colorScheme.secondaryContainer
+                                    isSessionActive -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    text = when {
+                                        studentCheckedIn -> strings.attendancePresent
+                                        isSessionActive -> strings.attendanceActiveBadge
+                                        else -> strings.attendanceEndedBadge
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -908,6 +1204,17 @@ private fun LiveLecturesSectionView(
                                             ) {
                                                 Text(strings.endLiveAction, color = MaterialTheme.colorScheme.error)
                                             }
+                                        }
+                                    }
+
+                                    if (canControl) {
+                                        OutlinedButton(
+                                            onClick = { onStartLectureAttendance(lecture) },
+                                            modifier = Modifier.testTag("start_qr_lecture_${lecture.id}")
+                                        ) {
+                                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(strings.startQrAttendanceAction)
                                         }
                                     }
 
@@ -1450,7 +1757,13 @@ private fun CreateScheduleDialog(
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(strings.courseTitleLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ScheduleItemType.entries.forEach { t ->
-                        FilterChip(selected = itemType == t, onClick = { itemType = t }, label = { Text(t.name) })
+                        val typeLbl = when (t) {
+                            ScheduleItemType.LECTURE -> strings.scheduleTypeLecture
+                            ScheduleItemType.SECTION -> strings.scheduleTypeSection
+                            ScheduleItemType.ASSIGNMENT -> strings.scheduleTypeAssignment
+                            ScheduleItemType.EXAM -> strings.scheduleTypeExam
+                        }
+                        FilterChip(selected = itemType == t, onClick = { itemType = t }, label = { Text(typeLbl) })
                     }
                 }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1697,5 +2010,181 @@ private fun CreateInstructionDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancelAction) } }
+    )
+}
+
+@Composable
+private fun ImportScheduleDialog(
+    initialUrl: String,
+    onDismiss: () -> Unit,
+    onPickFile: (Uri) -> Unit,
+    onSyncUrl: (String) -> Unit,
+    onDownloadTemplate: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var urlText by remember(initialUrl) { mutableStateOf(initialUrl) }
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onPickFile(uri)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.importScheduleAction) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = strings.scheduleImportHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "*/*"
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("pick_schedule_excel_button")
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(strings.uploadExcelCsvAction)
+                }
+                OutlinedButton(
+                    onClick = onDownloadTemplate,
+                    modifier = Modifier.fillMaxWidth().testTag("download_schedule_template_button")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(strings.downloadExcelTemplateAction)
+                }
+                OutlinedTextField(
+                    value = urlText,
+                    onValueChange = { urlText = it },
+                    label = { Text(strings.scheduleUrlLabel) },
+                    placeholder = { Text("https://docs.google.com/spreadsheets/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("schedule_import_url_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSyncUrl(urlText.trim()) },
+                enabled = urlText.trim().startsWith("https://", ignoreCase = true),
+                modifier = Modifier.testTag("confirm_sync_schedule_url")
+            ) {
+                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text(if (isAr) "مزامنة الرابط" else "Sync Link")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+
+@Composable
+private fun StartAttendanceSessionDialog(
+    courses: List<Course>,
+    departments: List<AcademicDepartment>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        courseId: String?,
+        courseName: String,
+        dept: AcademicDepartment?,
+        year: String?,
+        section: String?
+    ) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val initialCourse = courses.firstOrNull()
+    var selectedCourseId by remember { mutableStateOf(initialCourse?.id) }
+    var courseName by remember { mutableStateOf(initialCourse?.title.orEmpty()) }
+    var chosenDeptId by remember { mutableStateOf(initialCourse?.departmentId) }
+    var chosenYear by remember { mutableStateOf(initialCourse?.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }) }
+    var sectionName by remember { mutableStateOf(initialCourse?.sectionName.orEmpty()) }
+    val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.startQrAttendanceAction) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (courses.isNotEmpty()) {
+                    Text(strings.selectCourseLabel, style = MaterialTheme.typography.labelMedium)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        courses.take(15).forEach { c ->
+                            FilterChip(
+                                selected = selectedCourseId == c.id,
+                                onClick = {
+                                    selectedCourseId = c.id
+                                    courseName = c.title
+                                    chosenDeptId = c.departmentId
+                                    chosenYear = c.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }
+                                    sectionName = c.sectionName.orEmpty()
+                                },
+                                label = { Text(c.title) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = courseName,
+                    onValueChange = { courseName = it },
+                    label = { Text(strings.lectureCourseNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("qr_course_name_input")
+                )
+                DepartmentYearPickerBlock(
+                    departments = departments,
+                    selectedDeptId = chosenDeptId,
+                    selectedYear = chosenYear,
+                    onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
+                    onSelectYear = { chosenYear = it }
+                )
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text(strings.sectionLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        selectedCourseId,
+                        courseName.trim(),
+                        chosenDept,
+                        chosenYear,
+                        sectionName.trim().ifBlank { null }
+                    )
+                },
+                enabled = courseName.trim().length >= 2,
+                modifier = Modifier.testTag("confirm_start_qr_session")
+            ) {
+                Text(strings.startQrAttendanceAction)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
     )
 }

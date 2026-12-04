@@ -12,6 +12,8 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.AdminRecord
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AssignmentSubmission
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.AuditLog
 import com.example.data.model.AuditSeverity
 import com.example.data.model.Course
@@ -33,6 +35,7 @@ import com.example.data.model.ScheduleItem
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SectionMessage
 import com.example.data.model.SectionMessageType
+import com.example.data.model.StudentRosterEntry
 import com.example.data.model.StudyChatMessage
 import com.example.data.model.SupportChannel
 import com.example.data.model.SupportMessage
@@ -55,6 +58,8 @@ import com.example.security.ProfanityFilter
 import com.example.security.RateLimiter
 import com.example.security.SecureFileValidator
 import com.example.security.ZeroCostQuotaManager
+import com.example.util.ArabicNormalizer
+import com.example.util.XlsxHelper
 import java.io.File
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -167,6 +172,9 @@ class UniCoreViewModel(
 
     private val _activeLiveLecture = MutableStateFlow<Lecture?>(null)
     val activeLiveLecture: StateFlow<Lecture?> = _activeLiveLecture.asStateFlow()
+
+    private val _activeHostAttendanceSessionId = MutableStateFlow<String?>(null)
+    val activeHostAttendanceSessionId: StateFlow<String?> = _activeHostAttendanceSessionId.asStateFlow()
 
     private val _pomodoroState = MutableStateFlow(PomodoroUiState())
     val pomodoroState: StateFlow<PomodoroUiState> = _pomodoroState.asStateFlow()
@@ -675,6 +683,48 @@ class UniCoreViewModel(
                 else repository.observeSectionMessages(isAdmin, year).asUiState("section_messages")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    val studentRosterState: StateFlow<UiState<List<StudentRosterEntry>>> =
+        combine(_sessionReady, _userRole) { ready, role -> ready to (role == UserRole.SUPER_ADMIN) }
+            .flatMapLatest { (ready, isSuper) ->
+                if (!ready || !isSuper) flowOf(UiState.Success(emptyList()))
+                else governance.observeStudentRoster().asUiState("student_roster")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    val attendanceSessionsState: StateFlow<UiState<List<AttendanceSession>>> =
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isStaff, year) ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeAttendanceSessions(isStaff, year).asUiState("attendance_sessions")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    val allAttendanceRecordsState: StateFlow<UiState<List<AttendanceRecord>>> =
+        combine(isActiveSessionFlow, _userRole) { active, role ->
+            active to (role != UserRole.STUDENT)
+        }
+            .flatMapLatest { (active, isStaff) ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeAllAttendanceRecords(isStaff).asUiState("attendance_records")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    val activeHostAttendanceSession: StateFlow<AttendanceSession?> =
+        combine(_activeHostAttendanceSessionId, attendanceSessionsState) { id, sessionsUi ->
+            if (id.isNullOrBlank()) null
+            else (sessionsUi as? UiState.Success)?.data?.firstOrNull { it.id == id }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+
+    val activeHostSessionRecords: StateFlow<List<AttendanceRecord>> =
+        _activeHostAttendanceSessionId
+            .flatMapLatest { sid ->
+                if (sid.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeAttendanceRecordsForSession(sid).catch { emit(emptyList()) }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     init {
         // Auto-exit active Jitsi room if doctor/admin/super_admin ends or removes the lecture
@@ -2039,7 +2089,13 @@ class UniCoreViewModel(
 
     // --- Placement, Favorites, Assignments, Schedule, Zoom, Instructions & Section Messages ---
 
+    suspend fun lookupStudentRoster(rawStudentCode: String): Result<StudentRosterEntry?> {
+        return repository.fetchStudentRosterPreview(rawStudentCode)
+    }
+
     fun saveAcademicPlacement(
+        studentCode: String,
+        enteredFullName: String? = null,
         departmentId: String?,
         departmentName: String,
         academicYear: String,
@@ -2047,10 +2103,12 @@ class UniCoreViewModel(
     ) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT && userProfile.value?.placementCompleted == true) {
-                _statusBanner.value = "البيانات الأكاديمية مقفلة بعد الاختيار الأول."
+                _statusBanner.value = "البيانات الأكاديمية مقفلة بعد الاختيار الأول. تواصل مع السوبر أدمن للتعديل."
                 return@launch
             }
             val res = repository.saveUserAcademicPlacement(
+                studentCode = studentCode,
+                enteredFullName = enteredFullName,
                 departmentId = departmentId,
                 departmentName = departmentName,
                 academicYear = academicYear,
@@ -2058,8 +2116,102 @@ class UniCoreViewModel(
                 governance = governance
             )
             _statusBanner.value = res.fold(
-                onSuccess = { "$departmentName • $academicYear • $sectionName" },
-                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save placement.") }
+                onSuccess = { "$departmentName • $academicYear • $sectionName ($studentCode)" },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر التحقق من الكود وحفظ البيانات.") }
+            )
+        }
+    }
+
+    fun updateStudentPlacementAsSuperAdmin(
+        targetUser: UserProfile,
+        departmentId: String?,
+        departmentName: String,
+        academicYear: String,
+        sectionName: String,
+        studentCode: String?
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "صلاحية السوبر أدمن مطلوبة لتعديل بيانات الطالب."
+                return@launch
+            }
+            val res = governance.updateStudentPlacementAsSuperAdmin(
+                targetUser = targetUser,
+                departmentId = departmentId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                sectionName = sectionName,
+                studentCode = studentCode
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم تحديث بيانات الطالب ${targetUser.displayName}." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر تحديث البيانات الأكاديمية.") }
+            )
+        }
+    }
+
+    fun upsertRosterEntry(
+        studentCode: String,
+        studentName: String,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        sectionName: String? = null
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) return@launch
+            val res = governance.upsertRosterEntry(
+                rawStudentCode = studentCode,
+                rawStudentName = studentName,
+                departmentId = departmentId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                sectionName = sectionName
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم حفظ سجل الطالب ($studentCode)." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حفظ سجل الكشف.") }
+            )
+        }
+    }
+
+    fun importRosterFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "صلاحية السوبر أدمن مطلوبة لاستيراد كشف الطلاب."
+                return@launch
+            }
+            val rows = withContext(Dispatchers.IO) {
+                val raw = XlsxHelper.readSpreadsheetRows(context, uri)
+                XlsxHelper.parseRosterRows(raw)
+            }
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val res = governance.bulkImportRoster(rows, depts)
+            _statusBanner.value = res.fold(
+                onSuccess = { count -> "تم استيراد/تحديث $count طالب في الكشف." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر قراءة ملف الكشف.") }
+            )
+        }
+    }
+
+    fun unlinkRosterClaim(studentCode: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) return@launch
+            val res = governance.unlinkRosterClaim(studentCode)
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم فك ارتباط الكود $studentCode." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر فك الارتباط.") }
+            )
+        }
+    }
+
+    fun deleteRosterEntry(studentCode: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) return@launch
+            val res = governance.deleteRosterEntry(studentCode)
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم حذف الطالب من الكشف." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر الحذف.") }
             )
         }
     }
@@ -2315,6 +2467,203 @@ class UniCoreViewModel(
             _statusBanner.value = res.fold(
                 onSuccess = { "Schedule entry deleted." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete entry.") }
+            )
+        }
+    }
+
+    fun importScheduleFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            if (role != UserRole.SUPER_ADMIN && role != UserRole.ADMIN) {
+                _statusBanner.value = "صلاحية الأدمن أو السوبر أدمن مطلوبة لاستيراد الجدول."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val rows = withContext(Dispatchers.IO) {
+                val raw = XlsxHelper.readSpreadsheetRows(context, uri)
+                XlsxHelper.parseScheduleRows(raw)
+            }
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val courses = (coursesState.value as? UiState.Success)?.data.orEmpty()
+            val res = repository.bulkImportScheduleItems(rows, depts, courses, governance)
+            _statusBanner.value = res.fold(
+                onSuccess = { count -> "تم استيراد $count حصة إلى الجدول الدراسي." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر قراءة ملف الجدول.") }
+            )
+        }
+    }
+
+    fun syncScheduleFromUrl(customUrl: String? = null) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            if (role != UserRole.SUPER_ADMIN && role != UserRole.ADMIN) {
+                _statusBanner.value = "صلاحية الأدمن أو السوبر أدمن مطلوبة لمزامنة الجدول."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val urlToUse = customUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: systemSettings.value.scheduleImportUrl.orEmpty()
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val courses = (coursesState.value as? UiState.Success)?.data.orEmpty()
+            val res = repository.syncScheduleFromUrl(urlToUse, depts, courses, governance)
+            _statusBanner.value = res.fold(
+                onSuccess = { count -> "تمت مزامنة $count حصة من رابط الجدول." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر مزامنة الجدول من الرابط.") }
+            )
+        }
+    }
+
+    fun downloadScheduleTemplate(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { XlsxHelper.generateScheduleTemplateXlsx(context) }
+                .onSuccess { _statusBanner.value = "تم حفظ قالب الجدول في Downloads/UniCore (${it.name})." }
+                .onFailure { _statusBanner.value = "تعذر إنشاء قالب الجدول." }
+        }
+    }
+
+    fun downloadRosterTemplate(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { XlsxHelper.generateRosterTemplateXlsx(context) }
+                .onSuccess { _statusBanner.value = "تم حفظ قالب الكشف في Downloads/UniCore (${it.name})." }
+                .onFailure { _statusBanner.value = "تعذر إنشاء قالب الكشف." }
+        }
+    }
+
+    // --- Smart Dynamic 15s QR Attendance ---
+
+    fun startAttendanceSession(
+        courseId: String?,
+        courseName: String,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?,
+        lectureId: String? = null,
+        scheduleItemId: String? = null
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value == UserRole.STUDENT) {
+                _statusBanner.value = "تسجيل الحضور بالباركود متاح للدكتور والإدارة فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val hostEmail = governance.fetchUserEmailForReport(currentUserId)
+            val res = repository.startAttendanceSession(
+                courseId = courseId,
+                courseName = courseName,
+                departmentId = departmentId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                sectionName = sectionName,
+                hostEmail = hostEmail,
+                lectureId = lectureId,
+                scheduleItemId = scheduleItemId,
+                governance = governance
+            )
+            res.onSuccess { session ->
+                _activeHostAttendanceSessionId.value = session.id
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر بدء جلسة الحضور.")
+            }
+        }
+    }
+
+    fun openAttendanceSessionDialog(sessionId: String) {
+        _activeHostAttendanceSessionId.value = sessionId
+    }
+
+    fun closeAttendanceSessionDialog() {
+        _activeHostAttendanceSessionId.value = null
+    }
+
+    fun rotateActiveAttendanceToken() {
+        val session = activeHostAttendanceSession.value ?: return
+        if (session.status != "active") return
+        viewModelScope.launch {
+            repository.rotateAttendanceToken(session)
+        }
+    }
+
+    fun upsertManualAttendance(
+        session: AttendanceSession,
+        studentCode: String,
+        studentName: String,
+        statusRaw: String
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value == UserRole.STUDENT) return@launch
+            val normCode = ArabicNormalizer.normalizeStudentCode(studentCode)
+            val users = (usersDirectoryState.value as? UiState.Success)?.data.orEmpty()
+            val matchedStudent = users.firstOrNull {
+                ArabicNormalizer.normalizeStudentCode(it.studentCode.orEmpty()) == normCode
+            }
+            val res = repository.upsertManualAttendanceRecord(
+                session = session,
+                targetStudent = matchedStudent,
+                rawStudentCode = studentCode,
+                rawStudentName = studentName,
+                status = statusRaw
+            )
+            res.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر تسجيل الطالب يدوياً.")
+            }
+        }
+    }
+
+    fun endAttendanceSessionAndExport(
+        context: Context,
+        session: AttendanceSession,
+        records: List<AttendanceRecord>,
+        isArabic: Boolean
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value == UserRole.STUDENT) return@launch
+            val file = withContext(Dispatchers.IO) {
+                XlsxHelper.generateAttendanceReportXlsx(context, session, records, isArabic)
+            }
+            if (session.status == "active") {
+                repository.endAttendanceSession(
+                    session = session,
+                    archiveReportName = file.name,
+                    attendanceCount = records.size.toLong(),
+                    governance = governance
+                )
+            }
+            val doctorEmail = session.hostEmail?.takeIf { it.contains("@") && !it.endsWith("@unicore.edu") }
+                ?: governance.fetchUserEmailForReport(session.hostUid)
+            val subject = if (isArabic) {
+                "تقرير حضور: ${session.courseName} (${session.sessionDateKey})"
+            } else {
+                "Attendance Report: ${session.courseName} (${session.sessionDateKey})"
+            }
+            val body = if (isArabic) {
+                "مرفق ملف الحضور (Excel) لمادة ${session.courseName} بتاريخ ${session.sessionDateKey}.\nإجمالي الحضور: ${records.size} طالب."
+            } else {
+                "Attached attendance Excel report for ${session.courseName} on ${session.sessionDateKey}.\nTotal attendees: ${records.size}."
+            }
+            XlsxHelper.launchEmailWithAttachment(
+                context = context,
+                recipientEmail = doctorEmail,
+                subject = subject,
+                body = body,
+                attachmentFile = file
+            )
+            _statusBanner.value = "تم حفظ ملف الحضور (${file.name}) وتجهيز الإرسال."
+        }
+    }
+
+    fun submitQrAttendanceScan(context: Context, rawQrPayload: String) {
+        viewModelScope.launch {
+            val profile = userProfile.value ?: UserProfile(userId = currentUserId)
+            val res = repository.submitQrAttendanceCheckIn(
+                context = context,
+                rawQrPayload = rawQrPayload,
+                studentProfile = profile,
+                governance = governance
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { rec -> "تم تسجيل حضورك بنجاح في ${rec.courseName} ✅" },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر تسجيل الحضور عبر الكود.") }
             )
         }
     }
@@ -2819,8 +3168,11 @@ class UniCoreViewModel(
         zeroCostLockActive: Boolean,
         tutorialVideoUrl: String? = null,
         tutorialVideoTitle: String? = null,
+        scheduleImportUrl: String? = null,
         pomodoroFocusMinutes: Long = 25L,
         pomodoroBreakMinutes: Long = 5L,
+        showAttendanceInProgress: Boolean = true,
+        progressAttendanceWeight: Long = 25L,
         footerDevelopedBy: String? = null,
         footerPoweredBy: String? = null,
         footerDirectedBy: String? = null,
@@ -2845,8 +3197,11 @@ class UniCoreViewModel(
                 zeroCostLockActive = zeroCostLockActive,
                 tutorialVideoUrl = tutorialVideoUrl,
                 tutorialVideoTitle = tutorialVideoTitle,
+                scheduleImportUrl = scheduleImportUrl,
                 pomodoroFocusMinutes = pomodoroFocusMinutes,
                 pomodoroBreakMinutes = pomodoroBreakMinutes,
+                showAttendanceInProgress = showAttendanceInProgress,
+                progressAttendanceWeight = progressAttendanceWeight,
                 footerDevelopedBy = footerDevelopedBy,
                 footerPoweredBy = footerPoweredBy,
                 footerDirectedBy = footerDirectedBy,

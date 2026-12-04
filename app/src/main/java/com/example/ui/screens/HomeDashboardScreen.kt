@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
@@ -60,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.Lecture
@@ -123,7 +127,10 @@ fun HomeDashboardScreen(
     attemptsState: UiState<List<QuizAttempt>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
     lecturesState: UiState<List<Lecture>>,
+    attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
+    allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList()),
     onJoinLiveLecture: (Lecture) -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
     onOpenCourses: () -> Unit,
     onOpenChallenges: () -> Unit,
     onOpenDue: () -> Unit,
@@ -150,8 +157,13 @@ fun HomeDashboardScreen(
     val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
     val scheduleItems = (scheduleItemsState as? UiState.Success)?.data.orEmpty()
     val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
+    val attendanceSessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
+    val attendanceRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
 
-    val summary = remember(userProfile, courses, assignments, quizzes, attempts) {
+    val summary = remember(
+        userProfile, courses, assignments, quizzes, attempts,
+        attendanceSessions, attendanceRecords, systemSettings
+    ) {
         val profile = userProfile
         if (profile != null) {
             StudentProgressCalculator.compute(
@@ -159,7 +171,11 @@ fun HomeDashboardScreen(
                 allCourses = courses,
                 allAssignments = assignments,
                 allQuizzes = quizzes,
-                allAttempts = attempts
+                allAttempts = attempts,
+                allAttendanceSessions = attendanceSessions,
+                allAttendanceRecords = attendanceRecords,
+                showAttendanceInProgress = systemSettings.showAttendanceInProgress,
+                progressAttendanceWeight = systemSettings.progressAttendanceWeight.toInt()
             )
         } else {
             null
@@ -252,11 +268,16 @@ fun HomeDashboardScreen(
 
     val quickDestinations = remember(userRole, strings, isAr) {
         buildList {
+            if (userRole == UserRole.STUDENT) {
+                add(QuickHubDestination("QR_SCAN", strings.scanQrAttendanceAction, Icons.Default.QrCodeScanner, "home_quick_qr_scan"))
+            } else {
+                add(QuickHubDestination("CAMPUS", strings.startQrAttendanceAction, Icons.Default.QrCode2, "home_quick_qr_host"))
+            }
             add(QuickHubDestination("DUE", strings.navDue, Icons.Default.Assignment, "home_quick_due"))
             add(QuickHubDestination("AI_TUTOR", strings.navTutor, Icons.Default.AutoAwesome, "home_quick_tutor"))
             add(QuickHubDestination("CHAT", strings.navChat, Icons.Default.Forum, "home_quick_chat"))
             add(QuickHubDestination("CAMPUS", strings.navCampus, Icons.Default.CalendarMonth, "home_quick_campus"))
-            add(QuickHubDestination("COURSES", strings.navFiles, Icons.Default.Folder, "home_quick_files"))
+            add(QuickHubDestination("COURSES", strings.navCourses, Icons.Default.MenuBook, "home_quick_courses"))
             if (userRole != UserRole.STUDENT) {
                 add(
                     QuickHubDestination(
@@ -277,27 +298,38 @@ fun HomeDashboardScreen(
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Full-Width Progress Hero Card (Circular Ring + Summary Metrics, NO sparkline)
+        // 1. Full-Width Progress Hero Card (Circular Ring + Summary Metrics including QR attendance when enabled)
         item(key = "hero_progress") {
-            val metrics = listOf(
-                strings.lecturesStatLabel to "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}",
-                strings.completedQuizzesLabel to "${summary?.solvedQuizzes ?: 0}/${summary?.totalQuizzes ?: 0}",
-                strings.assignmentsLabel to "${summary?.completedAssignments ?: 0}/${summary?.totalAssignments ?: 0}"
-            )
+            val metrics = buildList {
+                add(strings.lecturesStatLabel to "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}")
+                add(strings.completedQuizzesLabel to "${summary?.solvedQuizzes ?: 0}/${summary?.totalQuizzes ?: 0}")
+                add(strings.assignmentsLabel to "${summary?.completedAssignments ?: 0}/${summary?.totalAssignments ?: 0}")
+                if (systemSettings.showAttendanceInProgress) {
+                    add(strings.attendanceStatLabel to "${summary?.qrAttendancePct ?: 0}%")
+                }
+            }
             OverallProgressHeroCard(
                 title = strings.progressCardTitle,
                 percent = summary?.overallPct ?: 0,
                 subtitle = if (isAr) {
-                    "تقدّمك الشامل في المحاضرات والاختبارات والواجبات"
+                    if (systemSettings.showAttendanceInProgress) {
+                        "تقدّمك الشامل في المحاضرات والحضور والاختبارات والواجبات"
+                    } else {
+                        "تقدّمك الشامل في المحاضرات والاختبارات والواجبات"
+                    }
                 } else {
-                    "Overall progress across lectures, quizzes & assignments"
+                    if (systemSettings.showAttendanceInProgress) {
+                        "Overall progress across lectures, attendance, quizzes & assignments"
+                    } else {
+                        "Overall progress across lectures, quizzes & assignments"
+                    }
                 },
                 summaryMetrics = metrics,
                 modifier = Modifier.testTag("home_progress_ring_card")
             )
         }
 
-        // 2. Balanced 3-Stat Row: Completed Quizzes, Assignments, Lectures
+        // 2. Balanced Stat Row: Completed Quizzes, Assignments, Lectures (+ QR Attendance if active)
         item(key = "stats_row") {
             Row(
                 modifier = Modifier
@@ -328,9 +360,17 @@ fun HomeDashboardScreen(
                         .testTag("home_assignments_counter")
                 )
                 CounterGlowCard(
-                    label = strings.lecturesStatLabel,
-                    countText = "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}",
-                    icon = Icons.Default.LiveTv,
+                    label = if (systemSettings.showAttendanceInProgress) {
+                        strings.attendanceStatLabel
+                    } else {
+                        strings.lecturesStatLabel
+                    },
+                    countText = if (systemSettings.showAttendanceInProgress) {
+                        "${summary?.attendedQrSessions ?: 0}/${summary?.totalQrSessions ?: 0}"
+                    } else {
+                        "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}"
+                    },
+                    icon = if (systemSettings.showAttendanceInProgress) Icons.Default.QrCode2 else Icons.Default.LiveTv,
                     accentColor = AmberSpark,
                     onClick = onOpenCampus,
                     modifier = Modifier
@@ -572,6 +612,7 @@ fun HomeDashboardScreen(
                     Surface(
                         onClick = {
                             when (dest.id) {
+                                "QR_SCAN" -> onOpenQrScanner()
                                 "DUE" -> onOpenDue()
                                 "AI_TUTOR" -> onOpenTutor()
                                 "CHAT" -> onOpenChat()

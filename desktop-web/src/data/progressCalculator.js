@@ -9,6 +9,10 @@ export function computeStudentProgress({
   allAttempts = [],
   allLectures = [],
   allLectureAttendances = [],
+  allAttendanceSessions = [],
+  allAttendanceRecords = [],
+  showAttendanceInProgress = true,
+  progressAttendanceWeight = 25,
   doctorProfile = null,
   filterCourseId = null,
   nowMs = Date.now()
@@ -24,6 +28,9 @@ export function computeStudentProgress({
       totalLectures: 0,
       attendedLiveLectures: 0,
       totalLiveLectures: 0,
+      attendedQrSessions: 0,
+      totalQrSessions: 0,
+      qrAttendancePct: 0,
       overdueAssignments: 0,
       avgQuizScore: null,
       avgAssignmentPct: null,
@@ -32,9 +39,11 @@ export function computeStudentProgress({
       scopedAssignments: [],
       scopedQuizzes: [],
       scopedLectures: [],
+      scopedAttendanceSessions: [],
       studentAttempts: [],
       studentSubmissions: [],
-      studentAttendances: []
+      studentAttendances: [],
+      studentQrRecords: []
     };
   }
 
@@ -71,6 +80,13 @@ export function computeStudentProgress({
       (!filterCourseId || lec.courseId === filterCourseId)
   );
 
+  const scopedAttendanceSessions = allAttendanceSessions.filter(
+    (sess) =>
+      matchesStudentScope(studentProfile, 'STUDENT', sess) &&
+      (!restrictToDoctor || matchesDoctorScope(doctorProfile, sess)) &&
+      (!filterCourseId || sess.courseId === filterCourseId)
+  );
+
   const completedSet = new Set(
     Array.isArray(studentProfile.completedAssignmentIds) ? studentProfile.completedAssignmentIds : []
   );
@@ -99,6 +115,16 @@ export function computeStudentProgress({
   );
   const attendedLectureIds = new Set(studentAttendances.map((att) => att.lectureId));
 
+  const scopedSessionIds = new Set(scopedAttendanceSessions.map((s) => s.id));
+  const studentQrRecords = allAttendanceRecords.filter(
+    (rec) => rec.userId === studentProfile.userId && scopedSessionIds.has(rec.sessionId)
+  );
+  const attendedQrSessionIds = new Set(studentQrRecords.map((rec) => rec.sessionId));
+  const attendedQrSessions = scopedAttendanceSessions.filter((s) => attendedQrSessionIds.has(s.id)).length;
+  const totalQrSessions = scopedAttendanceSessions.length;
+  const qrAttendancePct =
+    totalQrSessions > 0 ? Math.max(0, Math.min(100, Math.round((attendedQrSessions / totalQrSessions) * 100))) : 0;
+
   const followedLectures = scopedCourses.filter((c) => watchedSet.has(c.id)).length;
   const attendedLiveLectures = scopedLectures.filter((l) => attendedLectureIds.has(l.id)).length;
   const completedAssignments = scopedAssignments.filter(
@@ -118,8 +144,17 @@ export function computeStudentProgress({
     scopedCourses.length + scopedAssignments.length + scopedQuizzes.length + scopedLectures.length;
   const doneUnits =
     followedLectures + completedAssignments + solvedQuizzes + attendedLiveLectures;
+  const basePct = totalUnits > 0 ? (doneUnits / totalUnits) * 100 : 0;
+  const safeWeight = Math.max(0, Math.min(60, Number(progressAttendanceWeight ?? 25)));
   const overallPct =
-    totalUnits > 0 ? Math.max(0, Math.min(100, Math.round((doneUnits / totalUnits) * 100))) : 0;
+    showAttendanceInProgress && totalQrSessions > 0 && safeWeight > 0
+      ? totalUnits > 0
+        ? Math.max(
+            0,
+            Math.min(100, Math.round(((1 - safeWeight / 100) * basePct) + ((safeWeight / 100) * qrAttendancePct)))
+          )
+        : qrAttendancePct
+      : Math.max(0, Math.min(100, Math.round(basePct)));
 
   const gradedScores = studentAttempts.filter((a) => a.graded).map((a) => Number(a.score) || 0);
   const avgQuizScore =
@@ -138,7 +173,9 @@ export function computeStudentProgress({
       ? Math.round(gradedSubPcts.reduce((acc, p) => acc + p, 0) / gradedSubPcts.length)
       : null;
 
-  const isAtRisk = overdueAssignments > 0 || (totalUnits > 0 && overallPct < 50);
+  const isAtRisk =
+    overdueAssignments > 0 ||
+    ((totalUnits > 0 || (showAttendanceInProgress && totalQrSessions > 0)) && overallPct < 50);
 
   return {
     overallPct,
@@ -150,6 +187,9 @@ export function computeStudentProgress({
     totalLectures: scopedCourses.length,
     attendedLiveLectures,
     totalLiveLectures: scopedLectures.length,
+    attendedQrSessions,
+    totalQrSessions,
+    qrAttendancePct,
     overdueAssignments,
     avgQuizScore,
     avgAssignmentPct,
@@ -158,9 +198,11 @@ export function computeStudentProgress({
     scopedAssignments,
     scopedQuizzes,
     scopedLectures,
+    scopedAttendanceSessions,
     studentAttempts,
     studentSubmissions,
-    studentAttendances
+    studentAttendances,
+    studentQrRecords
   };
 }
 

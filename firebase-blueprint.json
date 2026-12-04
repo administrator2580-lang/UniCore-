@@ -37,6 +37,9 @@
         "zeroCostLockActive": { "type": "boolean", "description": "Forces read-only safe mode if Spark free-tier limit is reached." },
         "tutorialVideoUrl": { "type": "string", "description": "HTTPS URL for app usage tutorial video." },
         "tutorialVideoTitle": { "type": "string", "description": "Display title for app usage tutorial video." },
+        "scheduleImportUrl": { "type": "string", "description": "HTTPS CSV/Google Sheet link for automatic timetable import." },
+        "showAttendanceInProgress": { "type": "boolean", "description": "Whether QR attendance % counts in student progress dashboard." },
+        "progressAttendanceWeight": { "type": "integer", "description": "Weight percentage (0-60) of QR attendance in student progress." },
         "updatedBy": { "type": "string", "description": "Super Admin UID." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
@@ -57,6 +60,7 @@
         "accountDisabled": { "type": "boolean", "description": "If true, account is temporarily suspended by Super Admin without deletion." },
         "banUntilMillis": { "type": "integer", "description": "Epoch millis until temporary ban expires." },
         "banReason": { "type": "string", "description": "Optional reason for ban." },
+        "studentCode": { "type": "string", "description": "Verified university student code claimed against /student_roster." },
         "departmentId": { "type": "string", "description": "Selected academic department ID." },
         "departmentName": { "type": "string", "description": "Selected academic department name." },
         "academicYear": { "type": "string", "description": "Selected academic year." },
@@ -409,6 +413,79 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["channel", "senderUid", "senderName", "senderRole", "subject", "body", "status", "createdAt", "updatedAt"]
+    },
+    "StudentRosterEntry": {
+      "title": "StudentRosterEntry",
+      "description": "Pre-approved student code and Arabic/Latin normalized name record managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "studentCode": { "type": "string" },
+        "studentName": { "type": "string" },
+        "normalizedName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "sectionName": { "type": "string" },
+        "claimedByUid": { "type": "string" },
+        "claimedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentCode", "studentName", "normalizedName", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Dynamic 15s-rotating QR attendance session hosted by Doctor, Admin, or Super Admin.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostEmail": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "sectionName": { "type": "string" },
+        "sessionDateKey": { "type": "string" },
+        "startedAtMillis": { "type": "integer" },
+        "endedAtMillis": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "activeToken": { "type": "string" },
+        "previousToken": { "type": "string" },
+        "tokenSeq": { "type": "integer" },
+        "tokenExpiresAtMillis": { "type": "integer" },
+        "archiveReportName": { "type": "string" },
+        "attendanceCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "courseName", "hostUid", "hostName", "academicYear", "sectionName", "sessionDateKey", "startedAtMillis", "status", "activeToken", "tokenSeq", "tokenExpiresAtMillis", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Single verified QR check-in per student per attendance session.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "userId": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "studentName": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "sectionName": { "type": "string" },
+        "checkInMillis": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PRESENT", "LATE", "EXCUSED"] },
+        "scannedToken": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "courseId", "courseName", "userId", "studentCode", "studentName", "academicYear", "sectionName", "checkInMillis", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -499,6 +576,18 @@
     "/support_messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportMessage" },
       "description": "Tiered support messages (Student -> Admin, Admin -> Super Admin)."
+    },
+    "/student_roster/{studentCode}": {
+      "schema": { "$ref": "#/entities/StudentRosterEntry" },
+      "description": "Approved university student code roster for onboarding verification."
+    },
+    "/attendance_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Dynamic rotating QR attendance sessions."
+    },
+    "/attendance_sessions/{sessionId}/records/{userId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Verified student check-in records scoped to session and student UID."
     }
   }
 }

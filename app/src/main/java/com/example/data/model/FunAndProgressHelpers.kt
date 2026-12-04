@@ -136,10 +136,17 @@ data class StudentProgressSummary(
     val totalAssignments: Int,
     val followedLectures: Int,
     val totalLectures: Int,
+    val attendedSessions: Int = 0,
+    val totalAttendanceSessions: Int = 0,
+    val attendancePct: Int = 0,
     val overdueAssignments: Int,
     val avgQuizScore: Int?,
     val isAtRisk: Boolean
-)
+) {
+    val attendedQrSessions: Int get() = attendedSessions
+    val totalQrSessions: Int get() = totalAttendanceSessions
+    val qrAttendancePct: Int get() = attendancePct
+}
 
 object StudentProgressCalculator {
     fun compute(
@@ -148,6 +155,10 @@ object StudentProgressCalculator {
         allAssignments: List<AssignmentItem>,
         allQuizzes: List<Quiz>,
         allAttempts: List<QuizAttempt>,
+        allAttendanceSessions: List<AttendanceSession> = emptyList(),
+        allAttendanceRecords: List<AttendanceRecord> = emptyList(),
+        showAttendanceInProgress: Boolean = true,
+        progressAttendanceWeight: Int = 25,
         filterCourseId: String? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): StudentProgressSummary {
@@ -182,6 +193,17 @@ object StudentProgressCalculator {
                 itemSection = quiz.sectionName
             ) && (filterCourseId == null || quiz.courseId == filterCourseId)
         }
+        val scopedAttendanceSessions = allAttendanceSessions.filter { session ->
+            AcademicScopeFilter.matchesStudentScope(
+                userProfile = studentProfile,
+                userRole = UserRole.STUDENT,
+                itemDeptId = session.departmentId,
+                itemDeptName = session.departmentName,
+                itemYear = session.academicYear,
+                itemSection = session.sectionName,
+                itemCourseId = session.courseId
+            ) && (filterCourseId == null || session.courseId == filterCourseId)
+        }
 
         val completedAssignmentSet = studentProfile.completedAssignmentIds.toSet()
         val watchedLectureSet = studentProfile.watchedLectureIds.toSet()
@@ -193,6 +215,19 @@ object StudentProgressCalculator {
         }
         val attemptedQuizIds = studentAttempts.map { it.quizId }.toSet()
 
+        val scopedSessionIds = scopedAttendanceSessions.map { it.id }.toSet()
+        val attendedSessionIds = allAttendanceRecords
+            .filter { it.userId == studentProfile.userId && it.sessionId in scopedSessionIds }
+            .map { it.sessionId }
+            .toSet()
+        val attendedSessions = scopedAttendanceSessions.count { it.id in attendedSessionIds }
+        val totalAttendanceSessions = scopedAttendanceSessions.size
+        val attendancePct = if (totalAttendanceSessions > 0) {
+            ((attendedSessions.toDouble() / totalAttendanceSessions.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+
         val followedLectures = scopedCourses.count { it.id in watchedLectureSet }
         val completedAssignments = scopedAssignments.count { it.id in completedAssignmentSet }
         val solvedQuizzes = scopedQuizzes.count { it.id in attemptedQuizIds }
@@ -203,15 +238,26 @@ object StudentProgressCalculator {
 
         val totalUnits = scopedCourses.size + scopedAssignments.size + scopedQuizzes.size
         val doneUnits = followedLectures + completedAssignments + solvedQuizzes
-        val overallPct = if (totalUnits > 0) {
-            ((doneUnits.toDouble() / totalUnits.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        val basePct = if (totalUnits > 0) {
+            (doneUnits.toDouble() / totalUnits.toDouble()) * 100.0
         } else {
-            0
+            0.0
+        }
+        val safeWeight = progressAttendanceWeight.coerceIn(0, 60)
+        val overallPct = if (showAttendanceInProgress && totalAttendanceSessions > 0 && safeWeight > 0) {
+            if (totalUnits > 0) {
+                val w = safeWeight / 100.0
+                (((1.0 - w) * basePct) + (w * attendancePct.toDouble())).roundToInt().coerceIn(0, 100)
+            } else {
+                attendancePct
+            }
+        } else {
+            basePct.roundToInt().coerceIn(0, 100)
         }
 
         val gradedScores = studentAttempts.filter { it.graded }.map { it.score.toInt() }
         val avgQuizScore = if (gradedScores.isNotEmpty()) gradedScores.average().roundToInt() else null
-        val isAtRisk = overdueAssignments > 0 || (totalUnits > 0 && overallPct < 50)
+        val isAtRisk = overdueAssignments > 0 || ((totalUnits > 0 || (showAttendanceInProgress && totalAttendanceSessions > 0)) && overallPct < 50)
 
         return StudentProgressSummary(
             overallPct = overallPct,
@@ -221,6 +267,9 @@ object StudentProgressCalculator {
             totalAssignments = scopedAssignments.size,
             followedLectures = followedLectures,
             totalLectures = scopedCourses.size,
+            attendedSessions = attendedSessions,
+            totalAttendanceSessions = totalAttendanceSessions,
+            attendancePct = attendancePct,
             overdueAssignments = overdueAssignments,
             avgQuizScore = avgQuizScore,
             isAtRisk = isAtRisk

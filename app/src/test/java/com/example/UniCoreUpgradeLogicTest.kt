@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionPriority
@@ -14,8 +16,10 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.archiveMonthPair
 import com.example.security.InputValidator
+import com.example.util.ArabicNormalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -243,5 +247,74 @@ class UniCoreUpgradeLogicTest {
         assertTrue(NotificationScopeFilter.matches(matchingBroadcast, "stu1", student, UserRole.STUDENT))
         assertFalse(NotificationScopeFilter.matches(wrongSectionBroadcast, "stu1", student, UserRole.STUDENT))
         assertTrue(NotificationScopeFilter.matches(directToStudent, "stu1", student, UserRole.STUDENT))
+    }
+
+    @Test
+    fun arabicNormalizer_unifiesArabicLettersDigitsAndStudentCodes() {
+        assertEquals(
+            "احمد محمد علي سالمه",
+            ArabicNormalizer.normalizeArabicName("  أَحْمَدُ   مُحمَّد  على  سالمة  ")
+        )
+        assertEquals("20250123", ArabicNormalizer.normalizeArabicDigits("٢٠٢٥٠١٢٣"))
+        assertEquals("CS-202501", ArabicNormalizer.normalizeStudentCode(" cs-٢٠٢٥٠١ "))
+
+        val parsed = ArabicNormalizer.parseQrAttendancePayload("UCQR1|sess_99|TOK-ABC123")
+        assertNotNull(parsed)
+        assertEquals("sess_99", parsed?.sessionId)
+        assertEquals("TOK-ABC123", parsed?.token)
+    }
+
+    @Test
+    fun studentProgressCalculator_appliesWeightedQrAttendanceWhenEnabled() {
+        val student = UserProfile(
+            userId = "stu1",
+            role = "STUDENT",
+            departmentId = "dept_cs",
+            academicYear = "Year 2",
+            sectionName = "A",
+            placementCompleted = true,
+            watchedLectureIds = listOf("c1")
+        )
+        val courses = listOf(
+            Course(id = "c1", title = "Algorithms", departmentId = "dept_cs", academicYear = "Year 2", sectionName = "A"),
+            Course(id = "c2", title = "Networks", departmentId = "dept_cs", academicYear = "Year 2", sectionName = "A")
+        )
+        val sessions = listOf(
+            AttendanceSession(id = "s1", courseId = "c1", departmentId = "dept_cs", academicYear = "Year 2", sectionName = "A"),
+            AttendanceSession(id = "s2", courseId = "c2", departmentId = "dept_cs", academicYear = "Year 2", sectionName = "A")
+        )
+        val records = listOf(
+            AttendanceRecord(id = "r1", sessionId = "s1", courseId = "c1", userId = "stu1"),
+            AttendanceRecord(id = "r2", sessionId = "s2", courseId = "c2", userId = "stu1")
+        )
+
+        // Base progress = 1/2 courses = 50%; attendance = 2/2 = 100%; weight = 40% => 0.6*50 + 0.4*100 = 70%
+        val weighted = StudentProgressCalculator.compute(
+            studentProfile = student,
+            allCourses = courses,
+            allAssignments = emptyList(),
+            allQuizzes = emptyList(),
+            allAttempts = emptyList(),
+            allAttendanceSessions = sessions,
+            allAttendanceRecords = records,
+            showAttendanceInProgress = true,
+            progressAttendanceWeight = 40
+        )
+        assertEquals(100, weighted.attendancePct)
+        assertEquals(2, weighted.attendedSessions)
+        assertEquals(70, weighted.overallPct)
+
+        val disabled = StudentProgressCalculator.compute(
+            studentProfile = student,
+            allCourses = courses,
+            allAssignments = emptyList(),
+            allQuizzes = emptyList(),
+            allAttempts = emptyList(),
+            allAttendanceSessions = sessions,
+            allAttendanceRecords = records,
+            showAttendanceInProgress = false,
+            progressAttendanceWeight = 40
+        )
+        assertEquals(50, disabled.overallPct)
     }
 }

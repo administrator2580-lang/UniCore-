@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,6 +110,8 @@ import com.example.data.repository.signOut
 import com.example.notifications.UniCoreNotificationManager
 import com.example.security.RateLimiter
 import com.example.security.configureAppCheck
+import com.example.ui.components.HostAttendanceQrDialog
+import com.example.ui.components.StudentQrScannerDialog
 import com.example.ui.components.TopBarCircularIconButton
 import com.example.ui.components.UniCoreBrandEmblem
 import com.example.ui.components.initializeMobileAdsOnce
@@ -536,10 +539,10 @@ private fun UniCoreAuthenticatedShell(
     val openingDriveFileId by viewModel.openingDriveFileId.collectAsStateWithLifecycle()
     val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
     val attemptsState by viewModel.attemptsState.collectAsStateWithLifecycle()
-    val filesState by viewModel.verifiedFilesState.collectAsStateWithLifecycle()
     val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
     val supportMessagesState by viewModel.supportMessagesState.collectAsStateWithLifecycle()
     val usersDirectoryState by viewModel.usersDirectoryState.collectAsStateWithLifecycle()
+    val studentRosterState by viewModel.studentRosterState.collectAsStateWithLifecycle()
     val roleInvitesState by viewModel.roleInvitesState.collectAsStateWithLifecycle()
     val auditLogsState by viewModel.auditLogsState.collectAsStateWithLifecycle()
     val aiUiState by viewModel.aiUiState.collectAsStateWithLifecycle()
@@ -553,10 +556,15 @@ private fun UniCoreAuthenticatedShell(
     val scheduleItemsState by viewModel.scheduleItemsState.collectAsStateWithLifecycle()
     val lecturesState by viewModel.lecturesState.collectAsStateWithLifecycle()
     val lectureAttendancesState by viewModel.lectureAttendancesState.collectAsStateWithLifecycle()
+    val attendanceSessionsState by viewModel.attendanceSessionsState.collectAsStateWithLifecycle()
+    val allAttendanceRecordsState by viewModel.allAttendanceRecordsState.collectAsStateWithLifecycle()
+    val activeHostAttendanceSession by viewModel.activeHostAttendanceSession.collectAsStateWithLifecycle()
+    val activeHostSessionRecords by viewModel.activeHostSessionRecords.collectAsStateWithLifecycle()
     val activeLiveLecture by viewModel.activeLiveLecture.collectAsStateWithLifecycle()
     val pomodoroState by viewModel.pomodoroState.collectAsStateWithLifecycle()
     val instructionsState by viewModel.instructionsState.collectAsStateWithLifecycle()
     val sectionMessagesState by viewModel.sectionMessagesState.collectAsStateWithLifecycle()
+    var showStudentQrScanner by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(userProfile?.banUntilMillis) {
@@ -736,14 +744,25 @@ private fun UniCoreAuthenticatedShell(
                         .orEmpty()
                         .ifBlank { strings.appName }
                 }
-                val isDarkMode = MaterialTheme.colorScheme.background == MidnightVoid
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground
-                    ),
-                    title = {
-                        val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
+                val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
+                val fullPlacementLine = remember(placementLine, userProfile?.studentCode) {
+                    listOfNotNull(
+                        placementLine.takeIf { it.isNotBlank() },
+                        userProfile?.studentCode?.takeIf { it.isNotBlank() }?.let { "#$it" }
+                    ).joinToString(" • ")
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -777,19 +796,20 @@ private fun UniCoreAuthenticatedShell(
                                             Modifier
                                         }
                                     ),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "${strings.welcomeGreetingPrefix}, $firstName",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    Text(
+                                        text = "${strings.welcomeGreetingPrefix}, $firstName",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
                                     Surface(
                                         color = GoldGlow.copy(alpha = 0.16f),
                                         shape = RoundedCornerShape(999.dp),
@@ -805,91 +825,104 @@ private fun UniCoreAuthenticatedShell(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }
-                                    if (placementLine.isNotBlank()) {
-                                        Text(
-                                            text = placementLine,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                    }
                                 }
                             }
-                        }
-                    },
-                    actions = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(end = 8.dp)
-                        ) {
-                            TopBarCircularIconButton(
-                                onClick = { showNotificationsSheet = true },
-                                badgeCount = unreadCount,
-                                modifier = Modifier.testTag("topbar_notifications_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Notifications,
-                                    contentDescription = strings.notificationsTitle,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
 
-                            Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 TopBarCircularIconButton(
-                                    onClick = { showTopMenu = true },
-                                    modifier = Modifier.testTag("topbar_menu_button")
+                                    onClick = { showNotificationsSheet = true },
+                                    badgeCount = unreadCount,
+                                    modifier = Modifier.testTag("topbar_notifications_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = strings.menuSettingsLabel,
+                                        imageVector = Icons.Default.Notifications,
+                                        contentDescription = strings.notificationsTitle,
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(19.dp)
                                     )
                                 }
-                                DropdownMenu(
-                                    expanded = showTopMenu,
-                                    onDismissRequest = { showTopMenu = false }
-                                ) {
-                                    val menuTabs = buildList {
-                                        add(UniCoreTab.ACCOUNT)
-                                        add(UniCoreTab.DUE)
-                                        add(UniCoreTab.CAMPUS)
-                                        add(UniCoreTab.CHAT)
-                                        add(UniCoreTab.AI_TUTOR)
-                                        if (userRole != UserRole.STUDENT) {
-                                            add(UniCoreTab.STUDENTS)
-                                        }
-                                    }
-                                    menuTabs.forEach { tab ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = tab.label(strings),
-                                                    fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = tab.icon,
-                                                    contentDescription = null,
-                                                    tint = if (selectedTab == tab) AmberSpark else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            },
-                                            onClick = {
-                                                showTopMenu = false
-                                                selectedTab = tab
-                                            }
+
+                                Box {
+                                    TopBarCircularIconButton(
+                                        onClick = { showTopMenu = true },
+                                        modifier = Modifier.testTag("topbar_menu_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = strings.menuSettingsLabel,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(19.dp)
                                         )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showTopMenu,
+                                        onDismissRequest = { showTopMenu = false }
+                                    ) {
+                                        val menuTabs = buildList {
+                                            add(UniCoreTab.ACCOUNT)
+                                            add(UniCoreTab.DUE)
+                                            add(UniCoreTab.CAMPUS)
+                                            add(UniCoreTab.CHAT)
+                                            add(UniCoreTab.AI_TUTOR)
+                                            if (userRole != UserRole.STUDENT) {
+                                                add(UniCoreTab.STUDENTS)
+                                            }
+                                        }
+                                        menuTabs.forEach { tab ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = tab.label(strings),
+                                                        fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = tab.icon,
+                                                        contentDescription = null,
+                                                        tint = if (selectedTab == tab) AmberSpark else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    selectedTab = tab
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        if (fullPlacementLine.isNotBlank()) {
+                            Text(
+                                text = fullPlacementLine,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                softWrap = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (canEditPlacement) {
+                                            Modifier.clickable { showPlacementEditor = true }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(horizontal = 4.dp)
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = GoldGlow.copy(alpha = 0.14f)
+                        )
                     }
-                )
+                }
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
@@ -991,7 +1024,17 @@ private fun UniCoreAuthenticatedShell(
                                 attemptsState = attemptsState,
                                 scheduleItemsState = scheduleItemsState,
                                 lecturesState = lecturesState,
+                                attendanceSessionsState = attendanceSessionsState,
+                                allAttendanceRecordsState = allAttendanceRecordsState,
                                 onJoinLiveLecture = viewModel::joinLiveLecture,
+                                onOpenQrScanner = {
+                                    if (userRole == UserRole.STUDENT) {
+                                        showStudentQrScanner = true
+                                    } else {
+                                        campusInitialSubTab = CampusSubTab.LECTURES
+                                        selectedTab = UniCoreTab.CAMPUS
+                                    }
+                                },
                                 onOpenCourses = { selectedTab = UniCoreTab.COURSES },
                                 onOpenChallenges = {
                                     challengesInitialSubTab = 0
@@ -1011,7 +1054,6 @@ private fun UniCoreAuthenticatedShell(
                                 departmentsState = departmentsState,
                                 driveFoldersState = driveFoldersState,
                                 driveFilesState = driveFilesState,
-                                filesState = filesState,
                                 systemSettings = systemSettings,
                                 isDriveRefreshing = isDriveRefreshing,
                                 downloadedDriveFileIds = downloadedDriveFileIds,
@@ -1043,8 +1085,6 @@ private fun UniCoreAuthenticatedShell(
                                     viewModel.openCourseAttachment(context, course)
                                 },
                                 onToggleFavoriteCourse = viewModel::toggleFavoriteCourse,
-                                onPickVaultFile = { uri -> viewModel.validateAndStoreFile(context, uri) },
-                                onDeleteVaultFile = { record -> viewModel.deleteVerifiedFile(context, record) },
                                 onSaveDepartment = viewModel::saveDepartment,
                                 onDeleteDepartment = viewModel::deleteDepartment,
                                 onLinkDriveFolder = viewModel::linkDriveFolder,
@@ -1066,6 +1106,8 @@ private fun UniCoreAuthenticatedShell(
                                 assignmentsState = assignmentsState,
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
+                                attendanceSessionsState = attendanceSessionsState,
+                                allAttendanceRecordsState = allAttendanceRecordsState,
                                 onToggleWatchedLecture = viewModel::toggleWatchedLecture,
                                 onMarkLectureWatched = viewModel::markLectureWatched
                             )
@@ -1109,6 +1151,8 @@ private fun UniCoreAuthenticatedShell(
                                 assignmentsState = assignmentsState,
                                 lecturesState = lecturesState,
                                 instructionsState = instructionsState,
+                                attendanceSessionsState = attendanceSessionsState,
+                                allAttendanceRecordsState = allAttendanceRecordsState,
                                 onToggleAssignmentCompleted = viewModel::toggleAssignmentCompleted,
                                 onCreateScheduleItem = { title, type, day, startTxt, endTxt, location, instructor, deptId, deptName, year, section, courseId, videoUrl ->
                                     viewModel.createScheduleItem(
@@ -1128,11 +1172,17 @@ private fun UniCoreAuthenticatedShell(
                                     )
                                 },
                                 onDeleteScheduleItem = viewModel::deleteScheduleItem,
+                                onImportScheduleUri = { uri -> viewModel.importScheduleFromUri(context, uri) },
+                                onSyncScheduleUrl = viewModel::syncScheduleFromUrl,
+                                onDownloadScheduleTemplate = { viewModel.downloadScheduleTemplate(context) },
                                 onCreateLecture = viewModel::createLecture,
                                 onUpdateLectureStatus = viewModel::updateLectureStatus,
                                 onRegenerateLectureRoom = viewModel::regenerateLectureRoom,
                                 onJoinLecture = viewModel::joinLiveLecture,
                                 onDeleteLecture = viewModel::deleteLecture,
+                                onStartAttendanceSession = viewModel::startAttendanceSession,
+                                onOpenAttendanceSession = viewModel::openAttendanceSessionDialog,
+                                onOpenStudentQrScanner = { showStudentQrScanner = true },
                                 onCreateInstruction = viewModel::createInstruction,
                                 onDeleteInstruction = viewModel::deleteInstruction,
                                 funPrefs = prefs,
@@ -1255,6 +1305,7 @@ private fun UniCoreAuthenticatedShell(
                             UniCoreTab.STUDENTS -> StudentsDirectoryScreen(
                                 userRole = userRole,
                                 currentUserProfile = userProfile,
+                                systemSettings = systemSettings,
                                 usersState = usersDirectoryState,
                                 departmentsState = departmentsState,
                                 coursesState = coursesState,
@@ -1263,7 +1314,9 @@ private fun UniCoreAuthenticatedShell(
                                 attemptsState = attemptsState,
                                 lecturesState = lecturesState,
                                 lectureAttendancesState = lectureAttendancesState,
-                                assignmentSubmissionsState = assignmentSubmissionsState
+                                assignmentSubmissionsState = assignmentSubmissionsState,
+                                attendanceSessionsState = attendanceSessionsState,
+                                allAttendanceRecordsState = allAttendanceRecordsState
                             )
                             UniCoreTab.ACCOUNT -> SecurityConsoleScreen(
                                 currentUserId = currentUserId,
@@ -1281,6 +1334,7 @@ private fun UniCoreAuthenticatedShell(
                                 supportMessagesState = supportMessagesState,
                                 departmentsState = departmentsState,
                                 coursesState = coursesState,
+                                studentRosterState = studentRosterState,
                                 onSetLanguage = onSetLanguage,
                                 onSetThemeMode = { mode ->
                                     scope.launch { prefsRepository.setThemeMode(mode) }
@@ -1316,6 +1370,12 @@ private fun UniCoreAuthenticatedShell(
                                 onToggleAccountDisabled = viewModel::setUserAccountDisabled,
                                 onTimedBanUser = viewModel::setUserTimedBan,
                                 onDeleteUser = viewModel::deleteUserAccount,
+                                onUpdateStudentPlacement = viewModel::updateStudentPlacementAsSuperAdmin,
+                                onUpsertRosterEntry = viewModel::upsertRosterEntry,
+                                onImportRosterUri = { uri -> viewModel.importRosterFromUri(context, uri) },
+                                onDownloadRosterTemplate = { viewModel.downloadRosterTemplate(context) },
+                                onUnlinkRosterClaim = viewModel::unlinkRosterClaim,
+                                onDeleteRosterEntry = viewModel::deleteRosterEntry,
                                 onSendSupportMessage = { subject, body, imageUri ->
                                     viewModel.sendSupportMessage(context, subject, body, imageUri)
                                 },
@@ -1342,10 +1402,13 @@ private fun UniCoreAuthenticatedShell(
             userProfile = userProfile,
             departments = departments,
             isBlockingFirstTime = needsFirstTimePlacement && !showPlacementEditor,
+            onLookupRoster = viewModel::lookupStudentRoster,
             onDismiss = { showPlacementEditor = false },
-            onSavePlacement = { deptId, deptName, year, section ->
-                viewModel.saveAcademicPlacement(deptId, deptName, year, section)
-                showPlacementEditor = false
+            onSavePlacement = { studentCode, fullName, deptId, deptName, year, section ->
+                viewModel.saveAcademicPlacement(studentCode, fullName, deptId, deptName, year, section)
+                if (!needsFirstTimePlacement) {
+                    showPlacementEditor = false
+                }
             }
         )
     }
@@ -1405,6 +1468,36 @@ private fun UniCoreAuthenticatedShell(
             canRestartRoom = userRole != UserRole.STUDENT,
             onRestartRoom = viewModel::regenerateLectureRoom,
             onLeave = viewModel::leaveLiveLecture
+        )
+    }
+
+    activeHostAttendanceSession?.let { activeSession ->
+        HostAttendanceQrDialog(
+            session = activeSession,
+            records = activeHostSessionRecords,
+            onRotateToken = viewModel::rotateActiveAttendanceToken,
+            onManualAdd = { code, name, status ->
+                viewModel.upsertManualAttendance(activeSession, code, name, status)
+            },
+            onEndAndExport = {
+                viewModel.endAttendanceSessionAndExport(
+                    context = context,
+                    session = activeSession,
+                    records = activeHostSessionRecords,
+                    isArabic = prefs.language == AppLanguage.ARABIC
+                )
+            },
+            onDismiss = viewModel::closeAttendanceSessionDialog
+        )
+    }
+
+    if (showStudentQrScanner) {
+        StudentQrScannerDialog(
+            onQrScanned = { rawPayload ->
+                showStudentQrScanner = false
+                viewModel.submitQrAttendanceScan(context, rawPayload)
+            },
+            onDismiss = { showStudentQrScanner = false }
         )
     }
 }

@@ -7,22 +7,29 @@ import {
   ClipboardList,
   Clock,
   Coffee,
+  Download,
+  Link2,
   Megaphone,
   Pause,
   Pin,
   Play,
   PlayCircle,
   Plus,
+  QrCode,
   Radio,
+  RefreshCw,
   RotateCcw,
+  ScanLine,
   Sparkles,
   Square,
   Trash2,
   Trophy,
+  Upload,
   Video,
   X
 } from 'lucide-react';
 import {
+  bulkImportScheduleItems,
   canManageAcademicItem,
   createInstruction,
   createLecture,
@@ -46,6 +53,12 @@ import {
   shuffleQuestionOptions,
   targetQuestionCount
 } from '../data/funTrivia';
+import {
+  downloadScheduleTemplateXlsx,
+  fetchScheduleRowsFromUrl,
+  parseScheduleRows,
+  readSpreadsheetFile
+} from '../utils/excelUtils';
 import { openExternalHttpsUrl } from '../utils/externalLink';
 import { safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
@@ -75,23 +88,31 @@ export default function CampusHubView({
   assignments = [],
   lectures = [],
   lectureAttendances = [],
+  attendanceSessions = [],
   instructions,
   pomodoroState,
   onStartPomodoro,
   onPausePomodoro,
   onResetPomodoro,
   onJoinLecture,
+  onOpenQrScanner = null,
+  onStartAttendanceQr = null,
+  onOpenAttendanceSession = null,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
+  const isGovernanceAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
   const currentUid = auth.currentUser?.uid || '';
   const isArabic = language !== 'ENGLISH';
   const completedIds = Array.isArray(userProfile?.completedAssignmentIds)
     ? userProfile.completedAssignmentIds
     : [];
   const [subTab, setSubTab] = useState('LECTURES'); // SCHEDULE | LECTURES | INSTRUCTIONS | GUIDE | FUN
+  const [selectedDayFilter, setSelectedDayFilter] = useState(null);
+  const [syncingSchedule, setSyncingSchedule] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAddSchedule, setShowAddSchedule] = useState(false);
+  const [showImportSchedule, setShowImportSchedule] = useState(false);
   const [showAddLecture, setShowAddLecture] = useState(false);
   const [showAddInstruction, setShowAddInstruction] = useState(false);
 
@@ -103,9 +124,48 @@ export default function CampusHubView({
   const openExternal = (url) => openExternalHttpsUrl(url, onShowToast);
 
   const scopedSchedule = useMemo(
-    () => scheduleItems.filter((s) => matchesStudentScope(userProfile, userRole, s)),
-    [scheduleItems, userProfile, userRole]
+    () =>
+      scheduleItems.filter(
+        (s) =>
+          matchesStudentScope(userProfile, userRole, s) &&
+          (selectedDayFilter === null || Number(s.dayOfWeek) === selectedDayFilter)
+      ),
+    [scheduleItems, userProfile, userRole, selectedDayFilter]
   );
+
+  const scopedAttendanceSessions = useMemo(
+    () =>
+      attendanceSessions.filter((sess) => {
+        if (userRole === 'DOCTOR') {
+          return (
+            sess.hostUid === currentUid ||
+            canManageAcademicItem(userProfile, userRole, {
+              courseId: sess.courseId,
+              departmentId: sess.departmentId,
+              academicYear: sess.academicYear
+            })
+          );
+        }
+        return matchesStudentScope(userProfile, userRole, sess);
+      }),
+    [attendanceSessions, userProfile, userRole, currentUid]
+  );
+
+  const handleSyncScheduleUrl = async () => {
+    const url = systemSettings?.scheduleImportUrl;
+    if (!url) return;
+    setSyncingSchedule(true);
+    try {
+      const rawRows = await fetchScheduleRowsFromUrl(url);
+      const parsed = parseScheduleRows(rawRows);
+      const count = await bulkImportScheduleItems(db, auth, parsed, departments, courses);
+      onShowToast(`${strings.syncScheduleAction}: ${count}`);
+    } catch (err) {
+      onShowToast(safeUserErrorMessage(err, 'Could not sync schedule from link.'));
+    } finally {
+      setSyncingSchedule(false);
+    }
+  };
 
   const scopedAssignments = useMemo(
     () =>
@@ -214,14 +274,41 @@ export default function CampusHubView({
       {/* 1. EMBEDDED LIVE LECTURES (JITSI MEET ONLY) */}
       {subTab === 'LECTURES' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <h3 style={{ margin: 0 }}>{strings.campusLecturesTab}</h3>
-            {canManage ? (
-              <button type="button" className="btn btn-primary" onClick={() => setShowAddLecture(true)}>
-                <Plus size={16} />
-                <span>{strings.addLectureAction}</span>
-              </button>
-            ) : null}
+            <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+              {userRole === 'STUDENT' && onOpenQrScanner ? (
+                <button type="button" className="btn btn-primary" onClick={onOpenQrScanner}>
+                  <ScanLine size={16} />
+                  <span>{strings.scanAttendanceQrAction}</span>
+                </button>
+              ) : null}
+              {canManage && onStartAttendanceQr ? (
+                <button
+                  type="button"
+                  className="btn btn-tonal"
+                  onClick={() =>
+                    onStartAttendanceQr({
+                      courseId: scopedCoursesForManage[0]?.id || 'general_course',
+                      courseName: scopedCoursesForManage[0]?.title || strings.campusLecturesTab,
+                      departmentId: scopedCoursesForManage[0]?.departmentId || departments[0]?.id || null,
+                      departmentName: scopedCoursesForManage[0]?.departmentName || departments[0]?.name || null,
+                      academicYear: scopedCoursesForManage[0]?.academicYear || userProfile?.assignedYears?.[0] || 'ALL',
+                      sectionName: scopedCoursesForManage[0]?.sectionName || 'ALL'
+                    })
+                  }
+                >
+                  <QrCode size={16} />
+                  <span>{strings.startAttendanceQrAction}</span>
+                </button>
+              ) : null}
+              {canManage ? (
+                <button type="button" className="btn btn-primary" onClick={() => setShowAddLecture(true)}>
+                  <Plus size={16} />
+                  <span>{strings.addLectureAction}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {scopedLectures.length === 0 ? (
@@ -378,6 +465,26 @@ export default function CampusHubView({
                             ) : null}
                           </>
                         )}
+                        {onStartAttendanceQr ? (
+                          <button
+                            type="button"
+                            className="btn btn-outlined"
+                            onClick={() =>
+                              onStartAttendanceQr({
+                                courseId: lec.courseId || 'general_course',
+                                courseName: lec.courseName || lec.title,
+                                departmentId: lec.departmentId || null,
+                                departmentName: lec.departmentName || null,
+                                academicYear: lec.academicYear || lec.year || 'ALL',
+                                sectionName: lec.sectionName || lec.section || 'ALL',
+                                lectureId: lec.id
+                              })
+                            }
+                          >
+                            <QrCode size={14} />
+                            <span>{strings.startAttendanceQrAction}</span>
+                          </button>
+                        ) : null}
                       </>
                     )}
                   </div>
@@ -385,20 +492,98 @@ export default function CampusHubView({
               );
             })
           )}
+
+          {canManage && scopedAttendanceSessions.length > 0 ? (
+            <div className="m3-card" style={{ gap: '10px', marginTop: '4px' }}>
+              <div className="row-gap">
+                <QrCode size={18} style={{ color: 'var(--gold)' }} />
+                <h4 style={{ margin: 0 }}>{strings.qrAttendanceHistoryTitle}</h4>
+              </div>
+              {scopedAttendanceSessions.slice(0, 8).map((sess) => {
+                const isLiveSess = sess.status === 'active';
+                return (
+                  <div
+                    key={sess.id}
+                    className="m3-subsurface"
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                      cursor: 'pointer'
+                    }}
+                    onClick={() => onOpenAttendanceSession?.(sess)}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{sess.courseName}</div>
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                        {[sess.sessionDateKey, sess.departmentName, sess.academicYear, sess.sectionName, `${sess.attendanceCount || 0} ${strings.attendeesCountLabel}`]
+                          .filter(Boolean)
+                          .join(' • ')}
+                      </div>
+                    </div>
+                    <span className={`pill ${isLiveSess ? 'pill-primary' : 'pill-secondary'}`}>
+                      {isLiveSess ? strings.lectureStatusLive : strings.lectureStatusEnded}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
       {/* 2. PER-SECTION WEEKLY SCHEDULE */}
       {subTab === 'SCHEDULE' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div className="row-between">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <h3 style={{ margin: 0 }}>{strings.campusScheduleTab}</h3>
-            {canManage ? (
-              <button type="button" className="btn btn-primary" onClick={() => setShowAddSchedule(true)}>
-                <Plus size={16} />
-                <span>{strings.addScheduleAction}</span>
+            <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+              {isGovernanceAdmin && systemSettings?.scheduleImportUrl ? (
+                <button
+                  type="button"
+                  className="btn btn-tonal"
+                  disabled={syncingSchedule}
+                  onClick={handleSyncScheduleUrl}
+                >
+                  <RefreshCw size={15} />
+                  <span>{strings.syncScheduleAction}</span>
+                </button>
+              ) : null}
+              {isGovernanceAdmin ? (
+                <button type="button" className="btn btn-tonal" onClick={() => setShowImportSchedule(true)}>
+                  <Upload size={15} />
+                  <span>{strings.importScheduleAction}</span>
+                </button>
+              ) : null}
+              {canManage ? (
+                <button type="button" className="btn btn-primary" onClick={() => setShowAddSchedule(true)}>
+                  <Plus size={16} />
+                  <span>{strings.addScheduleAction}</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="chip-scroll">
+            <button
+              type="button"
+              className={`m3-chip ${selectedDayFilter === null ? 'selected' : ''}`}
+              onClick={() => setSelectedDayFilter(null)}
+            >
+              {strings.allTypes}
+            </button>
+            {DAYS_LIST.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                className={`m3-chip ${selectedDayFilter === d.id ? 'selected' : ''}`}
+                onClick={() => setSelectedDayFilter(selectedDayFilter === d.id ? null : d.id)}
+              >
+                {language === 'ENGLISH' ? d.en : d.ar}
               </button>
-            ) : null}
+            ))}
           </div>
 
           {scopedSchedule.length === 0 && scopedAssignments.length === 0 ? (
@@ -410,33 +595,69 @@ export default function CampusHubView({
             <>
               {scopedSchedule.map((slot) => (
                 <div key={slot.id} className="m3-card">
-                  <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                  <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
                     <div className="chip-row">
-                      <span className="pill pill-primary">{scheduleTypeLabel(slot.itemType)}</span>
+                      <span
+                        className={`pill ${
+                          slot.itemType === 'SECTION'
+                            ? 'pill-section'
+                            : slot.itemType === 'EXAM'
+                              ? 'pill-tertiary'
+                              : slot.itemType === 'ASSIGNMENT'
+                                ? 'pill-primary'
+                                : 'pill-lecture'
+                        }`}
+                      >
+                        {scheduleTypeLabel(slot.itemType)}
+                      </span>
                       <span className="pill pill-secondary">{dayLabel(slot.dayOfWeek)}</span>
                       <span className="pill pill-tertiary">
                         {slot.startTimeText}
                         {slot.endTimeText ? ` - ${slot.endTimeText}` : ''}
                       </span>
                     </div>
-                    {canManageAcademicItem(userProfile, userRole, slot) ? (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ color: 'var(--error)' }}
-                        onClick={() =>
-                          deleteScheduleItem(db, slot.id).catch((e) =>
-                            onShowToast(safeUserErrorMessage(e, 'Could not delete schedule item.'))
-                          )
-                        }
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    ) : null}
+                    <div className="row-gap">
+                      {canManage && onStartAttendanceQr ? (
+                        <button
+                          type="button"
+                          className="btn btn-outlined"
+                          style={{ minHeight: '34px', padding: '4px 10px', fontSize: '0.78rem' }}
+                          onClick={() =>
+                            onStartAttendanceQr({
+                              courseId: slot.courseId || 'general_course',
+                              courseName: slot.title,
+                              departmentId: slot.departmentId || null,
+                              departmentName: slot.departmentName || null,
+                              academicYear: slot.academicYear || 'ALL',
+                              sectionName: slot.sectionName || 'ALL',
+                              scheduleItemId: slot.id
+                            })
+                          }
+                          title={strings.startAttendanceQrAction}
+                        >
+                          <QrCode size={14} />
+                          <span>QR</span>
+                        </button>
+                      ) : null}
+                      {canManageAcademicItem(userProfile, userRole, slot) ? (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ color: 'var(--error)' }}
+                          onClick={() =>
+                            deleteScheduleItem(db, slot.id).catch((e) =>
+                              onShowToast(safeUserErrorMessage(e, 'Could not delete schedule item.'))
+                            )
+                          }
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>{slot.title}</div>
                   <div className="muted" style={{ fontSize: '0.86rem' }}>
-                    {[slot.locationOrMode, slot.instructorName, slot.academicYear, slot.sectionName]
+                    {[slot.locationOrMode, slot.instructorName, slot.departmentName, slot.academicYear, slot.sectionName]
                       .filter(Boolean)
                       .join(' • ')}
                   </div>
@@ -690,6 +911,111 @@ export default function CampusHubView({
           }}
         />
       ) : null}
+      {showImportSchedule ? (
+        <ImportScheduleModal
+          strings={strings}
+          initialUrl={systemSettings?.scheduleImportUrl || ''}
+          onClose={() => setShowImportSchedule(false)}
+          onImportFile={async (file) => {
+            try {
+              const rawRows = await readSpreadsheetFile(file);
+              const parsed = parseScheduleRows(rawRows);
+              const count = await bulkImportScheduleItems(db, auth, parsed, departments, courses);
+              setShowImportSchedule(false);
+              onShowToast(`${strings.importScheduleAction}: ${count}`);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not import schedule file.'));
+            }
+          }}
+          onImportUrl={async (url) => {
+            try {
+              const rawRows = await fetchScheduleRowsFromUrl(url);
+              const parsed = parseScheduleRows(rawRows);
+              const count = await bulkImportScheduleItems(db, auth, parsed, departments, courses);
+              setShowImportSchedule(false);
+              onShowToast(`${strings.importScheduleAction}: ${count}`);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not import schedule from URL.'));
+            }
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ImportScheduleModal({ strings, initialUrl = '', onClose, onImportFile, onImportUrl }) {
+  const [urlInput, setUrlInput] = useState(initialUrl);
+  const [busy, setBusy] = useState(false);
+
+  const pickExcelFile = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.xlsx,.xls,.csv';
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      setBusy(true);
+      await onImportFile(f);
+      setBusy(false);
+    };
+    input.click();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" style={{ maxWidth: '540px' }} onClick={(e) => e.stopPropagation()}>
+        <div className="row-between">
+          <h3 style={{ margin: 0 }}>{strings.importScheduleAction}</h3>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={pickExcelFile}>
+            <Upload size={16} />
+            <span>Excel / CSV</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-tonal"
+            onClick={() => downloadScheduleTemplateXlsx().catch(() => {})}
+          >
+            <Download size={16} />
+            <span>{strings.downloadScheduleTemplateAction}</span>
+          </button>
+        </div>
+
+        <div className="field-group">
+          <label className="field-label">{strings.scheduleImportUrlLabel}</label>
+          <input
+            className="m3-input"
+            placeholder="https://docs.google.com/spreadsheets/..."
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+          />
+        </div>
+
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>
+            {strings.cancelAction}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || !urlInput.trim()}
+            onClick={async () => {
+              setBusy(true);
+              await onImportUrl(urlInput.trim());
+              setBusy(false);
+            }}
+          >
+            <Link2 size={15} />
+            <span>{strings.syncScheduleAction}</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
