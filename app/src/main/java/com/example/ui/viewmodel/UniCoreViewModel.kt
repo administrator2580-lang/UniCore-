@@ -287,6 +287,18 @@ class UniCoreViewModel(
         }
 
         viewModelScope.launch {
+            systemSettings.collect { settings ->
+                prefsRepository.saveCachedCredits(
+                    developedBy = settings.footerDevelopedBy.orEmpty(),
+                    poweredBy = settings.footerPoweredBy.orEmpty(),
+                    directedBy = settings.footerDirectedBy.orEmpty(),
+                    typewriterEnabled = settings.creditsTypewriterEnabled,
+                    placements = settings.creditsPlacements
+                )
+            }
+        }
+
+        viewModelScope.launch {
             combine(userProfile, departmentsState, _userRole) { profile, deptsUi, role ->
                 Triple(profile, (deptsUi as? UiState.Success)?.data.orEmpty(), role)
             }.collect { (profile, depts, role) ->
@@ -2401,6 +2413,31 @@ class UniCoreViewModel(
         }
     }
 
+    fun regenerateLectureRoom(lecture: Lecture) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            val allowed = role == UserRole.SUPER_ADMIN ||
+                role == UserRole.ADMIN ||
+                (role == UserRole.DOCTOR && (lecture.doctorId == currentUserId ||
+                    com.example.data.model.AcademicScopeFilter.canManageAcademicItem(
+                        userProfile = userProfile.value,
+                        userRole = role,
+                        itemCourseId = lecture.courseId,
+                        itemDeptId = lecture.departmentId,
+                        itemYear = lecture.effectiveYear
+                    )))
+            if (!allowed) {
+                _statusBanner.value = "Access denied: Cannot restart this room."
+                return@launch
+            }
+            val res = repository.regenerateLectureRoom(lecture, governance)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Live room restarted cleanly." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not restart room.") }
+            )
+        }
+    }
+
     fun leaveLiveLecture() {
         _activeLiveLecture.value = null
     }
@@ -2784,8 +2821,11 @@ class UniCoreViewModel(
         tutorialVideoTitle: String? = null,
         pomodoroFocusMinutes: Long = 25L,
         pomodoroBreakMinutes: Long = 5L,
+        footerDevelopedBy: String? = null,
         footerPoweredBy: String? = null,
-        footerDirectedBy: String? = null
+        footerDirectedBy: String? = null,
+        creditsTypewriterEnabled: Boolean = true,
+        creditsPlacements: List<String> = listOf("ALL")
     ) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -2807,8 +2847,11 @@ class UniCoreViewModel(
                 tutorialVideoTitle = tutorialVideoTitle,
                 pomodoroFocusMinutes = pomodoroFocusMinutes,
                 pomodoroBreakMinutes = pomodoroBreakMinutes,
+                footerDevelopedBy = footerDevelopedBy,
                 footerPoweredBy = footerPoweredBy,
-                footerDirectedBy = footerDirectedBy
+                footerDirectedBy = footerDirectedBy,
+                creditsTypewriterEnabled = creditsTypewriterEnabled,
+                creditsPlacements = creditsPlacements
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Settings saved." },

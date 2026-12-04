@@ -54,6 +54,7 @@ export default function QuizzesView({
   courses,
   quizzes,
   attempts,
+  onQuizActiveChange,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
@@ -63,6 +64,11 @@ export default function QuizzesView({
   const [selectedMonth, setSelectedMonth] = useState('ALL');
   const [reviewTarget, setReviewTarget] = useState(null); // { attempt, quiz, correctIndices }
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    onQuizActiveChange?.(Boolean(activeQuiz));
+    return () => onQuizActiveChange?.(false);
+  }, [activeQuiz, onQuizActiveChange]);
 
   const scopedCoursesForManage =
     userRole === 'DOCTOR'

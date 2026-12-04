@@ -19,31 +19,34 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -81,7 +84,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -107,10 +109,8 @@ import com.example.data.repository.signOut
 import com.example.notifications.UniCoreNotificationManager
 import com.example.security.RateLimiter
 import com.example.security.configureAppCheck
-import com.example.ui.components.AdMobBannerBar
 import com.example.ui.components.TopBarCircularIconButton
 import com.example.ui.components.UniCoreBrandEmblem
-import com.example.ui.components.UniCoreWordmark
 import com.example.ui.components.initializeMobileAdsOnce
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.UniCoreStrings
@@ -133,7 +133,9 @@ import com.example.ui.screens.StudyChatScreen
 import com.example.ui.theme.AmberSpark
 import com.example.ui.theme.DeepVioletCard
 import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.OrangeFlame
+import com.example.ui.theme.SleekDarkCard
 import com.example.ui.theme.UniCoreTheme
 import com.example.ui.viewmodel.UiState
 import com.example.ui.viewmodel.UniCoreViewModel
@@ -151,7 +153,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-private const val ENABLE_ADMOB_ON_STARTUP = true
+private const val ENABLE_ADMOB_ON_STARTUP = false
 
 class MainActivity : ComponentActivity() {
     private val _deepLinkTarget = MutableStateFlow<Pair<String, String>?>(null)
@@ -384,6 +386,7 @@ fun UniCoreApp(
                 AuthScreen(
                     currentLanguage = prefs.language,
                     currentThemeMode = prefs.themeMode,
+                    prefs = prefs,
                     onToggleLanguage = setLanguage,
                     onCycleTheme = cycleTheme,
                     onAuthSuccess = { currentUser = auth.currentUser }
@@ -465,6 +468,7 @@ private fun UniCoreAuthenticatedShell(
     var campusInitialSubTab by remember { mutableStateOf(CampusSubTab.SCHEDULE) }
     var challengesInitialSubTab by remember { mutableIntStateOf(0) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
+    var showTopMenu by remember { mutableStateOf(false) }
     var showPlacementEditor by remember { mutableStateOf(false) }
     var isTakingQuiz by remember { mutableStateOf(false) }
 
@@ -724,6 +728,15 @@ private fun UniCoreAuthenticatedShell(
                         else -> "U"
                     }
                 }
+                val firstName = remember(userProfile?.displayName, strings.appName) {
+                    (userProfile?.displayName ?: strings.appName)
+                        .trim()
+                        .split(Regex("\\s+"))
+                        .firstOrNull()
+                        .orEmpty()
+                        .ifBlank { strings.appName }
+                }
+                val isDarkMode = MaterialTheme.colorScheme.background == MidnightVoid
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background,
@@ -733,21 +746,17 @@ private fun UniCoreAuthenticatedShell(
                         val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = if (canEditPlacement) {
-                                Modifier.clickable { showPlacementEditor = true }
-                            } else {
-                                Modifier
-                            }
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(
                                         Brush.linearGradient(listOf(DeepVioletCard, MaterialTheme.colorScheme.surfaceVariant))
                                     )
-                                    .border(1.2.dp, GoldGlow.copy(alpha = 0.8f), CircleShape)
+                                    .border(1.2.dp, GoldGlow.copy(alpha = 0.72f), CircleShape)
                                     .clickable { selectedTab = UniCoreTab.ACCOUNT },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -757,72 +766,65 @@ private fun UniCoreAuthenticatedShell(
                                     color = AmberSpark
                                 )
                             }
-                            UniCoreBrandEmblem(size = 28.dp, showOuterHalo = false)
-                            Column {
-                                UniCoreWordmark(fontSize = 18.sp)
-                                val subBadge = placementLine.ifBlank { localizedRole }
+                            UniCoreBrandEmblem(size = 26.dp, showOuterHalo = false)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (canEditPlacement) {
+                                            Modifier.clickable { showPlacementEditor = true }
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
-                                    text = subBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "${strings.welcomeGreetingPrefix}, $firstName",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = GoldGlow.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
+                                        modifier = Modifier.testTag("topbar_role_badge")
+                                    ) {
+                                        Text(
+                                            text = localizedRole,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = AmberSpark,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (placementLine.isNotBlank()) {
+                                        Text(
+                                            text = placementLine,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
                     actions = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
-                            TopBarCircularIconButton(
-                                onClick = {
-                                    val nextLang = if (prefs.language == AppLanguage.ARABIC) {
-                                        AppLanguage.ENGLISH
-                                    } else {
-                                        AppLanguage.ARABIC
-                                    }
-                                    onSetLanguage(nextLang)
-                                },
-                                modifier = Modifier.testTag("topbar_language_toggle")
-                            ) {
-                                Text(
-                                    text = strings.switchLanguageShort,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = AmberSpark
-                                )
-                            }
-
-                            TopBarCircularIconButton(
-                                onClick = onCycleTheme,
-                                modifier = Modifier.testTag("topbar_theme_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = when (prefs.themeMode) {
-                                        AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
-                                        AppThemeMode.DARK -> Icons.Default.DarkMode
-                                        AppThemeMode.LIGHT -> Icons.Default.LightMode
-                                    },
-                                    contentDescription = strings.themeLabel,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
-                            TopBarCircularIconButton(
-                                onClick = { selectedTab = UniCoreTab.DUE },
-                                modifier = Modifier.testTag("topbar_tasks_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Assignment,
-                                    contentDescription = strings.navDue,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
                             TopBarCircularIconButton(
                                 onClick = { showNotificationsSheet = true },
                                 badgeCount = unreadCount,
@@ -832,21 +834,57 @@ private fun UniCoreAuthenticatedShell(
                                     imageVector = Icons.Default.Notifications,
                                     contentDescription = strings.notificationsTitle,
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
 
-                            if (!useNavigationRail && userRole != UserRole.STUDENT) {
+                            Box {
                                 TopBarCircularIconButton(
-                                    onClick = { selectedTab = UniCoreTab.STUDENTS },
-                                    modifier = Modifier.testTag(UniCoreTab.STUDENTS.testTag)
+                                    onClick = { showTopMenu = true },
+                                    modifier = Modifier.testTag("topbar_menu_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Groups,
-                                        contentDescription = UniCoreTab.STUDENTS.label(strings),
-                                        tint = if (selectedTab == UniCoreTab.STUDENTS) GoldGlow else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(18.dp)
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = strings.menuSettingsLabel,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(19.dp)
                                     )
+                                }
+                                DropdownMenu(
+                                    expanded = showTopMenu,
+                                    onDismissRequest = { showTopMenu = false }
+                                ) {
+                                    val menuTabs = buildList {
+                                        add(UniCoreTab.ACCOUNT)
+                                        add(UniCoreTab.DUE)
+                                        add(UniCoreTab.CAMPUS)
+                                        add(UniCoreTab.CHAT)
+                                        add(UniCoreTab.AI_TUTOR)
+                                        if (userRole != UserRole.STUDENT) {
+                                            add(UniCoreTab.STUDENTS)
+                                        }
+                                    }
+                                    menuTabs.forEach { tab ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = tab.label(strings),
+                                                    fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = tab.icon,
+                                                    contentDescription = null,
+                                                    tint = if (selectedTab == tab) AmberSpark else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            onClick = {
+                                                showTopMenu = false
+                                                selectedTab = tab
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -855,16 +893,19 @@ private fun UniCoreAuthenticatedShell(
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!isTakingQuiz && adsEnabled) {
-                        AdMobBannerBar(
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = adsEnabled
+                if (!useNavigationRail && !isTakingQuiz) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = GoldGlow.copy(alpha = 0.16f)
                         )
-                    }
-                    if (!useNavigationRail) {
                         NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
+                            containerColor = if (MaterialTheme.colorScheme.background == MidnightVoid) {
+                                SleekDarkCard
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            windowInsets = WindowInsets.navigationBars,
                             tonalElevation = 0.dp
                         ) {
                             CompactBottomTabs.forEach { tab ->
@@ -899,27 +940,6 @@ private fun UniCoreAuthenticatedShell(
                                     modifier = Modifier.testTag(tab.testTag)
                                 )
                             }
-                        }
-                    }
-                    if (!isTakingQuiz) {
-                        val poweredBy = systemSettings.footerPoweredBy?.takeIf { it.isNotBlank() } ?: "Powered by UniCore"
-                        val directedBy = systemSettings.footerDirectedBy?.takeIf { it.isNotBlank() }
-                        val footerText = if (directedBy != null) "$poweredBy • $directedBy" else poweredBy
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = footerText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
                         }
                     }
                 }
@@ -964,6 +984,7 @@ private fun UniCoreAuthenticatedShell(
                                 userRole = userRole,
                                 userProfile = userProfile,
                                 funPrefs = prefs,
+                                systemSettings = systemSettings,
                                 coursesState = coursesState,
                                 assignmentsState = assignmentsState,
                                 quizzesState = quizzesState,
@@ -991,6 +1012,7 @@ private fun UniCoreAuthenticatedShell(
                                 driveFoldersState = driveFoldersState,
                                 driveFilesState = driveFilesState,
                                 filesState = filesState,
+                                systemSettings = systemSettings,
                                 isDriveRefreshing = isDriveRefreshing,
                                 downloadedDriveFileIds = downloadedDriveFileIds,
                                 downloadingOfflineIds = downloadingOfflineIds,
@@ -1108,6 +1130,7 @@ private fun UniCoreAuthenticatedShell(
                                 onDeleteScheduleItem = viewModel::deleteScheduleItem,
                                 onCreateLecture = viewModel::createLecture,
                                 onUpdateLectureStatus = viewModel::updateLectureStatus,
+                                onRegenerateLectureRoom = viewModel::regenerateLectureRoom,
                                 onJoinLecture = viewModel::joinLiveLecture,
                                 onDeleteLecture = viewModel::deleteLecture,
                                 onCreateInstruction = viewModel::createInstruction,
@@ -1165,6 +1188,7 @@ private fun UniCoreAuthenticatedShell(
                                 userRole = userRole,
                                 userProfile = userProfile,
                                 funPrefs = prefs,
+                                systemSettings = systemSettings,
                                 pomodoroState = pomodoroState,
                                 onTogglePomodoroRun = viewModel::togglePomodoroRun,
                                 onResetPomodoro = viewModel::resetPomodoro,
@@ -1378,6 +1402,8 @@ private fun UniCoreAuthenticatedShell(
             lecture = liveLecture,
             userName = userProfile?.displayName ?: "UniCore User",
             userRole = userRole,
+            canRestartRoom = userRole != UserRole.STUDENT,
+            onRestartRoom = viewModel::regenerateLectureRoom,
             onLeave = viewModel::leaveLiveLecture
         )
     }

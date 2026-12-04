@@ -63,7 +63,12 @@ data class UserPreferences(
     val pomodoroIsRunning: Boolean = false,
     val pomodoroIsFocusPhase: Boolean = true,
     val pomodoroEndAtMillis: Long = 0L,
-    val pomodoroSessionsCompleted: Int = 0
+    val pomodoroSessionsCompleted: Int = 0,
+    val cachedFooterDevelopedBy: String = "",
+    val cachedFooterPoweredBy: String = "",
+    val cachedFooterDirectedBy: String = "",
+    val cachedCreditsTypewriterEnabled: Boolean = true,
+    val cachedCreditsPlacements: List<String> = listOf("ALL")
 )
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -104,7 +109,16 @@ class UserPreferencesRepository(private val context: Context) {
                 pomodoroIsRunning = prefs[KEY_POMODORO_IS_RUNNING] ?: false,
                 pomodoroIsFocusPhase = prefs[KEY_POMODORO_IS_FOCUS_PHASE] ?: true,
                 pomodoroEndAtMillis = prefs[KEY_POMODORO_END_AT_MILLIS] ?: 0L,
-                pomodoroSessionsCompleted = prefs[KEY_POMODORO_SESSIONS_COMPLETED] ?: 0
+                pomodoroSessionsCompleted = prefs[KEY_POMODORO_SESSIONS_COMPLETED] ?: 0,
+                cachedFooterDevelopedBy = prefs[KEY_CREDITS_DEV] ?: "",
+                cachedFooterPoweredBy = prefs[KEY_CREDITS_PWR] ?: "",
+                cachedFooterDirectedBy = prefs[KEY_CREDITS_DIR] ?: "",
+                cachedCreditsTypewriterEnabled = prefs[KEY_CREDITS_TYPEWRITER] ?: true,
+                cachedCreditsPlacements = (prefs[KEY_CREDITS_PLACEMENTS] ?: "ALL")
+                    .split(",")
+                    .map { it.trim().uppercase() }
+                    .filter { it.isNotBlank() }
+                    .ifEmpty { listOf("NONE") }
             )
         }
 
@@ -234,6 +248,28 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveCachedCredits(
+        developedBy: String,
+        poweredBy: String,
+        directedBy: String,
+        typewriterEnabled: Boolean,
+        placements: List<String>
+    ) {
+        val cleanPlacements = placements
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("NONE") }
+            .joinToString(",")
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_CREDITS_DEV] = developedBy.trim().take(120)
+            prefs[KEY_CREDITS_PWR] = poweredBy.trim().take(120)
+            prefs[KEY_CREDITS_DIR] = directedBy.trim().take(120)
+            prefs[KEY_CREDITS_TYPEWRITER] = typewriterEnabled
+            prefs[KEY_CREDITS_PLACEMENTS] = cleanPlacements
+        }
+    }
+
     private companion object {
         val KEY_LANGUAGE = stringPreferencesKey("app_language")
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
@@ -258,5 +294,10 @@ class UserPreferencesRepository(private val context: Context) {
         val KEY_POMODORO_IS_FOCUS_PHASE = booleanPreferencesKey("pomodoro_is_focus_phase")
         val KEY_POMODORO_END_AT_MILLIS = longPreferencesKey("pomodoro_end_at_millis")
         val KEY_POMODORO_SESSIONS_COMPLETED = intPreferencesKey("pomodoro_sessions_completed")
+        val KEY_CREDITS_DEV = stringPreferencesKey("cached_credits_dev")
+        val KEY_CREDITS_PWR = stringPreferencesKey("cached_credits_pwr")
+        val KEY_CREDITS_DIR = stringPreferencesKey("cached_credits_dir")
+        val KEY_CREDITS_TYPEWRITER = booleanPreferencesKey("cached_credits_typewriter")
+        val KEY_CREDITS_PLACEMENTS = stringPreferencesKey("cached_credits_placements")
     }
 }

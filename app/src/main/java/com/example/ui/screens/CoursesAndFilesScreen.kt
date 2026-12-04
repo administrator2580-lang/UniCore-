@@ -102,11 +102,13 @@ import com.example.data.model.DriveSyncedFile
 import com.example.data.model.MaterialType
 import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
+import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
 import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
+import com.example.ui.components.UniCoreCreditsBanner
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.InAppFilePreview
 import com.example.ui.viewmodel.UiState
@@ -122,6 +124,7 @@ fun CoursesScreen(
     driveFoldersState: UiState<List<DriveFolderLink>>,
     driveFilesState: UiState<List<DriveSyncedFile>>,
     filesState: UiState<List<VerifiedFileRecord>> = UiState.Success(emptyList()),
+    systemSettings: SystemSettings = SystemSettings(),
     isDriveRefreshing: Boolean,
     downloadedDriveFileIds: Set<String> = emptySet(),
     downloadingOfflineIds: Set<String> = emptySet(),
@@ -477,7 +480,7 @@ fun CoursesScreen(
             (isSuperAdmin && driveFilesState is UiState.Error)
 
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -581,6 +584,16 @@ fun CoursesScreen(
                             )
                         }
                     }
+                }
+            }
+
+            if (systemSettings.showsCreditsAt("COURSES")) {
+                item(key = "courses_credits") {
+                    UniCoreCreditsBanner(
+                        settings = systemSettings,
+                        placement = "COURSES",
+                        animateTypewriterOnce = false
+                    )
                 }
             }
         }

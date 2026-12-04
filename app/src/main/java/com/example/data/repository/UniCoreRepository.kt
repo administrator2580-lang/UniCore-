@@ -58,6 +58,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 
 class UniCoreRepository(
     private val db: FirebaseFirestore,
@@ -1866,9 +1867,7 @@ class UniCoreRepository(
             val safeSection = section?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: "ALL"
             val docRef = db.collection("lectures").document()
             docPath = docRef.path
-            val roomName = "unicore-${docRef.id.take(18)}-${System.currentTimeMillis().toString(36)}"
-                .replace(Regex("[^a-zA-Z0-9_-]"), "-")
-                .take(80)
+            val roomName = generateSafeJitsiRoomName(docRef.id)
             val statusStr = if (goLiveNow) LectureStatus.LIVE.raw else LectureStatus.SCHEDULED.raw
 
             val payload = mutableMapOf<String, Any>(
@@ -1925,6 +1924,16 @@ class UniCoreRepository(
         }
     }
 
+    private fun generateSafeJitsiRoomName(seed: String = ""): String {
+        val randomChunk = UUID.randomUUID().toString().replace("-", "").take(12).lowercase(Locale.ROOT)
+        val timeChunk = System.currentTimeMillis().toString(36).lowercase(Locale.ROOT)
+        val safeSeed = seed.replace(Regex("[^a-zA-Z0-9]"), "").take(8).lowercase(Locale.ROOT)
+        return listOf("unicore", safeSeed, randomChunk, timeChunk)
+            .filter { it.isNotBlank() }
+            .joinToString("-")
+            .take(64)
+    }
+
     suspend fun updateLectureStatus(
         lecture: Lecture,
         newStatus: LectureStatus,
@@ -1933,12 +1942,18 @@ class UniCoreRepository(
         val docPath = "lectures/${lecture.id}"
         return try {
             requireUserId()
-            db.collection("lectures").document(lecture.id).update(
-                mapOf(
-                    "status" to newStatus.raw,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val needsFreshRoom = newStatus == LectureStatus.LIVE && (
+                lecture.lectureStatus == LectureStatus.ENDED ||
+                    !lecture.roomName.matches(Regex("^[a-zA-Z0-9\\-]{8,100}$"))
                 )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus.raw,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (needsFreshRoom) {
+                updates["roomName"] = generateSafeJitsiRoomName(lecture.id)
+            }
+            db.collection("lectures").document(lecture.id).update(updates).await()
             governance.logAuditEvent(
                 action = "LECTURE_STATUS_CHANGED",
                 severity = AuditSeverity.INFO,
@@ -1960,6 +1975,36 @@ class UniCoreRepository(
                 )
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun regenerateLectureRoom(
+        lecture: Lecture,
+        governance: UniCoreGovernanceRepository
+    ): Result<String> {
+        val docPath = "lectures/${lecture.id}"
+        return try {
+            requireUserId()
+            val newRoom = generateSafeJitsiRoomName(lecture.id)
+            db.collection("lectures").document(lecture.id).update(
+                mapOf(
+                    "roomName" to newRoom,
+                    "status" to LectureStatus.LIVE.raw,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            governance.logAuditEvent(
+                action = "LECTURE_ROOM_RESTARTED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Restarted Jitsi room for '${lecture.title}' ($newRoom)."
+            )
+            Result.success(newRoom)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

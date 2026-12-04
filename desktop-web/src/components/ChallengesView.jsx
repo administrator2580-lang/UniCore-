@@ -19,6 +19,7 @@ export default function ChallengesView({
   onStartPomodoro,
   onPausePomodoro,
   onResetPomodoro,
+  onQuizActiveChange,
   onShowToast
 }) {
   const [subTab, setSubTab] = useState('CHALLENGE_12H');
@@ -38,7 +39,10 @@ export default function ChallengesView({
             <button
               type="button"
               className={`m3-chip ${subTab === 'CHALLENGE_12H' ? 'selected' : ''}`}
-              onClick={() => setSubTab('CHALLENGE_12H')}
+              onClick={() => {
+                setSubTab('CHALLENGE_12H');
+                onQuizActiveChange?.(false);
+              }}
             >
               <Flame size={15} />
               <span>{strings.challengeModeTitle}</span>
@@ -78,6 +82,7 @@ export default function ChallengesView({
           courses={courses}
           quizzes={quizzes}
           attempts={attempts}
+          onQuizActiveChange={onQuizActiveChange}
           onShowToast={onShowToast}
         />
       )}

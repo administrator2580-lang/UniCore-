@@ -1,18 +1,54 @@
-import React from 'react';
-import { LogOut, Radio, ShieldCheck, Video } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Info, LogOut, Radio, RefreshCw, RotateCcw, ShieldCheck, Video, X } from 'lucide-react';
+
+let jitsiScriptPromise = null;
+
+function ensureJitsiExternalApiLoaded() {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if (window.JitsiMeetExternalAPI) return Promise.resolve(window.JitsiMeetExternalAPI);
+  if (jitsiScriptPromise) return jitsiScriptPromise;
+
+  jitsiScriptPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://meet.jit.si/external_api.js';
+    script.async = true;
+    script.onload = () => {
+      if (window.JitsiMeetExternalAPI) resolve(window.JitsiMeetExternalAPI);
+      else reject(new Error('Jitsi External API unavailable'));
+    };
+    script.onerror = () => {
+      jitsiScriptPromise = null;
+      reject(new Error('Failed to load Jitsi External API'));
+    };
+    document.head.appendChild(script);
+  });
+  return jitsiScriptPromise;
+}
 
 export default function LiveLectureModal({
   lecture,
   userProfile,
   userRole,
   strings,
+  canRestartRoom = false,
+  onRestartRoom,
   onLeave
 }) {
-  if (!lecture) return null;
+  const containerRef = useRef(null);
+  const apiRef = useRef(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [useIframeFallback, setUseIframeFallback] = useState(false);
+  const [showWaitingNotice, setShowWaitingNotice] = useState(true);
+  const [restarting, setRestarting] = useState(false);
 
-  const safeRoom = String(lecture.roomName || lecture.id || 'unicore_live')
-    .replace(/[^a-zA-Z0-9_-]/g, '')
-    .slice(0, 80) || 'unicore_live';
+  const safeRoom = useMemo(() => {
+    const raw = String(lecture?.roomName || lecture?.id || 'unicore-live')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    return raw.length >= 6 ? raw : `unicore-live-${raw || 'room'}`;
+  }, [lecture?.roomName, lecture?.id]);
 
   const displayName = String(userProfile?.displayName || 'UniCore User').trim() || 'UniCore User';
   const roleLabel =
@@ -23,34 +59,147 @@ export default function LiveLectureModal({
         : userRole === 'DOCTOR'
           ? strings.roleDoctor
           : strings.roleStudent;
+  const fullParticipantName = `${displayName} (${roleLabel})`;
+  const startMuted = userRole === 'STUDENT';
 
-  const startMuted = userRole === 'STUDENT' ? 'true' : 'false';
+  useEffect(() => {
+    setShowWaitingNotice(true);
+  }, [safeRoom, reloadNonce]);
+
+  useEffect(() => {
+    if (!lecture) return undefined;
+    let cancelled = false;
+    setUseIframeFallback(false);
+
+    if (apiRef.current) {
+      try {
+        apiRef.current.dispose();
+      } catch {
+        // Ignore cleanup errors
+      }
+      apiRef.current = null;
+    }
+
+    ensureJitsiExternalApiLoaded()
+      .then((JitsiMeetExternalAPI) => {
+        if (cancelled || !containerRef.current) return;
+        containerRef.current.innerHTML = '';
+        const api = new JitsiMeetExternalAPI('meet.jit.si', {
+          roomName: safeRoom,
+          parentNode: containerRef.current,
+          width: '100%',
+          height: '100%',
+          userInfo: {
+            displayName: fullParticipantName
+          },
+          configOverwrite: {
+            prejoinPageEnabled: false,
+            prejoinConfig: { enabled: false },
+            disableDeepLinking: true,
+            enableWelcomePage: false,
+            enableLobbyChat: false,
+            requireDisplayName: false,
+            startWithAudioMuted: startMuted,
+            disableModeratorIndicator: false,
+            disableThirdPartyRequests: true
+          },
+          interfaceConfigOverwrite: {
+            SHOW_JITSI_WATERMARK: false,
+            SHOW_WATERMARK_FOR_GUESTS: false,
+            SHOW_BRAND_WATERMARK: false,
+            MOBILE_APP_PROMO: false,
+            HIDE_INVITE_MORE_HEADER: true
+          }
+        });
+        apiRef.current = api;
+        api.addListener('videoConferenceJoined', () => {
+          if (!cancelled) setShowWaitingNotice(false);
+        });
+        api.addListener('readyToClose', () => {
+          if (!cancelled) onLeave?.();
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setUseIframeFallback(true);
+      });
+
+    return () => {
+      cancelled = true;
+      if (apiRef.current) {
+        try {
+          apiRef.current.dispose();
+        } catch {
+          // Ignore cleanup errors
+        }
+        apiRef.current = null;
+      }
+    };
+  }, [lecture?.id, safeRoom, reloadNonce, fullParticipantName, startMuted, onLeave]);
+
+  if (!lecture) return null;
+
   const jitsiHash = [
-    `userInfo.displayName="${encodeURIComponent(displayName)}"`,
+    `userInfo.displayName="${encodeURIComponent(fullParticipantName)}"`,
     'config.prejoinPageEnabled=false',
+    'config.prejoinConfig.enabled=false',
     'config.disableDeepLinking=true',
-    `config.startWithAudioMuted=${startMuted}`,
+    'config.enableWelcomePage=false',
+    'config.enableLobbyChat=false',
+    'config.requireDisplayName=false',
+    `config.startWithAudioMuted=${startMuted ? 'true' : 'false'}`,
     'interfaceConfig.SHOW_JITSI_WATERMARK=false',
-    'interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false'
+    'interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false',
+    'interfaceConfig.MOBILE_APP_PROMO=false',
+    'interfaceConfig.HIDE_INVITE_MORE_HEADER=true'
   ].join('&');
 
   const jitsiSrc = `https://meet.jit.si/${safeRoom}#${jitsiHash}`;
+  const isHost = userRole !== 'STUDENT';
+
+  const handleRestart = async () => {
+    if (!onRestartRoom || restarting) return;
+    setRestarting(true);
+    try {
+      await onRestartRoom(lecture);
+      setReloadNonce((n) => n + 1);
+    } finally {
+      setRestarting(false);
+    }
+  };
 
   return (
     <div className="live-lecture-overlay" role="dialog" aria-modal="true" aria-label={lecture.title}>
       <div className="live-lecture-header">
         <div className="row-gap" style={{ minWidth: 0, flexWrap: 'wrap' }}>
-          <span className="pill" style={{ background: 'rgba(239,68,68,0.18)', color: '#FCA5A5', border: '1px solid rgba(239,68,68,0.5)' }}>
+          <span
+            className="pill"
+            style={{
+              background: 'rgba(239,68,68,0.18)',
+              color: '#FCA5A5',
+              border: '1px solid rgba(239,68,68,0.5)'
+            }}
+          >
             <span className="live-dot-pulse" />
             <span>{strings.lectureStatusLive}</span>
           </span>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 800, fontSize: '1rem', color: '#FFFFFF', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div
+              style={{
+                fontWeight: 800,
+                fontSize: '1rem',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
               <Video size={16} style={{ color: '#FBBF24' }} />
               <span>{lecture.title}</span>
             </div>
             <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.72)' }}>
-              {[lecture.courseName, lecture.doctorName, lecture.year !== 'ALL' ? lecture.year : null].filter(Boolean).join(' • ')}
+              {[lecture.courseName, lecture.doctorName, lecture.year !== 'ALL' ? lecture.year : null]
+                .filter(Boolean)
+                .join(' • ')}
             </div>
           </div>
         </div>
@@ -58,12 +207,33 @@ export default function LiveLectureModal({
         <div className="row-gap" style={{ flexWrap: 'wrap' }}>
           <span className="pill pill-primary">
             <ShieldCheck size={14} />
-            <span>{displayName} ({roleLabel})</span>
+            <span>{fullParticipantName}</span>
           </span>
           <span className="pill pill-secondary" title={safeRoom}>
             <Radio size={13} />
             <span>{safeRoom}</span>
           </span>
+          <button
+            type="button"
+            className="btn btn-outlined"
+            style={{ minHeight: '40px', padding: '6px 12px', borderRadius: '12px', color: '#FDE68A' }}
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            <RefreshCw size={15} />
+            <span>{strings.retryRoomAction}</span>
+          </button>
+          {canRestartRoom && onRestartRoom ? (
+            <button
+              type="button"
+              className="btn btn-tonal"
+              disabled={restarting}
+              style={{ minHeight: '40px', padding: '6px 12px', borderRadius: '12px' }}
+              onClick={handleRestart}
+            >
+              {restarting ? <span className="spinner" /> : <RotateCcw size={15} />}
+              <span>{strings.restartRoomAction}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn"
@@ -82,15 +252,41 @@ export default function LiveLectureModal({
         </div>
       </div>
 
+      {showWaitingNotice ? (
+        <div className="live-waiting-banner">
+          <div className="row-gap" style={{ flex: 1, minWidth: '220px' }}>
+            <Info size={16} style={{ color: '#F59E0B', flexShrink: 0 }} />
+            <span>{isHost ? strings.jitsiWaitingHostNote : strings.jitsiWaitingStudentNote}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: '32px', height: '32px', color: '#FDE68A' }}
+            onClick={() => setShowWaitingNotice(false)}
+            aria-label={strings.cancelAction}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      ) : null}
+
       <div className="live-lecture-frame-wrap">
-        <iframe
-          key={safeRoom}
-          src={jitsiSrc}
-          className="live-lecture-iframe"
-          title={lecture.title || 'UniCore Live Lecture'}
-          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
-          allowFullScreen
-        />
+        {useIframeFallback ? (
+          <iframe
+            key={`${safeRoom}-${reloadNonce}`}
+            src={jitsiSrc}
+            className="live-lecture-iframe"
+            title={lecture.title || 'UniCore Live Lecture'}
+            allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
+            allowFullScreen
+          />
+        ) : (
+          <div
+            ref={containerRef}
+            key={`${safeRoom}-${reloadNonce}`}
+            style={{ width: '100%', height: '100%' }}
+          />
+        )}
       </div>
     </div>
   );

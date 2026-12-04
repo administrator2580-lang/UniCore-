@@ -129,12 +129,24 @@ data class SystemSettings(
     val tutorialVideoTitle: String? = null,
     val pomodoroFocusMinutes: Long = 25L,
     val pomodoroBreakMinutes: Long = 5L,
+    val footerDevelopedBy: String? = null,
     val footerPoweredBy: String? = null,
     val footerDirectedBy: String? = null,
+    val creditsTypewriterEnabled: Boolean = true,
+    val creditsPlacements: List<String> = listOf("ALL"),
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun showsCreditsAt(placement: String): Boolean {
+        val target = placement.trim().uppercase()
+        if (target.isBlank()) return false
+        val normalized = creditsPlacements.map { it.trim().uppercase() }.filter { it.isNotBlank() }
+        if (normalized.isEmpty()) return false
+        if ("NONE" in normalized) return false
+        return "ALL" in normalized || target in normalized
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

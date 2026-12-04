@@ -8,6 +8,8 @@ val MidnightSurface = Color(0xFF0E0C1D)
 val MidnightIndigo = Color(0xFF121024)
 val ElevatedSlate = Color(0xFF18152E)
 val ElevatedSlateHigh = Color(0xFF211C3D)
+val SleekDarkCard = Color(0xFF13172A)
+val SleekDarkBorder = Color(0x33F59E0B)
 val DeepVioletCard = Color(0xFF2A1952)
 val DeepVioletGlow = Color(0xFF3A2073)
 

@@ -344,6 +344,23 @@ interface UniCoreStrings {
     val livePillLabel: String
     val viewAllLabel: String
     val roleSuperAdminOnlyNote: String
+    val lecturesStatLabel: String
+    val welcomeGreetingPrefix: String
+    val menuSettingsLabel: String
+    val footerDevelopedByLabel: String
+    val creditsTypewriterLabel: String
+    val creditsPlacementsLabel: String
+    val placementAllLabel: String
+    val placementLoginLabel: String
+    val placementHomeLabel: String
+    val placementCoursesLabel: String
+    val placementChallengesLabel: String
+    val placementProfileLabel: String
+    val placementNoneLabel: String
+    val retryRoomAction: String
+    val restartRoomAction: String
+    val jitsiWaitingStudentNote: String
+    val jitsiWaitingHostNote: String
 }
 
 @Immutable
@@ -685,6 +702,23 @@ object EnglishStrings : UniCoreStrings {
     override val livePillLabel = "LIVE"
     override val viewAllLabel = "View All"
     override val roleSuperAdminOnlyNote = "Role assignment is restricted exclusively to Super Admin."
+    override val lecturesStatLabel = "Lectures"
+    override val welcomeGreetingPrefix = "Welcome"
+    override val menuSettingsLabel = "Menu & Settings"
+    override val footerDevelopedByLabel = "Footer: Developed By"
+    override val creditsTypewriterLabel = "Startup Typewriter Animation (Login)"
+    override val creditsPlacementsLabel = "Credits Display Screens"
+    override val placementAllLabel = "All Screens"
+    override val placementLoginLabel = "Login"
+    override val placementHomeLabel = "Home"
+    override val placementCoursesLabel = "Courses"
+    override val placementChallengesLabel = "Challenges"
+    override val placementProfileLabel = "Profile"
+    override val placementNoneLabel = "Hidden"
+    override val retryRoomAction = "Retry / Refresh"
+    override val restartRoomAction = "Restart Room"
+    override val jitsiWaitingStudentNote = "Waiting for the Doctor/Moderator to start the conference. If Jitsi pauses for moderator arrival, stay here or tap Retry / Refresh."
+    override val jitsiWaitingHostNote = "You are Host/Moderator. If Jitsi asks for moderator log-in or stalls, tap Restart Room to launch a fresh room for everyone."
 }
 
 @Immutable
@@ -1026,6 +1060,23 @@ object ArabicStrings : UniCoreStrings {
     override val livePillLabel = "LIVE"
     override val viewAllLabel = "عرض الكل"
     override val roleSuperAdminOnlyNote = "تعيين وتعديل الصلاحيات مخصص للسوبر أدمن فقط."
+    override val lecturesStatLabel = "المحاضرات"
+    override val welcomeGreetingPrefix = "مرحباً"
+    override val menuSettingsLabel = "القائمة والإعدادات"
+    override val footerDevelopedByLabel = "تذييل: Developed By"
+    override val creditsTypewriterLabel = "تأثير الكتابة التلقائية عند فتح التطبيق"
+    override val creditsPlacementsLabel = "أماكن ظهور الحقوق"
+    override val placementAllLabel = "كل الشاشات"
+    override val placementLoginLabel = "الدخول"
+    override val placementHomeLabel = "الرئيسية"
+    override val placementCoursesLabel = "المقررات"
+    override val placementChallengesLabel = "التحديات"
+    override val placementProfileLabel = "الملف الشخصي"
+    override val placementNoneLabel = "إخفاء"
+    override val retryRoomAction = "إعادة المحاولة"
+    override val restartRoomAction = "تجديد الغرفة"
+    override val jitsiWaitingStudentNote = "في انتظار بدء البث من الدكتور أو المشرف. إذا ظهرت شاشة انتظار المشرف من Jitsi يمكنك الانتظار أو الضغط على إعادة المحاولة."
+    override val jitsiWaitingHostNote = "أنت مضيف المحاضرة. إذا طلب خادم Jitsi تسجيل دخول المشرف أو علقت الجلسة اضغط «تجديد الغرفة» لفتح غرفة جديدة للجميع فوراً."
 }
 
 fun stringsFor(language: AppLanguage): UniCoreStrings = when (language) {

@@ -7,27 +7,28 @@ import {
   ClipboardList,
   Clock,
   FolderKanban,
-  GraduationCap,
   Home,
   LogOut,
+  Menu,
   MessageSquare,
-  Moon,
   School,
+  Settings,
   Sparkles,
-  Sun,
-  SunMoon,
   Trophy,
   User,
   Users
 } from 'lucide-react';
 import { getFirebaseClients, signOutUnified } from './firebase/config';
 import {
+  DEFAULT_SYSTEM_SETTINGS,
   ensureUserSessionProfile,
+  getCachedPublicSystemSettings,
   getCachedUserRole,
   matchesNotificationScope,
   matchesStudentScope,
   normalizeUserRole,
   recordLectureAttendance,
+  regenerateLectureRoom,
   subscribeAssignments,
   subscribeAssignmentSubmissions,
   subscribeAuditLogs,
@@ -66,7 +67,8 @@ import AccountConsoleView from './components/AccountConsoleView';
 import ChatView from './components/ChatView';
 import NotificationsDrawer from './components/NotificationsDrawer';
 import StudentsDirectoryView from './components/StudentsDirectoryView';
-import { UniCoreEmblem, UniCoreWordmark } from './components/UniCoreLogo';
+import CreditsBanner from './components/CreditsBanner';
+import { UniCoreEmblem } from './components/UniCoreLogo';
 
 const PREFS_KEY = 'unicore_prefs_v1';
 const POMODORO_KEY = 'unicore_pomodoro_v1';
@@ -231,7 +233,6 @@ export default function App() {
           strings={strings}
           prefs={prefs}
           setPrefs={setPrefs}
-          onCycleTheme={cycleTheme}
           onShowToast={setToast}
         />
       )}
@@ -252,7 +253,6 @@ function AuthenticatedShell({
   strings,
   prefs,
   setPrefs,
-  onCycleTheme,
   onShowToast
 }) {
   const { auth, db } = clients;
@@ -261,20 +261,16 @@ function AuthenticatedShell({
 
   const [tab, setTab] = useState('HOME');
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showTopMenu, setShowTopMenu] = useState(false);
+  const [isTakingQuiz, setIsTakingQuiz] = useState(false);
   const [showPlacementModal, setShowPlacementModal] = useState(false);
 
   const [userRole, setUserRole] = useState(() => normalizeUserRole(getCachedUserRole(uid) || 'STUDENT'));
   const [userProfile, setUserProfile] = useState(null);
-  const [systemSettings, setSystemSettings] = useState({
-    dailyAiLimitPerUser: 20,
-    dailyWriteLimitPerUser: 100,
-    aiEnabled: true,
-    zeroCostLockActive: false,
-    pomodoroFocusMinutes: 25,
-    pomodoroBreakMinutes: 5,
-    footerPoweredBy: 'Powered by UniCore',
-    footerDirectedBy: 'Faculty Engineering Team'
-  });
+  const [systemSettings, setSystemSettings] = useState(() => ({
+    ...DEFAULT_SYSTEM_SETTINGS,
+    ...getCachedPublicSystemSettings()
+  }));
   const [courses, setCourses] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [assignments, setAssignments] = useState([]);
@@ -735,8 +731,13 @@ function AuthenticatedShell({
     if (!updated || updated.status === 'ended') {
       setActiveLecture(null);
       onShowToast(strings.lectureEndedToast);
+    } else if (
+      updated.roomName !== activeLecture.roomName ||
+      updated.status !== activeLecture.status
+    ) {
+      setActiveLecture(updated);
     }
-  }, [lectures, activeLecture?.id, strings.lectureEndedToast]);
+  }, [lectures, activeLecture, strings.lectureEndedToast, onShowToast]);
 
   const handleStartPomodoro = () => {
     setPomodoroState((prev) => {
@@ -903,112 +904,124 @@ function AuthenticatedShell({
     return String(parts[0] || 'U').slice(0, 2).toUpperCase();
   }, [userProfile?.displayName, currentUser?.displayName]);
 
+  const firstName = useMemo(() => {
+    const raw = String(userProfile?.displayName || currentUser?.displayName || '').trim();
+    return raw.split(/\s+/)[0] || strings.appName;
+  }, [userProfile?.displayName, currentUser?.displayName, strings.appName]);
+
+  const menuDestinations = [
+    { id: 'ACCOUNT', label: strings.navProfile, icon: Settings },
+    { id: 'DUE', label: strings.navDue, icon: ClipboardList },
+    { id: 'CAMPUS', label: strings.navCampus, icon: CalendarDays },
+    { id: 'CHAT', label: strings.navChat, icon: MessageSquare },
+    ...(userRole !== 'STUDENT' ? [{ id: 'STUDENTS', label: strings.navStudents, icon: Users }] : []),
+    { id: 'AI_TUTOR', label: strings.navTutor, icon: Sparkles },
+    { id: 'VAULT', label: strings.navFiles, icon: FolderKanban }
+  ];
+
   return (
     <div className="unicore-app-shell">
       <header className="unicore-topbar">
-        <div className="topbar-brand">
+        <div className="topbar-brand" style={{ minWidth: 0, flex: 1 }}>
           <button
             type="button"
             className="top-action-circle"
-            onClick={() => setTab('ACCOUNT')}
+            onClick={() => {
+              setShowTopMenu(false);
+              setTab('ACCOUNT');
+            }}
             title={strings.navProfile}
             style={{
               background: 'linear-gradient(135deg, var(--violet-card), var(--surface-elevated))',
-              borderColor: 'rgba(245, 158, 11, 0.72)',
+              borderColor: 'rgba(245, 158, 11, 0.45)',
               color: 'var(--amber)',
               fontWeight: 800,
-              fontSize: '0.82rem'
+              fontSize: '0.82rem',
+              flexShrink: 0
             }}
           >
             {userInitials}
           </button>
           <UniCoreEmblem size={32} showHalo={false} />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-            <UniCoreWordmark size="sm" />
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-              {roleLabel}
-            </span>
-          </div>
-          {(userProfile?.academicYear || userProfile?.sectionName) ? (
-            userRole === 'STUDENT' && userProfile?.placementCompleted ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span
-                className="pill pill-secondary"
-                style={{ minHeight: '28px', padding: '4px 10px', fontSize: '0.76rem' }}
+                style={{
+                  fontWeight: 800,
+                  fontSize: '0.96rem',
+                  color: 'var(--text-primary)',
+                  whiteSpace: 'nowrap'
+                }}
               >
-                <GraduationCap size={13} />
-                <span>
-                  {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
-                </span>
+                {`${strings.welcomeGreetingPrefix} ${firstName}`}
               </span>
-            ) : (
-              <button
-                type="button"
-                className="m3-chip"
-                style={{ minHeight: '30px', padding: '4px 10px', fontSize: '0.76rem' }}
-                onClick={() => setShowPlacementModal(true)}
+              <span className="topbar-role-pill">{roleLabel}</span>
+            </div>
+            {(userProfile?.academicYear || userProfile?.sectionName) ? (
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  color: 'var(--text-secondary)',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis'
+                }}
               >
-                <GraduationCap size={13} />
-                <span>
-                  {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
-                </span>
-              </button>
-            )
-          ) : null}
+                {[userProfile.academicYear, userProfile.sectionName].filter(Boolean).join(' • ')}
+              </span>
+            ) : null}
+          </div>
         </div>
 
-        <div className="topbar-actions">
+        <div className="topbar-actions" style={{ flexShrink: 0 }}>
           <button
             type="button"
             className="top-action-circle"
-            style={{ fontWeight: 800, fontSize: '0.74rem', color: 'var(--amber)' }}
-            onClick={() =>
-              setPrefs((p) => ({
-                ...p,
-                language: p.language === 'ARABIC' ? 'ENGLISH' : 'ARABIC'
-              }))
-            }
-            title={strings.languageLabel}
-          >
-            {strings.switchLanguageShort}
-          </button>
-
-          <button type="button" className="top-action-circle" onClick={onCycleTheme} title={strings.themeLabel}>
-            {prefs.themeMode === 'SYSTEM' ? (
-              <SunMoon size={18} />
-            ) : prefs.themeMode === 'DARK' ? (
-              <Moon size={18} />
-            ) : (
-              <Sun size={18} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="top-action-circle"
-            onClick={() => setTab('DUE')}
-            title={strings.navDue}
-          >
-            <ClipboardList size={18} />
-          </button>
-
-          <button
-            type="button"
-            className="top-action-circle"
-            onClick={() => setShowNotifications(true)}
+            onClick={() => {
+              setShowTopMenu(false);
+              setShowNotifications(true);
+            }}
             title={strings.notificationsTitle}
+            aria-label={strings.notificationsTitle}
           >
             <Bell size={18} />
             {unreadCount > 0 ? <span className="badge-dot">{unreadCount > 9 ? '9+' : unreadCount}</span> : null}
           </button>
 
-          <button
-            type="button"
-            className="top-action-circle"
-            onClick={() => setTab('ACCOUNT')}
-            title={strings.navProfile}
-          >
-            <User size={18} />
-          </button>
+          <div className="topbar-menu-wrap">
+            <button
+              type="button"
+              className="top-action-circle"
+              onClick={() => setShowTopMenu((prev) => !prev)}
+              title={strings.menuSettingsLabel}
+              aria-label={strings.menuSettingsLabel}
+            >
+              <Menu size={18} />
+            </button>
+            {showTopMenu ? (
+              <div className="topbar-menu-dropdown" role="menu">
+                {menuDestinations.map((dest) => {
+                  const DestIcon = dest.icon;
+                  return (
+                    <button
+                      key={dest.id}
+                      type="button"
+                      className="topbar-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setTab(dest.id);
+                        setShowTopMenu(false);
+                      }}
+                    >
+                      <DestIcon size={16} style={{ color: 'var(--gold)' }} />
+                      <span>{dest.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -1135,6 +1148,7 @@ function AuthenticatedShell({
                 onStartPomodoro={handleStartPomodoro}
                 onPausePomodoro={handlePausePomodoro}
                 onResetPomodoro={handleResetPomodoro}
+                onQuizActiveChange={setIsTakingQuiz}
                 onShowToast={onShowToast}
               />
             ) : null}
@@ -1224,15 +1238,19 @@ function AuthenticatedShell({
                 onShowToast={onShowToast}
               />
             ) : null}
-          </div>
-          <footer className="unicore-global-footer">
-            <span>
-              <strong>{systemSettings?.footerPoweredBy || 'Powered by UniCore'}</strong>
-            </span>
-            {systemSettings?.footerDirectedBy ? (
-              <span>• {systemSettings.footerDirectedBy}</span>
+            {tab === 'HOME' ? (
+              <CreditsBanner systemSettings={systemSettings} placement="HOME" />
             ) : null}
-          </footer>
+            {tab === 'COURSES' ? (
+              <CreditsBanner systemSettings={systemSettings} placement="COURSES" />
+            ) : null}
+            {tab === 'CHALLENGES' && !isTakingQuiz ? (
+              <CreditsBanner systemSettings={systemSettings} placement="CHALLENGES" />
+            ) : null}
+            {tab === 'ACCOUNT' ? (
+              <CreditsBanner systemSettings={systemSettings} placement="PROFILE" />
+            ) : null}
+          </div>
         </main>
       </div>
 
@@ -1303,6 +1321,15 @@ function AuthenticatedShell({
           userProfile={userProfile}
           userRole={userRole}
           strings={strings}
+          canRestartRoom={userRole !== 'STUDENT'}
+          onRestartRoom={async (lec) => {
+            try {
+              await regenerateLectureRoom(db, auth, lec);
+              onShowToast(strings.roomRestartedToast);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not restart room.'));
+            }
+          }}
           onLeave={() => setActiveLecture(null)}
         />
       ) : null}

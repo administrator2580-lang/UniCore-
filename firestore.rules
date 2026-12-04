@@ -232,8 +232,11 @@ service cloud.firestore {
         (!('tutorialVideoTitle' in data) || data.tutorialVideoTitle == null || (data.tutorialVideoTitle is string && data.tutorialVideoTitle.size() <= 120)) &&
         (!('pomodoroFocusMinutes' in data) || (data.pomodoroFocusMinutes is int && data.pomodoroFocusMinutes >= 1 && data.pomodoroFocusMinutes <= 180)) &&
         (!('pomodoroBreakMinutes' in data) || (data.pomodoroBreakMinutes is int && data.pomodoroBreakMinutes <= 60 && data.pomodoroBreakMinutes >= 1)) &&
+        (!('footerDevelopedBy' in data) || data.footerDevelopedBy == null || (data.footerDevelopedBy is string && data.footerDevelopedBy.size() <= 120)) &&
         (!('footerPoweredBy' in data) || data.footerPoweredBy == null || (data.footerPoweredBy is string && data.footerPoweredBy.size() <= 120)) &&
         (!('footerDirectedBy' in data) || data.footerDirectedBy == null || (data.footerDirectedBy is string && data.footerDirectedBy.size() <= 120)) &&
+        (!('creditsTypewriterEnabled' in data) || data.creditsTypewriterEnabled is bool) &&
+        (!('creditsPlacements' in data) || isValidStringList(data.creditsPlacements, 10)) &&
         data.updatedBy is string && isValidId(data.updatedBy) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -745,7 +748,7 @@ service cloud.firestore {
     }
 
     match /system_settings/{settingId} {
-      allow get: if isSignedIn() && isValidId(settingId);
+      allow get: if settingId == 'global' || (isSignedIn() && isValidId(settingId));
       allow list: if isSuperAdmin();
       allow create: if isSuperAdmin() &&
         isValidId(settingId) &&
@@ -757,7 +760,9 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
-          'pomodoroFocusMinutes', 'pomodoroBreakMinutes', 'footerPoweredBy', 'footerDirectedBy',
+          'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
+          'creditsTypewriterEnabled', 'creditsPlacements',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidSystemSettings(incoming());
@@ -769,7 +774,9 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'dailyAiLimitPerUser', 'dailyWriteLimitPerUser', 'maxFileUploadBytes',
           'aiEnabled', 'zeroCostLockActive', 'tutorialVideoUrl', 'tutorialVideoTitle',
-          'pomodoroFocusMinutes', 'pomodoroBreakMinutes', 'footerPoweredBy', 'footerDirectedBy',
+          'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
+          'creditsTypewriterEnabled', 'creditsPlacements',
           'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
@@ -1191,11 +1198,10 @@ service cloud.firestore {
         isValidId(lectureId) &&
         isValidLecture(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().roomName == existing().roomName &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'courseName', 'courseId', 'doctorId', 'doctorName',
           'year', 'academicYear', 'section', 'sectionName', 'departmentId', 'departmentName',
-          'scheduledAt', 'durationMinutes', 'status', 'published', 'updatedAt'
+          'scheduledAt', 'durationMinutes', 'status', 'roomName', 'published', 'updatedAt'
         ]) && (
           isSuperAdmin() || (
             incoming().doctorId == existing().doctorId && (

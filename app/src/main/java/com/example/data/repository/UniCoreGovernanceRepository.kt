@@ -68,6 +68,17 @@ class UniCoreGovernanceRepository(
         )
     }
 
+    suspend fun fetchPublicGlobalSettings(): SystemSettings? {
+        return try {
+            val snap = db.collection("system_settings").document("global").get().await()
+            snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun observeAllUsers(): Flow<List<UserProfile>> = flow {
         val uid = requireUserId()
         val path = "users"
@@ -1499,8 +1510,11 @@ class UniCoreGovernanceRepository(
         tutorialVideoTitle: String? = null,
         pomodoroFocusMinutes: Long = 25L,
         pomodoroBreakMinutes: Long = 5L,
+        footerDevelopedBy: String? = null,
         footerPoweredBy: String? = null,
-        footerDirectedBy: String? = null
+        footerDirectedBy: String? = null,
+        creditsTypewriterEnabled: Boolean = true,
+        creditsPlacements: List<String> = listOf("ALL")
     ): Result<Unit> {
         val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -1509,6 +1523,9 @@ class UniCoreGovernanceRepository(
         if (!tutorialVideoTitle.isNullOrBlank() && InputValidator.containsInjectionPayload(tutorialVideoTitle)) {
             return Result.failure(UserValidationException("Tutorial title contains disallowed characters."))
         }
+        if (!footerDevelopedBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerDevelopedBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
         if (!footerPoweredBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerPoweredBy)) {
             return Result.failure(UserValidationException("Footer text contains disallowed characters."))
         }
@@ -1516,8 +1533,16 @@ class UniCoreGovernanceRepository(
             return Result.failure(UserValidationException("Footer text contains disallowed characters."))
         }
         val cleanTutorialTitle = tutorialVideoTitle?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanDevelopedBy = footerDevelopedBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
         val cleanPoweredBy = footerPoweredBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
         val cleanDirectedBy = footerDirectedBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val allowedPlacements = setOf("ALL", "NONE", "LOGIN", "HOME", "COURSES", "CHALLENGES", "PROFILE")
+        val cleanPlacements = creditsPlacements
+            .map { InputValidator.sanitizeText(it).trim().uppercase(Locale.ROOT) }
+            .filter { it in allowedPlacements }
+            .distinct()
+            .ifEmpty { listOf("NONE") }
+            .take(8)
         val safeFocusMins = pomodoroFocusMinutes.coerceIn(1L, 180L)
         val safeBreakMins = pomodoroBreakMinutes.coerceIn(1L, 60L)
 
@@ -1531,11 +1556,14 @@ class UniCoreGovernanceRepository(
                 "zeroCostLockActive" to zeroCostLockActive,
                 "pomodoroFocusMinutes" to safeFocusMins,
                 "pomodoroBreakMinutes" to safeBreakMins,
+                "creditsTypewriterEnabled" to creditsTypewriterEnabled,
+                "creditsPlacements" to cleanPlacements,
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             updates["tutorialVideoUrl"] = cleanTutorialUrl ?: FieldValue.delete()
             updates["tutorialVideoTitle"] = cleanTutorialTitle ?: FieldValue.delete()
+            updates["footerDevelopedBy"] = cleanDevelopedBy ?: FieldValue.delete()
             updates["footerPoweredBy"] = cleanPoweredBy ?: FieldValue.delete()
             updates["footerDirectedBy"] = cleanDirectedBy ?: FieldValue.delete()
 

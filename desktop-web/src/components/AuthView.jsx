@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Globe,
   LogIn,
@@ -6,6 +6,10 @@ import {
   Sun,
   SunMoon
 } from 'lucide-react';
+import {
+  fetchPublicSystemSettings,
+  getCachedPublicSystemSettings
+} from '../data/firestoreService';
 import {
   formatAuthError,
   getFirebaseRuntimeConfig,
@@ -15,6 +19,7 @@ import {
 } from '../firebase/config';
 /* global __UNICORE_IS_PROD__ */
 import { safeUserErrorMessage } from '../security/validators';
+import CreditsBanner from './CreditsBanner';
 import { UniCoreEmblem, UniCoreWordmark } from './UniCoreLogo';
 
 export default function AuthView({
@@ -29,6 +34,7 @@ export default function AuthView({
 }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [publicSettings, setPublicSettings] = useState(() => getCachedPublicSystemSettings());
   const [showConfigModal, setShowConfigModal] = useState(() => !clients);
   const initialCfg = getFirebaseRuntimeConfig();
   const [apiKeyInput, setApiKeyInput] = useState(initialCfg.apiKey);
@@ -37,6 +43,16 @@ export default function AuthView({
   const [dbIdInput, setDbIdInput] = useState(initialCfg.firestoreDatabaseId);
   const [appCheckTokenInput, setAppCheckTokenInput] = useState(initialCfg.appCheckDebugToken || '');
   const [webRecaptchaInput, setWebRecaptchaInput] = useState(initialCfg.webRecaptchaKey || '');
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicSystemSettings(clients?.db).then((loaded) => {
+      if (active && loaded) setPublicSettings(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [clients?.db]);
 
   const isDesktop = Boolean(window.unicoreDesktop?.isElectron);
 
@@ -151,6 +167,12 @@ export default function AuthView({
             </>
           )}
         </button>
+
+        <CreditsBanner
+          systemSettings={publicSettings}
+          placement="LOGIN"
+          animateTypewriterOnce
+        />
       </div>
 
       {showConfigModal ? (

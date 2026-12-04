@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,22 +29,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,15 +72,20 @@ import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
 import com.example.ui.components.LivePulsePill
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.AmberSpark
 import com.example.ui.theme.GoldGlow
 import com.example.ui.theme.MidnightVoid
+import com.example.ui.theme.SleekDarkCard
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun LiveLectureWebViewScreen(
     lecture: Lecture,
     userName: String,
     userRole: UserRole,
+    canRestartRoom: Boolean = false,
+    onRestartRoom: (Lecture) -> Unit = {},
     onLeave: () -> Unit
 ) {
     val context = LocalContext.current
@@ -77,6 +93,8 @@ fun LiveLectureWebViewScreen(
     val isAr = strings.language == AppLanguage.ARABIC
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var showNoticeBanner by remember { mutableStateOf(true) }
 
     fun hasMediaPermissions(): Boolean {
         val cam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -104,7 +122,7 @@ fun LiveLectureWebViewScreen(
         }
     }
 
-    fun cleanupAndLeave() {
+    fun cleanupWebView() {
         webViewRef?.let { wv ->
             runCatching {
                 wv.stopLoading()
@@ -115,33 +133,25 @@ fun LiveLectureWebViewScreen(
             }
         }
         webViewRef = null
+    }
+
+    fun cleanupAndLeave() {
+        cleanupWebView()
         onLeave()
     }
 
-    DisposableEffect(lecture.id) {
+    DisposableEffect(lecture.id, lecture.roomName, reloadNonce) {
         onDispose {
-            webViewRef?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.onPause()
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
-            }
-            webViewRef = null
+            cleanupWebView()
         }
     }
 
     BackHandler { cleanupAndLeave() }
 
     val safeRoom = lecture.roomName
-        .replace(Regex("[^A-Za-z0-9_-]"), "")
-        .ifBlank { "unicore_live_${lecture.id}" }
-    val encodedName = Uri.encode(userName.ifBlank { "UniCore User" })
-    val jitsiUrl = remember(safeRoom, encodedName) {
-        "https://meet.jit.si/$safeRoom#userInfo.displayName=\"$encodedName\"&config.prejoinPageEnabled=false&config.disableDeepLinking=true"
-    }
+        .replace(Regex("[^A-Za-z0-9-]"), "-")
+        .trim('-')
+        .ifBlank { "unicore-live-${lecture.id.replace(Regex("[^A-Za-z0-9]"), "")}" }
 
     val roleLabel = when (userRole) {
         UserRole.SUPER_ADMIN -> strings.roleSuperAdmin
@@ -149,6 +159,37 @@ fun LiveLectureWebViewScreen(
         UserRole.DOCTOR -> if (isAr) "دكتور" else "Doctor"
         UserRole.STUDENT -> strings.roleStudent
     }
+
+    val cleanDisplayName = userName.trim().ifBlank { "UniCore User" }
+    val jitsiDisplayLabel = "$cleanDisplayName ($roleLabel)"
+    val encodedName = Uri.encode(jitsiDisplayLabel)
+    val startAudioMuted = userRole == UserRole.STUDENT
+
+    val jitsiUrl = remember(safeRoom, encodedName, startAudioMuted) {
+        listOf(
+            "userInfo.displayName=\"$encodedName\"",
+            "config.prejoinPageEnabled=false",
+            "config.prejoinConfig.enabled=false",
+            "config.disableDeepLinking=true",
+            "config.enableWelcomePage=false",
+            "config.enableLobbyChat=false",
+            "config.enableInsecureRoomNameWarning=false",
+            "config.requireDisplayName=false",
+            "config.startWithAudioMuted=$startAudioMuted",
+            "config.startWithVideoMuted=false",
+            "config.disableInviteFunctions=true",
+            "interfaceConfig.MOBILE_APP_PROMO=false",
+            "interfaceConfig.SHOW_JITSI_WATERMARK=false",
+            "interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false",
+            "interfaceConfig.DISABLE_JOIN_LEAVE_NOTIFICATIONS=true",
+            "interfaceConfig.HIDE_INVITE_MORE_HEADER=true"
+        ).joinToString("&", prefix = "https://meet.jit.si/$safeRoom#")
+    }
+
+    val isHost = canRestartRoom ||
+        userRole == UserRole.SUPER_ADMIN ||
+        userRole == UserRole.ADMIN ||
+        userRole == UserRole.DOCTOR
 
     Column(
         modifier = Modifier
@@ -158,62 +199,143 @@ fun LiveLectureWebViewScreen(
             .testTag("live_lecture_webview_screen")
     ) {
         Surface(
-            color = Color(0xFF0F1528),
-            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
+            color = SleekDarkCard,
+            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.24f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LivePulsePill(label = strings.livePillLabel, isLive = true)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = lecture.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LivePulsePill(label = strings.livePillLabel, isLive = true)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = lecture.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${lecture.courseName} • $jitsiDisplayLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberSpark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { cleanupAndLeave() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("leave_live_lecture_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "${lecture.courseName} • $userName ($roleLabel)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GoldGlow,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = strings.leaveClassAction,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { cleanupAndLeave() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("leave_live_lecture_button")
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            cleanupWebView()
+                            reloadNonce += 1
+                        },
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("retry_live_room_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AmberSpark, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = strings.retryRoomAction,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
+                    }
+
+                    if (isHost) {
+                        OutlinedButton(
+                            onClick = {
+                                cleanupWebView()
+                                onRestartRoom(lecture)
+                                reloadNonce += 1
+                            },
+                            border = BorderStroke(1.dp, AmberSpark.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("restart_live_room_button")
+                        ) {
+                            Icon(Icons.Default.Autorenew, contentDescription = null, tint = AmberSpark, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = strings.restartRoomAction,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberSpark
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showNoticeBanner) {
+            Surface(
+                color = Color(0xFF1A1F38),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = AmberSpark, modifier = Modifier.size(18.dp))
                     Text(
-                        text = strings.leaveClassAction,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        text = if (isHost) strings.jitsiWaitingHostNote else strings.jitsiWaitingStudentNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.weight(1f)
                     )
+                    IconButton(
+                        onClick = { showNoticeBanner = false },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
@@ -226,8 +348,8 @@ fun LiveLectureWebViewScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.5f))
+                    colors = CardDefaults.cardColors(containerColor = SleekDarkCard),
+                    border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f))
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
@@ -241,66 +363,66 @@ fun LiveLectureWebViewScreen(
                         Text(
                             text = strings.cameraMicPermissionRequired,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = Color.White
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = {
-                                    mediaPermissionLauncher.launch(
-                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                    )
-                                }
-                            ) {
-                                Text(if (isAr) "سماح بالكاميرا والمايك" else "Allow Camera & Mic")
+                        Button(
+                            onClick = {
+                                mediaPermissionLauncher.launch(
+                                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                )
                             }
+                        ) {
+                            Text(if (isAr) "سماح بالكاميرا والمايك" else "Allow Camera & Mic")
                         }
                     }
                 }
             }
         } else {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .weight(1f),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val host = request?.url?.host?.lowercase().orEmpty()
-                                return host != "meet.jit.si" && !host.endsWith(".jit.si")
-                            }
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onPermissionRequest(request: PermissionRequest?) {
-                                val req = request ?: return
-                                val originHost = req.origin?.host?.lowercase().orEmpty()
-                                if (originHost == "meet.jit.si" || originHost.endsWith(".jit.si")) {
-                                    req.grant(req.resources)
-                                } else {
-                                    req.deny()
+            key(safeRoom, reloadNonce) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val host = request?.url?.host?.lowercase().orEmpty()
+                                    return host != "meet.jit.si" && !host.endsWith(".jit.si")
                                 }
                             }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    val req = request ?: return
+                                    val originHost = req.origin?.host?.lowercase().orEmpty()
+                                    if (originHost == "meet.jit.si" || originHost.endsWith(".jit.si")) {
+                                        req.grant(req.resources)
+                                    } else {
+                                        req.deny()
+                                    }
+                                }
+                            }
+                            loadUrl(jitsiUrl)
+                            webViewRef = this
                         }
-                        loadUrl(jitsiUrl)
-                        webViewRef = this
                     }
-                }
-            )
+                )
+            }
         }
     }
 }

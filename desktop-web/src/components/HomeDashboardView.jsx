@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   BookOpen,
   CalendarDays,
+  CheckCircle2,
   ChevronRight,
   FolderKanban,
   MessageSquare,
@@ -18,6 +20,20 @@ function formatInitials(name = '') {
   const parts = String(name || 'U').trim().split(/\s+/);
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   return String(name || 'U').slice(0, 2).toUpperCase();
+}
+
+function formatScheduledTime(ms) {
+  if (!ms || !Number.isFinite(ms)) return '';
+  try {
+    return new Date(ms).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return '';
+  }
 }
 
 export default function HomeDashboardView({
@@ -61,17 +77,6 @@ export default function HomeDashboardView({
     [userProfile, courses, assignments, submissions, quizzes, attempts, lectures, lectureAttendances, nowMs]
   );
 
-  // Build trend points from graded quiz scores + overall percentage
-  const trendPoints = useMemo(() => {
-    const scores = (progress.studentAttempts || [])
-      .filter((a) => a.graded)
-      .slice(-5)
-      .map((a) => Math.max(0.15, Math.min(1, (Number(a.score) || 0) / 100)));
-    if (scores.length >= 2) return scores;
-    const base = Math.max(0.2, Math.min(0.95, progress.overallPct / 100 || 0.25));
-    return [base * 0.45, base * 0.72, base * 0.62, base];
-  }, [progress.studentAttempts, progress.overallPct]);
-
   // Combined lecture schedule: embedded live lectures first, then published schedule items, then recent courses
   const lectureEntries = useMemo(() => {
     const items = [];
@@ -84,10 +89,12 @@ export default function HomeDashboardView({
       }))
       .forEach((l) => {
         const isLive = l.status === 'live';
+        const timeStr = formatScheduledTime(Number(l.scheduledAt));
         items.push({
           id: `lec-${l.id}`,
           title: l.title,
-          speaker: [l.courseName, l.doctorName].filter(Boolean).join(' • '),
+          courseAndDoctor: [l.courseName, l.doctorName].filter(Boolean).join(' • '),
+          timeLabel: timeStr,
           isLive,
           sortOrder: isLive ? 0 : 1,
           onClick: () => {
@@ -106,7 +113,8 @@ export default function HomeDashboardView({
         items.push({
           id: `sched-${s.id}`,
           title: s.title,
-          speaker: [s.instructorName || s.locationOrMode, s.startTimeText].filter(Boolean).join(' • '),
+          courseAndDoctor: [s.instructorName, s.locationOrMode].filter(Boolean).join(' • '),
+          timeLabel: s.startTimeText || '',
           isLive: false,
           sortOrder: 2,
           onClick: () => onNavigateTab('CAMPUS')
@@ -121,7 +129,8 @@ export default function HomeDashboardView({
           items.push({
             id: `course-${c.id}`,
             title: c.title,
-            speaker: c.authorName || c.departmentName || strings.navCourses,
+            courseAndDoctor: [c.departmentName, c.authorName].filter(Boolean).join(' • ') || strings.navCourses,
+            timeLabel: c.academicYear && c.academicYear !== 'ALL' ? c.academicYear : '',
             isLive: false,
             sortOrder: 3,
             onClick: () => onNavigateTab('COURSES')
@@ -137,17 +146,9 @@ export default function HomeDashboardView({
   const roundQuestionCount = targetQuestionCount(funState.roundsCompleted || 0);
 
   // SVG Circular Progress Math
-  const radius = 40;
+  const radius = 42;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference * (1 - Math.max(0, Math.min(100, progress.overallPct)) / 100);
-
-  // Sparkline coordinates
-  const sparkCoords = trendPoints.map((v, idx) => {
-    const x = 8 + (idx / Math.max(1, trendPoints.length - 1)) * 78;
-    const y = 42 - Math.max(0, Math.min(1, v)) * 32;
-    return { x, y };
-  });
-  const sparkPath = sparkCoords.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
 
   const quickHubItems = [
     { id: 'DUE', label: strings.navDue, icon: CalendarDays },
@@ -159,134 +160,152 @@ export default function HomeDashboardView({
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Hero Split Progress Card + Stacked Counter Cards (Matching 57955.jpg) */}
-      <div className="hero-dashboard-grid">
-        <div
-          className="violet-glow-card"
-          style={{ cursor: 'pointer', justifyContent: 'space-between' }}
-          onClick={() => onNavigateTab('COURSES')}
-        >
-          <div>
-            <div style={{ fontWeight: 800, fontSize: '1.04rem', color: '#FFFFFF' }}>
-              {strings.progressCardTitle}
-            </div>
-            <div style={{ fontSize: '0.76rem', color: 'rgba(255,255,255,0.72)', marginTop: '2px' }}>
-              {strings.progressLecturesLabel}: {progress.followedLectures}/{progress.totalLectures}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {/* 1. Full-Width Progress Dashboard Hero Card (clean circular ring, no sparkline) */}
+      <div
+        className="violet-glow-card"
+        style={{ cursor: 'pointer' }}
+        onClick={() => onNavigateTab('COURSES')}
+      >
+        <div className="hero-progress-full">
+          <div style={{ position: 'relative', width: '104px', height: '104px', flexShrink: 0 }}>
+            <svg width="104" height="104" viewBox="0 0 104 104">
+              <defs>
+                <linearGradient id="hero-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#FDE047" />
+                  <stop offset="50%" stopColor="#F59E0B" />
+                  <stop offset="100%" stopColor="#FB923C" />
+                </linearGradient>
+              </defs>
+              <circle
+                cx="52"
+                cy="52"
+                r={radius}
+                fill="none"
+                stroke="rgba(255,255,255,0.12)"
+                strokeWidth="9.5"
+              />
+              <circle
+                cx="52"
+                cy="52"
+                r={radius}
+                fill="none"
+                stroke="url(#hero-ring-grad)"
+                strokeWidth="9.5"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+                transform="rotate(-90 52 52)"
+              />
+            </svg>
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '1.38rem',
+                fontWeight: 900,
+                color: '#FDE047'
+              }}
+            >
+              {progress.overallPct}%
             </div>
           </div>
 
-          <div className="row-between" style={{ alignItems: 'center', marginTop: '4px' }}>
-            <div style={{ position: 'relative', width: '98px', height: '98px', flexShrink: 0 }}>
-              <svg width="98" height="98" viewBox="0 0 98 98">
-                <defs>
-                  <linearGradient id="hero-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#FDE047" />
-                    <stop offset="50%" stopColor="#F59E0B" />
-                    <stop offset="100%" stopColor="#FB923C" />
-                  </linearGradient>
-                </defs>
-                <circle
-                  cx="49"
-                  cy="49"
-                  r={radius}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.14)"
-                  strokeWidth="9.5"
-                />
-                <circle
-                  cx="49"
-                  cy="49"
-                  r={radius}
-                  fill="none"
-                  stroke="url(#hero-ring-grad)"
-                  strokeWidth="9.5"
-                  strokeLinecap="round"
-                  strokeDasharray={circumference}
-                  strokeDashoffset={strokeDashoffset}
-                  transform="rotate(-90 49 49)"
-                  style={{ filter: 'drop-shadow(0 0 6px rgba(251, 146, 60, 0.55))' }}
-                />
-              </svg>
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: '1.28rem',
-                  fontWeight: 900,
-                  color: '#FB923C'
-                }}
-              >
-                {progress.overallPct}%
+          <div style={{ flex: 1, minWidth: '200px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: '1.12rem', color: '#FFFFFF' }}>
+                {strings.progressCardTitle}
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'rgba(255,255,255,0.76)', marginTop: '2px' }}>
+                {strings.progressDashboardSub}
               </div>
             </div>
 
-            <svg width="94" height="50" viewBox="0 0 94 50" aria-hidden="true">
-              <path
-                d={sparkPath}
-                fill="none"
-                stroke="#FB923C"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              {sparkCoords.map((pt, i) => (
-                <circle key={i} cx={pt.x} cy={pt.y} r="3.2" fill="#FB923C" stroke="#2A1952" strokeWidth="1.4" />
-              ))}
-            </svg>
+            <div className="stats-3-grid" style={{ gap: '8px' }}>
+              <div className="m3-subsurface" style={{ padding: '7px 8px', alignItems: 'center', background: 'rgba(255,255,255,0.07)', borderColor: 'rgba(245,158,11,0.18)' }}>
+                <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#FDE047' }}>
+                  {progress.followedLectures}/{progress.totalLectures}
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.74)', whiteSpace: 'nowrap' }}>
+                  {strings.lecturesStatLabel}
+                </span>
+              </div>
+              <div className="m3-subsurface" style={{ padding: '7px 8px', alignItems: 'center', background: 'rgba(255,255,255,0.07)', borderColor: 'rgba(245,158,11,0.18)' }}>
+                <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#FDE047' }}>
+                  {progress.avgQuizScorePct}%
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.74)', whiteSpace: 'nowrap' }}>
+                  {strings.avgQuizScoreLabel}
+                </span>
+              </div>
+              <div className="m3-subsurface" style={{ padding: '7px 8px', alignItems: 'center', background: 'rgba(255,255,255,0.07)', borderColor: 'rgba(245,158,11,0.18)' }}>
+                <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#FDE047' }}>
+                  {progress.overdueTasksCount}
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.74)', whiteSpace: 'nowrap' }}>
+                  {strings.overdueAssignmentsCountLabel}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <button
-            type="button"
-            className="glow-card"
-            style={{
-              textAlign: 'start',
-              cursor: 'pointer',
-              flex: 1,
-              justifyContent: 'center',
-              color: 'var(--text-primary)'
-            }}
-            onClick={() => onNavigateTab('CHALLENGES')}
-          >
-            <div style={{ fontWeight: 700, fontSize: '0.94rem', lineHeight: 1.3 }}>
-              {strings.completedQuizzesLabel}
-            </div>
-            <div style={{ fontWeight: 900, fontSize: '1.35rem', color: 'var(--orange)' }}>
-              ({progress.solvedQuizzes})
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className="glow-card"
-            style={{
-              textAlign: 'start',
-              cursor: 'pointer',
-              flex: 1,
-              justifyContent: 'center',
-              color: 'var(--text-primary)'
-            }}
-            onClick={() => onNavigateTab('DUE')}
-          >
-            <div style={{ fontWeight: 700, fontSize: '0.94rem', lineHeight: 1.3 }}>
-              {strings.assignmentsLabel}
-            </div>
-            <div style={{ fontWeight: 900, fontSize: '1.35rem', color: 'var(--orange)' }}>
-              ({progress.completedAssignments})
-            </div>
-          </button>
         </div>
       </div>
 
-      {/* Lecture Schedule Card (57955.jpg) */}
-      <div className="glow-card" style={{ gap: '14px' }}>
+      {/* 2. Balanced 3-Stat Grid: Quizzes, Assignments, Lectures */}
+      <div className="stats-3-grid">
+        <button type="button" className="stat-tile-card" onClick={() => onNavigateTab('CHALLENGES')}>
+          <span
+            className="stat-tile-icon"
+            style={{ background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.28)', color: 'var(--amber)' }}
+          >
+            <Award size={18} />
+          </span>
+          <div style={{ fontWeight: 900, fontSize: '1.3rem', color: 'var(--amber)' }}>
+            {progress.solvedQuizzes}
+          </div>
+          <div style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+            {strings.completedQuizzesLabel}
+          </div>
+        </button>
+
+        <button type="button" className="stat-tile-card" onClick={() => onNavigateTab('DUE')}>
+          <span
+            className="stat-tile-icon"
+            style={{ background: 'rgba(251, 146, 60, 0.14)', border: '1px solid rgba(251, 146, 60, 0.28)', color: 'var(--orange)' }}
+          >
+            <CheckCircle2 size={18} />
+          </span>
+          <div style={{ fontWeight: 900, fontSize: '1.3rem', color: 'var(--orange)' }}>
+            {progress.completedAssignments}
+          </div>
+          <div style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+            {strings.assignmentsLabel}
+          </div>
+        </button>
+
+        <button type="button" className="stat-tile-card" onClick={() => onNavigateTab('CAMPUS')}>
+          <span
+            className="stat-tile-icon"
+            style={{ background: 'rgba(167, 139, 250, 0.14)', border: '1px solid rgba(167, 139, 250, 0.28)', color: 'var(--tertiary)' }}
+          >
+            <Video size={18} />
+          </span>
+          <div style={{ fontWeight: 900, fontSize: '1.3rem', color: 'var(--tertiary)' }}>
+            {progress.followedLectures}/{progress.totalLectures}
+          </div>
+          <div style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+            {strings.lecturesStatLabel}
+          </div>
+        </button>
+      </div>
+
+      {/* 3. Lecture Schedule Sleek Cards */}
+      <div className="glow-card" style={{ gap: '12px' }}>
         <div className="row-between">
-          <div style={{ fontWeight: 800, fontSize: '1.08rem' }}>{strings.lectureScheduleTitle}</div>
+          <div style={{ fontWeight: 800, fontSize: '1.05rem' }}>{strings.lectureScheduleTitle}</div>
           <button
             type="button"
             className="btn btn-text"
@@ -304,44 +323,33 @@ export default function HomeDashboardView({
             <div className="muted">{strings.noScheduleTitle}</div>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {lectureEntries.map((item) => (
-              <div
-                key={item.id}
-                onClick={item.onClick}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                  cursor: 'pointer',
-                  padding: '4px 2px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+              <div key={item.id} className="lecture-row-card" onClick={item.onClick}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
                   <div
                     style={{
-                      width: '42px',
-                      height: '42px',
-                      borderRadius: '50%',
-                      background: 'linear-gradient(135deg, #2A1952, #3A2073)',
-                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      width: '40px',
+                      height: '40px',
+                      borderRadius: '12px',
+                      background: 'linear-gradient(135deg, #24194A, #1A1F38)',
+                      border: '1px solid rgba(245, 158, 11, 0.30)',
                       color: '#FDE047',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       fontWeight: 800,
-                      fontSize: '0.86rem',
+                      fontSize: '0.82rem',
                       flexShrink: 0
                     }}
                   >
-                    {formatInitials(item.speaker)}
+                    {formatInitials(item.courseAndDoctor || item.title)}
                   </div>
-                  <div style={{ minWidth: 0 }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <div
                       style={{
                         fontWeight: 700,
-                        fontSize: '0.96rem',
+                        fontSize: '0.94rem',
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis'
@@ -349,17 +357,24 @@ export default function HomeDashboardView({
                     >
                       {item.title}
                     </div>
-                    <div
-                      className="muted"
-                      style={{
-                        fontSize: '0.8rem',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis'
-                      }}
-                    >
-                      {item.speaker}
-                    </div>
+                    {item.courseAndDoctor ? (
+                      <div
+                        className="muted"
+                        style={{
+                          fontSize: '0.79rem',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis'
+                        }}
+                      >
+                        {item.courseAndDoctor}
+                      </div>
+                    ) : null}
+                    {item.timeLabel ? (
+                      <div style={{ fontSize: '0.74rem', color: 'var(--gold)', fontWeight: 600, marginTop: '2px' }}>
+                        {item.timeLabel}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
 
@@ -371,9 +386,9 @@ export default function HomeDashboardView({
                 ) : (
                   <span
                     className="pill pill-primary"
-                    style={{ fontSize: '0.74rem', border: '1px solid rgba(245, 158, 11, 0.35)' }}
+                    style={{ fontSize: '0.74rem', border: '1px solid rgba(245, 158, 11, 0.25)', whiteSpace: 'nowrap' }}
                   >
-                    {strings.upcomingBadge}
+                    {strings.lectureStatusScheduled}
                   </span>
                 )}
               </div>
@@ -382,7 +397,7 @@ export default function HomeDashboardView({
         )}
       </div>
 
-      {/* Challenge Mode 12h Countdown Card (57955.jpg) */}
+      {/* 4. Compact Challenge Mode 12h Card */}
       <div
         className="challenge-card"
         onClick={() => onNavigateTab('CHALLENGES')}
@@ -393,30 +408,30 @@ export default function HomeDashboardView({
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <div style={{ fontWeight: 800, fontSize: '1.08rem', color: '#FFFFFF' }}>
+          <div style={{ fontWeight: 800, fontSize: '1.02rem', color: '#FFFFFF' }}>
             {strings.challengeModeTitle}
           </div>
           <div
             style={{
-              fontSize: '2rem',
+              fontSize: '1.78rem',
               fontWeight: 900,
               letterSpacing: '0.03em',
-              color: '#FFFFFF',
-              lineHeight: 1.1
+              color: '#FDE047',
+              lineHeight: 1.15
             }}
           >
             {countdownText}
           </div>
-          <div style={{ fontSize: '0.78rem', color: 'rgba(253, 224, 71, 0.9)', fontWeight: 600 }}>
+          <div style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.78)', fontWeight: 600 }}>
             {isArabic
               ? `جولة متجددة كل 12 ساعة • ${roundQuestionCount} أسئلة • ${funState.totalXp || 0} XP`
               : `12h Cycle • ${roundQuestionCount} Questions • ${funState.totalXp || 0} XP`}
           </div>
         </div>
-        <GoldStopwatchSvg size={64} />
+        <GoldStopwatchSvg size={54} />
       </div>
 
-      {/* Quick-Hub Row for Secondary Destinations */}
+      {/* 5. Quick-Hub Row */}
       <div className="quick-hub-row">
         {quickHubItems.map((hub) => {
           const HubIcon = hub.icon;

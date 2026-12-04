@@ -164,6 +164,103 @@ function makeShortId(prefix) {
   return `${prefix}_${rand.slice(0, 20)}`;
 }
 
+const PUBLIC_SETTINGS_CACHE_KEY = 'unicore_public_settings_v1';
+
+export const DEFAULT_SYSTEM_SETTINGS = {
+  dailyAiLimitPerUser: 20,
+  dailyWriteLimitPerUser: 100,
+  maxFileUploadBytes: 5_242_880,
+  aiEnabled: true,
+  zeroCostLockActive: false,
+  pomodoroFocusMinutes: 25,
+  pomodoroBreakMinutes: 5,
+  footerDevelopedBy: '',
+  footerPoweredBy: 'Powered by UniCore',
+  footerDirectedBy: '',
+  creditsTypewriterEnabled: true,
+  creditsPlacements: ['ALL']
+};
+
+export function normalizeCreditsPlacements(raw) {
+  const allowed = new Set(['ALL', 'LOGIN', 'HOME', 'COURSES', 'CHALLENGES', 'PROFILE', 'NONE']);
+  const arr = Array.isArray(raw)
+    ? raw.map((v) => String(v || '').trim().toUpperCase()).filter((v) => allowed.has(v))
+    : [];
+  return arr.length > 0 ? Array.from(new Set(arr)) : ['ALL'];
+}
+
+export function getCachedPublicSystemSettings() {
+  try {
+    const raw = localStorage.getItem(PUBLIC_SETTINGS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...parsed,
+        creditsTypewriterEnabled: parsed.creditsTypewriterEnabled !== false,
+        creditsPlacements: normalizeCreditsPlacements(parsed.creditsPlacements)
+      };
+    }
+  } catch {
+    // Default below
+  }
+  return { ...DEFAULT_SYSTEM_SETTINGS };
+}
+
+function cachePublicSystemSettings(settings) {
+  try {
+    localStorage.setItem(PUBLIC_SETTINGS_CACHE_KEY, JSON.stringify({
+      footerDevelopedBy: settings?.footerDevelopedBy || '',
+      footerPoweredBy: settings?.footerPoweredBy || 'Powered by UniCore',
+      footerDirectedBy: settings?.footerDirectedBy || '',
+      creditsTypewriterEnabled: settings?.creditsTypewriterEnabled !== false,
+      creditsPlacements: normalizeCreditsPlacements(settings?.creditsPlacements)
+    }));
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function fetchPublicSystemSettings(db) {
+  const cached = getCachedPublicSystemSettings();
+  if (!db) return cached;
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'global'));
+    if (snap.exists()) {
+      const data = snap.data() || {};
+      const merged = {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...data,
+        creditsTypewriterEnabled: data.creditsTypewriterEnabled !== false,
+        creditsPlacements: normalizeCreditsPlacements(data.creditsPlacements)
+      };
+      cachePublicSystemSettings(merged);
+      return merged;
+    }
+  } catch {
+    // Return cached fallback when offline or blocked
+  }
+  return cached;
+}
+
+export function isValidJitsiRoomName(roomName) {
+  const clean = String(roomName || '').trim();
+  return clean.length >= 6 && clean.length <= 64 && /^[a-zA-Z0-9-]+$/.test(clean);
+}
+
+export function generateSafeJitsiRoomName(seed = '') {
+  const slug = String(seed || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 14);
+  const rand = crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '').toLowerCase()
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`.replace(/[^a-z0-9]/g, '');
+  const prefix = slug ? `unicore-${slug}` : 'unicore-live';
+  return `${prefix}-${rand.slice(0, 12)}`.slice(0, 48);
+}
+
 function timestampSec(ts) {
   if (!ts) return Number.MAX_SAFE_INTEGER;
   if (typeof ts.seconds === 'number') return ts.seconds;
@@ -404,18 +501,18 @@ export function subscribeUserProfile(db, uid, onData, onError) {
 export function subscribeSystemSettings(db, onData) {
   return onSnapshot(
     doc(db, 'system_settings', 'global'),
-    (snap) =>
-      onData(
-        snap.exists()
-          ? snap.data()
-          : {
-              dailyAiLimitPerUser: 20,
-              dailyWriteLimitPerUser: 100,
-              maxFileUploadBytes: 5_242_880,
-              aiEnabled: true,
-              zeroCostLockActive: false
-            }
-      ),
+    (snap) => {
+      const merged = snap.exists()
+        ? {
+            ...DEFAULT_SYSTEM_SETTINGS,
+            ...snap.data(),
+            creditsTypewriterEnabled: snap.data()?.creditsTypewriterEnabled !== false,
+            creditsPlacements: normalizeCreditsPlacements(snap.data()?.creditsPlacements)
+          }
+        : { ...DEFAULT_SYSTEM_SETTINGS };
+      cachePublicSystemSettings(merged);
+      onData(merged);
+    },
     () => {}
   );
 }
@@ -2163,8 +2260,11 @@ export async function updateSystemSettingsAsSuperAdmin(
     tutorialVideoTitle = '',
     pomodoroFocusMinutes = 25,
     pomodoroBreakMinutes = 5,
+    footerDevelopedBy = '',
     footerPoweredBy = '',
-    footerDirectedBy = ''
+    footerDirectedBy = '',
+    creditsTypewriterEnabled = true,
+    creditsPlacements = ['ALL']
   }
 ) {
   const uid = auth.currentUser?.uid;
@@ -2175,9 +2275,11 @@ export async function updateSystemSettingsAsSuperAdmin(
   const tutUrlCheck = validateOptionalHttpsUrl(tutorialVideoUrl);
   if (!tutUrlCheck.valid) throw new UserValidationError(tutUrlCheck.reason);
   const cleanTitle = sanitizeText(tutorialVideoTitle || '').slice(0, 120);
-  assertCleanText(`${footerPoweredBy || ''} ${footerDirectedBy || ''}`);
+  assertCleanText(`${footerDevelopedBy || ''} ${footerPoweredBy || ''} ${footerDirectedBy || ''}`);
+  const cleanDevelopedBy = sanitizeText(footerDevelopedBy || '').slice(0, 120);
   const cleanPoweredBy = sanitizeText(footerPoweredBy || '').slice(0, 120);
   const cleanDirectedBy = sanitizeText(footerDirectedBy || '').slice(0, 120);
+  const cleanPlacements = normalizeCreditsPlacements(creditsPlacements);
 
   await updateDoc(doc(db, 'system_settings', 'global'), {
     dailyAiLimitPerUser: aiCap,
@@ -2188,10 +2290,21 @@ export async function updateSystemSettingsAsSuperAdmin(
     pomodoroBreakMinutes: breakMin,
     tutorialVideoUrl: tutUrlCheck.value ? tutUrlCheck.value : deleteField(),
     tutorialVideoTitle: cleanTitle ? cleanTitle : deleteField(),
+    footerDevelopedBy: cleanDevelopedBy ? cleanDevelopedBy : deleteField(),
     footerPoweredBy: cleanPoweredBy ? cleanPoweredBy : deleteField(),
     footerDirectedBy: cleanDirectedBy ? cleanDirectedBy : deleteField(),
+    creditsTypewriterEnabled: Boolean(creditsTypewriterEnabled),
+    creditsPlacements: cleanPlacements,
     updatedBy: uid,
     updatedAt: serverTimestamp()
+  });
+
+  cachePublicSystemSettings({
+    footerDevelopedBy: cleanDevelopedBy,
+    footerPoweredBy: cleanPoweredBy || 'Powered by UniCore',
+    footerDirectedBy: cleanDirectedBy,
+    creditsTypewriterEnabled: Boolean(creditsTypewriterEnabled),
+    creditsPlacements: cleanPlacements
   });
 
   await logAuditEvent(
@@ -2717,7 +2830,7 @@ export async function createLecture(
   const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const cleanSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
   const status = startLiveImmediately ? 'live' : 'scheduled';
-  const roomName = makeShortId('unicore_room').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  const roomName = generateSafeJitsiRoomName(cRes.value);
 
   const docRef = doc(collection(db, 'lectures'));
   const payload = {
@@ -2776,10 +2889,18 @@ export async function updateLectureStatus(db, auth, lecture, nextStatus) {
   if (!['scheduled', 'live', 'ended'].includes(nextStatus)) {
     throw new UserValidationError('Invalid lecture status.');
   }
-  await updateDoc(doc(db, 'lectures', lecture.id), {
+  const updates = {
     status: nextStatus,
     updatedAt: serverTimestamp()
-  });
+  };
+  if (
+    nextStatus === 'live' &&
+    (!isValidJitsiRoomName(lecture.roomName) || lecture.status === 'ended')
+  ) {
+    updates.roomName = generateSafeJitsiRoomName(lecture.courseName || lecture.title);
+  }
+
+  await updateDoc(doc(db, 'lectures', lecture.id), updates);
 
   await logAuditEvent(
     db,
@@ -2804,6 +2925,27 @@ export async function updateLectureStatus(db, auth, lecture, nextStatus) {
       targetEntityId: lecture.id
     });
   }
+}
+
+export async function regenerateLectureRoom(db, auth, lecture) {
+  if (!isValidId(lecture?.id)) throw new UserValidationError('Invalid lecture ID.');
+  const newRoom = generateSafeJitsiRoomName(lecture.courseName || lecture.title);
+  await updateDoc(doc(db, 'lectures', lecture.id), {
+    roomName: newRoom,
+    status: 'live',
+    updatedAt: serverTimestamp()
+  });
+
+  await logAuditEvent(
+    db,
+    auth,
+    'LECTURE_ROOM_RESTARTED',
+    'INFO',
+    `lectures/${lecture.id}`,
+    `Regenerated live room for '${lecture.title}' -> ${newRoom}.`
+  );
+
+  return newRoom;
 }
 
 export async function deleteLecture(db, auth, lectureId) {

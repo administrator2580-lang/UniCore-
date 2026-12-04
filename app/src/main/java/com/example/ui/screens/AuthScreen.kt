@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -51,24 +52,31 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import com.example.R
+import com.example.data.model.SystemSettings
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.AppThemeMode
+import com.example.data.preferences.UserPreferences
+import com.example.data.repository.UniCoreGovernanceRepository
 import com.example.data.repository.attemptAutoSignIn
 import com.example.data.repository.onGoogleSignInClicked
 import com.example.security.RateLimiter
 import com.example.ui.components.GlowingBorderCard
 import com.example.ui.components.UniCoreBrandEmblem
+import com.example.ui.components.UniCoreCreditsBanner
 import com.example.ui.components.UniCoreWordmark
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.GoldGlow
 import com.example.ui.theme.MidnightIndigo
 import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.OrangeFlame
+import com.google.firebase.firestore.FirebaseFirestore
 
 @Composable
 fun AuthScreen(
     currentLanguage: AppLanguage,
     currentThemeMode: AppThemeMode,
+    prefs: UserPreferences = UserPreferences(),
     onToggleLanguage: (AppLanguage) -> Unit,
     onCycleTheme: () -> Unit,
     onAuthSuccess: () -> Unit
@@ -83,8 +91,32 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var publicSettings by remember(
+        prefs.cachedFooterDevelopedBy,
+        prefs.cachedFooterPoweredBy,
+        prefs.cachedFooterDirectedBy,
+        prefs.cachedCreditsTypewriterEnabled,
+        prefs.cachedCreditsPlacements
+    ) {
+        mutableStateOf(
+            SystemSettings(
+                footerDevelopedBy = prefs.cachedFooterDevelopedBy.ifBlank { null },
+                footerPoweredBy = prefs.cachedFooterPoweredBy.ifBlank { "Powered by UniCore" },
+                footerDirectedBy = prefs.cachedFooterDirectedBy.ifBlank { null },
+                creditsTypewriterEnabled = prefs.cachedCreditsTypewriterEnabled,
+                creditsPlacements = prefs.cachedCreditsPlacements.ifEmpty { listOf("ALL") }
+            )
+        )
+    }
 
     LaunchedEffect(Unit) {
+        runCatching {
+            val dbId = context.applicationContext.getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(dbId)
+            UniCoreGovernanceRepository(db).fetchPublicGlobalSettings()
+        }.getOrNull()?.let { fetched ->
+            publicSettings = fetched
+        }
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -112,10 +144,11 @@ fun AuthScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .navigationBarsPadding()
                     .widthIn(max = 520.dp)
                     .align(Alignment.Center)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -167,8 +200,8 @@ fun AuthScreen(
                 // Centered 57963.png Brand Showcase: Cap + Interconnected Hexagon Node Core + Dual-Tone Wordmark
                 GlowingBorderCard(
                     useVioletBackdrop = true,
-                    cornerRadius = 28.dp,
-                    borderColors = listOf(GoldGlow.copy(alpha = 0.85f), OrangeFlame.copy(alpha = 0.55f)),
+                    cornerRadius = 24.dp,
+                    borderColors = listOf(GoldGlow.copy(alpha = 0.28f), OrangeFlame.copy(alpha = 0.22f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -204,7 +237,7 @@ fun AuthScreen(
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (errorMessage != null) {
                         Surface(
@@ -274,6 +307,13 @@ fun AuthScreen(
                             )
                         }
                     }
+
+                    UniCoreCreditsBanner(
+                        settings = publicSettings,
+                        placement = "LOGIN",
+                        animateTypewriterOnce = true,
+                        modifier = Modifier.testTag("auth_credits_banner")
+                    )
                 }
             }
         }

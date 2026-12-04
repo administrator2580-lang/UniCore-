@@ -31,6 +31,7 @@ import {
   deleteLecture,
   deleteScheduleItem,
   matchesStudentScope,
+  regenerateLectureRoom,
   toggleAssignmentCompleted,
   updateLectureStatus
 } from '../data/firestoreService';
@@ -346,18 +347,34 @@ export default function CampusHubView({
                               <span>{strings.joinLectureAction}</span>
                             </button>
                             {canControl ? (
-                              <button
-                                type="button"
-                                className="btn btn-danger-outlined"
-                                onClick={() =>
-                                  updateLectureStatus(db, auth, lec, 'ended').catch((e) =>
-                                    onShowToast(safeUserErrorMessage(e, 'Could not end lecture.'))
-                                  )
-                                }
-                              >
-                                <Square size={14} />
-                                <span>{strings.endLectureAction}</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-tonal"
+                                  onClick={() =>
+                                    regenerateLectureRoom(db, auth, lec)
+                                      .then(() => onShowToast(strings.roomRestartedToast))
+                                      .catch((e) =>
+                                        onShowToast(safeUserErrorMessage(e, 'Could not restart room.'))
+                                      )
+                                  }
+                                >
+                                  <RotateCcw size={14} />
+                                  <span>{strings.restartRoomAction}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-outlined"
+                                  onClick={() =>
+                                    updateLectureStatus(db, auth, lec, 'ended').catch((e) =>
+                                      onShowToast(safeUserErrorMessage(e, 'Could not end lecture.'))
+                                    )
+                                  }
+                                >
+                                  <Square size={14} />
+                                  <span>{strings.endLectureAction}</span>
+                                </button>
+                              </>
                             ) : null}
                           </>
                         )}

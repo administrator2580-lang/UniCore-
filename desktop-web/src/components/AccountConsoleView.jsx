@@ -106,8 +106,17 @@ export default function AccountConsoleView({
   const [pomodoroBreakMinutes, setPomodoroBreakMinutes] = useState(
     String(systemSettings?.pomodoroBreakMinutes || 5)
   );
+  const [footerDevelopedBy, setFooterDevelopedBy] = useState(systemSettings?.footerDevelopedBy || '');
   const [footerPoweredBy, setFooterPoweredBy] = useState(systemSettings?.footerPoweredBy || '');
   const [footerDirectedBy, setFooterDirectedBy] = useState(systemSettings?.footerDirectedBy || '');
+  const [creditsTypewriterEnabled, setCreditsTypewriterEnabled] = useState(
+    systemSettings?.creditsTypewriterEnabled !== false
+  );
+  const [creditsPlacements, setCreditsPlacements] = useState(
+    Array.isArray(systemSettings?.creditsPlacements) && systemSettings.creditsPlacements.length > 0
+      ? systemSettings.creditsPlacements
+      : ['ALL']
+  );
 
   useEffect(() => {
     setAiEnabled(Boolean(systemSettings?.aiEnabled ?? true));
@@ -118,9 +127,28 @@ export default function AccountConsoleView({
     setTutorialVideoUrl(systemSettings?.tutorialVideoUrl || '');
     setPomodoroFocusMinutes(String(systemSettings?.pomodoroFocusMinutes || 25));
     setPomodoroBreakMinutes(String(systemSettings?.pomodoroBreakMinutes || 5));
+    setFooterDevelopedBy(systemSettings?.footerDevelopedBy || '');
     setFooterPoweredBy(systemSettings?.footerPoweredBy || '');
     setFooterDirectedBy(systemSettings?.footerDirectedBy || '');
+    setCreditsTypewriterEnabled(systemSettings?.creditsTypewriterEnabled !== false);
+    setCreditsPlacements(
+      Array.isArray(systemSettings?.creditsPlacements) && systemSettings.creditsPlacements.length > 0
+        ? systemSettings.creditsPlacements
+        : ['ALL']
+    );
   }, [systemSettings]);
+
+  const toggleCreditPlacement = (key) => {
+    if (key === 'ALL' || key === 'NONE') {
+      setCreditsPlacements([key]);
+      return;
+    }
+    setCreditsPlacements((prev) => {
+      const cleaned = prev.filter((p) => p !== 'ALL' && p !== 'NONE');
+      const next = cleaned.includes(key) ? cleaned.filter((p) => p !== key) : [...cleaned, key];
+      return next.length > 0 ? next : ['NONE'];
+    });
+  };
 
   const writesUsed = Number(userProfile?.writesToday || 0);
   const writesCap = Math.max(1, Number(systemSettings?.dailyWriteLimitPerUser || 100));
@@ -722,6 +750,16 @@ export default function AccountConsoleView({
             />
           </div>
 
+          <div className="field-group">
+            <label className="field-label">{strings.footerDevelopedByLabel}</label>
+            <input
+              className="m3-input"
+              placeholder="Developed by ..."
+              value={footerDevelopedBy}
+              onChange={(e) => setFooterDevelopedBy(e.target.value)}
+            />
+          </div>
+
           <div className="row-gap" style={{ flexWrap: 'wrap' }}>
             <div className="field-group" style={{ flex: 1 }}>
               <label className="field-label">{strings.footerPoweredByLabel}</label>
@@ -743,6 +781,40 @@ export default function AccountConsoleView({
             </div>
           </div>
 
+          <label className="row-between" style={{ cursor: 'pointer' }}>
+            <span>{strings.creditsTypewriterLabel}</span>
+            <input
+              type="checkbox"
+              checked={creditsTypewriterEnabled}
+              onChange={(e) => setCreditsTypewriterEnabled(e.target.checked)}
+              style={{ width: '18px', height: '18px' }}
+            />
+          </label>
+
+          <div className="field-group">
+            <label className="field-label">{strings.creditsPlacementsLabel}</label>
+            <div className="chip-row" style={{ flexWrap: 'wrap' }}>
+              {[
+                ['ALL', strings.placementAllLabel],
+                ['LOGIN', strings.placementLoginLabel],
+                ['HOME', strings.placementHomeLabel],
+                ['COURSES', strings.placementCoursesLabel],
+                ['CHALLENGES', strings.placementChallengesLabel],
+                ['PROFILE', strings.placementProfileLabel],
+                ['NONE', strings.placementNoneLabel]
+              ].map(([pKey, pLabel]) => (
+                <button
+                  key={pKey}
+                  type="button"
+                  className={`m3-chip ${creditsPlacements.includes(pKey) ? 'selected' : ''}`}
+                  onClick={() => toggleCreditPlacement(pKey)}
+                >
+                  {pLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-primary"
@@ -757,8 +829,11 @@ export default function AccountConsoleView({
                   tutorialVideoUrl,
                   pomodoroFocusMinutes,
                   pomodoroBreakMinutes,
+                  footerDevelopedBy,
                   footerPoweredBy,
-                  footerDirectedBy
+                  footerDirectedBy,
+                  creditsTypewriterEnabled,
+                  creditsPlacements
                 });
                 onShowToast(strings.savePolicyButton);
               } catch (err) {

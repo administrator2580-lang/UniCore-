@@ -156,7 +156,8 @@ test("1. Unauthenticated requests are denied across all collections", async () =
   await assertFails(unauthDb.collection("quizzes").where("published", "==", true).get());
   await assertFails(unauthDb.collection("users").doc(STUDENT_A).get());
   await assertFails(unauthDb.collection("audit_logs").get());
-  await assertFails(unauthDb.collection("system_settings").doc("global").get());
+  await assertFails(unauthDb.collection("system_settings").get());
+  await assertFails(unauthDb.collection("system_settings").doc("private_cfg").get());
 });
 
 test("2. Student cannot self-assign ADMIN/SUPER_ADMIN or elevate role", async () => {
@@ -2486,11 +2487,19 @@ test("26. Live Lectures (Jitsi rooms) & attendance enforce super_admin, admin, d
     })
   );
 
-  // Doctor starts lecture -> 'live'
+  // Doctor starts lecture -> 'live' and can regenerate a safe Jitsi roomName
   await assertSucceeds(
     doctorDb.collection("lectures").doc("lec_y1_1").update({
       status: "live",
+      roomName: "unicore-restarted-room-901",
       updatedAt: pastDate(50),
+    })
+  );
+  // Student cannot tamper with roomName
+  await assertFails(
+    aliceDb.collection("lectures").doc("lec_y1_1").update({
+      roomName: "unicore-hijacked-room",
+      updatedAt: pastDate(49),
     })
   );
 
@@ -2729,19 +2738,24 @@ test("29. Super Admin exclusively controls Pomodoro timer durations and global F
   const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
 
-  // Super Admin CAN set Pomodoro focus/break + Footer credits on global settings
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Super Admin CAN set Pomodoro focus/break + Footer credits & placements on global settings
   await assertSucceeds(
     superDb.collection("system_settings").doc("global").update({
       pomodoroFocusMinutes: 45,
       pomodoroBreakMinutes: 10,
+      footerDevelopedBy: "Developed by UniCore Team",
       footerPoweredBy: "Powered by UniCore Engineering",
       footerDirectedBy: "Directed by Academic Board",
+      creditsTypewriterEnabled: true,
+      creditsPlacements: ["LOGIN", "HOME", "PROFILE"],
       updatedBy: SUPER_ADMIN_UID,
       updatedAt: pastDate(),
     })
   );
 
-  // Regular Admin and Student CANNOT modify system_settings
+  // Regular Admin, Student, and unauthenticated clients CANNOT modify or list system_settings
   await assertFails(
     adminDb.collection("system_settings").doc("global").update({
       pomodoroFocusMinutes: 15,
@@ -2756,6 +2770,13 @@ test("29. Super Admin exclusively controls Pomodoro timer durations and global F
       updatedAt: pastDate(5),
     })
   );
+  await assertFails(
+    unauthDb.collection("system_settings").doc("global").update({
+      footerDevelopedBy: "Spoofed",
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(adminDb.collection("system_settings").get());
 
   // Out-of-range Pomodoro values rejected even for Super Admin
   await assertFails(
@@ -2773,7 +2794,8 @@ test("29. Super Admin exclusively controls Pomodoro timer durations and global F
     })
   );
 
-  // All authenticated active users can read footer/Pomodoro global settings
+  // Public Splash/Login (global doc only) and active users can read credits/Pomodoro global settings
+  await assertSucceeds(unauthDb.collection("system_settings").doc("global").get());
   await assertSucceeds(aliceDb.collection("system_settings").doc("global").get());
 });
 

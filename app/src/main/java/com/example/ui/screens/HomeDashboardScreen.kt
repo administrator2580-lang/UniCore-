@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,12 +26,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,28 +68,37 @@ import com.example.data.model.Quiz
 import com.example.data.model.QuizAttempt
 import com.example.data.model.ScheduleItem
 import com.example.data.model.StudentProgressCalculator
+import com.example.data.model.SystemSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.UserPreferences
-import com.example.ui.components.CircularProgressWithTrendCard
 import com.example.ui.components.CounterGlowCard
 import com.example.ui.components.GlowingBorderCard
 import com.example.ui.components.GoldStopwatchIcon
 import com.example.ui.components.LivePulsePill
+import com.example.ui.components.OverallProgressHeroCard
+import com.example.ui.components.UniCoreCreditsBanner
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AmberSpark
 import com.example.ui.theme.DeepVioletCard
 import com.example.ui.theme.DeepVioletGlow
 import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.OrangeFlame
+import com.example.ui.theme.SleekDarkBorder
 import com.example.ui.viewmodel.UiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 private data class HomeLectureRow(
     val id: String,
     val title: String,
-    val subtitle: String,
+    val courseName: String,
+    val doctorName: String,
+    val timeText: String,
     val isLive: Boolean,
     val sortPriority: Int,
     val onOpen: () -> Unit
@@ -106,6 +116,7 @@ fun HomeDashboardScreen(
     userRole: UserRole,
     userProfile: UserProfile?,
     funPrefs: UserPreferences,
+    systemSettings: SystemSettings = SystemSettings(),
     coursesState: UiState<List<Course>>,
     assignmentsState: UiState<List<AssignmentItem>>,
     quizzesState: UiState<List<Quiz>>,
@@ -123,6 +134,7 @@ fun HomeDashboardScreen(
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
+    val isDarkBg = MaterialTheme.colorScheme.background == MidnightVoid
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -154,18 +166,10 @@ fun HomeDashboardScreen(
         }
     }
 
-    val trendPoints = remember(summary, attempts) {
-        val graded = attempts.filter { it.graded }.takeLast(5).map { (it.score / 100f).coerceIn(0.12f, 1f) }
-        if (graded.size >= 2) {
-            graded
-        } else {
-            val base = ((summary?.overallPct ?: 25) / 100f).coerceIn(0.2f, 0.95f)
-            listOf(base * 0.45f, base * 0.72f, base * 0.62f, base)
-        }
-    }
-
-    val lectureRows = remember(lectures, scheduleItems, courses, userProfile, userRole) {
+    val lectureRows = remember(lectures, scheduleItems, courses, userProfile, userRole, isAr) {
         val rows = mutableListOf<HomeLectureRow>()
+        val timeFmt = SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault())
+
         lectures
             .filter { lec ->
                 lec.lectureStatus != LectureStatus.ENDED && AcademicScopeFilter.matchesStudentScope(
@@ -180,13 +184,13 @@ fun HomeDashboardScreen(
             }
             .forEach { lec ->
                 val isLive = lec.lectureStatus == LectureStatus.LIVE
+                val formattedDate = if (lec.scheduledAt > 0L) timeFmt.format(Date(lec.scheduledAt)) else ""
                 rows += HomeLectureRow(
                     id = "lec_${lec.id}",
                     title = lec.title,
-                    subtitle = listOfNotNull(
-                        lec.courseName.takeIf { it.isNotBlank() },
-                        lec.doctorName.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ").ifBlank { strings.liveLecturesTitle },
+                    courseName = lec.courseName.ifBlank { strings.liveLecturesTitle },
+                    doctorName = lec.doctorName,
+                    timeText = formattedDate,
                     isLive = isLive,
                     sortPriority = if (isLive) 0 else 1,
                     onOpen = {
@@ -206,15 +210,12 @@ fun HomeDashboardScreen(
                 )
             }
             .forEach { s ->
-                val speakerMeta = listOfNotNull(
-                    s.instructorName?.takeIf { it.isNotBlank() },
-                    s.startTimeText.takeIf { it.isNotBlank() },
-                    s.locationOrMode.takeIf { it.isNotBlank() }
-                ).joinToString(" • ")
                 rows += HomeLectureRow(
                     id = "sched_${s.id}",
                     title = s.title,
-                    subtitle = speakerMeta.ifBlank { strings.scheduleTitle },
+                    courseName = s.locationOrMode.ifBlank { strings.scheduleTitle },
+                    doctorName = s.instructorName.orEmpty(),
+                    timeText = s.startTimeText,
                     isLive = false,
                     sortPriority = 2,
                     onOpen = onOpenCampus
@@ -233,7 +234,9 @@ fun HomeDashboardScreen(
                     rows += HomeLectureRow(
                         id = "course_${c.id}",
                         title = c.title,
-                        subtitle = c.instructorName.ifBlank { c.departmentName ?: strings.navCourses },
+                        courseName = c.departmentName ?: strings.navCourses,
+                        doctorName = c.instructorName,
+                        timeText = c.academicYear.orEmpty(),
                         isLive = false,
                         sortPriority = 3,
                         onOpen = onOpenCourses
@@ -247,7 +250,7 @@ fun HomeDashboardScreen(
     val countdownText = FunTriviaEngine.formatCountdown(FunTriviaEngine.nextRefreshMillis(roundId) - nowMillis)
     val roundQuestionCount = FunTriviaEngine.targetQuestionCount(funPrefs.funRoundsCompleted)
 
-    val quickDestinations = remember(userRole, strings) {
+    val quickDestinations = remember(userRole, strings, isAr) {
         buildList {
             add(QuickHubDestination("DUE", strings.navDue, Icons.Default.Assignment, "home_quick_due"))
             add(QuickHubDestination("AI_TUTOR", strings.navTutor, Icons.Default.AutoAwesome, "home_quick_tutor"))
@@ -271,63 +274,80 @@ fun HomeDashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .testTag("home_dashboard_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Hero Split Progress Dashboard (57955.jpg)
+        // 1. Full-Width Progress Hero Card (Circular Ring + Summary Metrics, NO sparkline)
         item(key = "hero_progress") {
+            val metrics = listOf(
+                strings.lecturesStatLabel to "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}",
+                strings.completedQuizzesLabel to "${summary?.solvedQuizzes ?: 0}/${summary?.totalQuizzes ?: 0}",
+                strings.assignmentsLabel to "${summary?.completedAssignments ?: 0}/${summary?.totalAssignments ?: 0}"
+            )
+            OverallProgressHeroCard(
+                title = strings.progressCardTitle,
+                percent = summary?.overallPct ?: 0,
+                subtitle = if (isAr) {
+                    "تقدّمك الشامل في المحاضرات والاختبارات والواجبات"
+                } else {
+                    "Overall progress across lectures, quizzes & assignments"
+                },
+                summaryMetrics = metrics,
+                modifier = Modifier.testTag("home_progress_ring_card")
+            )
+        }
+
+        // 2. Balanced 3-Stat Row: Completed Quizzes, Assignments, Lectures
+        item(key = "stats_row") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CircularProgressWithTrendCard(
-                    title = strings.progressCardTitle,
-                    percent = summary?.overallPct ?: 0,
-                    trendPoints = trendPoints,
-                    subtitle = summary?.let { "${it.followedLectures}/${it.totalLectures}" },
+                CounterGlowCard(
+                    label = strings.completedQuizzesLabel,
+                    countText = "${summary?.solvedQuizzes ?: 0}/${summary?.totalQuizzes ?: 0}",
+                    icon = Icons.Default.Quiz,
+                    accentColor = OrangeFlame,
+                    onClick = onOpenChallenges,
                     modifier = Modifier
-                        .weight(1.32f)
+                        .weight(1f)
                         .fillMaxHeight()
-                        .testTag("home_progress_ring_card")
+                        .testTag("home_quizzes_counter")
                 )
-
-                Column(
+                CounterGlowCard(
+                    label = strings.assignmentsLabel,
+                    countText = "${summary?.completedAssignments ?: 0}/${summary?.totalAssignments ?: 0}",
+                    icon = Icons.Default.AssignmentTurnedIn,
+                    accentColor = GoldGlow,
+                    onClick = onOpenDue,
                     modifier = Modifier
-                        .weight(0.95f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CounterGlowCard(
-                        label = strings.completedQuizzesLabel,
-                        countText = "(${summary?.solvedQuizzes ?: 0})",
-                        onClick = onOpenChallenges,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("home_quizzes_counter")
-                    )
-                    CounterGlowCard(
-                        label = strings.assignmentsLabel,
-                        countText = "(${summary?.completedAssignments ?: 0})",
-                        onClick = onOpenDue,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("home_assignments_counter")
-                    )
-                }
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("home_assignments_counter")
+                )
+                CounterGlowCard(
+                    label = strings.lecturesStatLabel,
+                    countText = "${summary?.followedLectures ?: 0}/${summary?.totalLectures ?: 0}",
+                    icon = Icons.Default.LiveTv,
+                    accentColor = AmberSpark,
+                    onClick = onOpenCampus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("home_lectures_counter")
+                )
             }
         }
 
-        // 2. Lecture Schedule Card with LIVE Badge (57955.jpg)
+        // 3. Clean Lecture Schedule Cards (Date/Time, Doctor, Course, LIVE/Scheduled pill)
         item(key = "lecture_schedule") {
             GlowingBorderCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("home_lecture_schedule_card"),
-                borderColors = listOf(GoldGlow.copy(alpha = 0.85f), OrangeFlame.copy(alpha = 0.72f))
+                borderColors = listOf(SleekDarkBorder, SleekDarkBorder)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -342,19 +362,19 @@ fun HomeDashboardScreen(
                     TextButton(onClick = onOpenCampus) {
                         Text(
                             text = strings.viewAllLabel,
-                            color = OrangeFlame,
+                            color = AmberSpark,
                             fontWeight = FontWeight.Bold
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = OrangeFlame,
+                            tint = AmberSpark,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 if (lectureRows.isEmpty()) {
                     Row(
@@ -378,70 +398,110 @@ fun HomeDashboardScreen(
                         )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         lectureRows.forEach { row ->
-                            Row(
+                            Surface(
+                                color = if (isDarkBg) Color(0xFF191E36) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (row.isLive) OrangeFlame.copy(alpha = 0.45f) else GoldGlow.copy(alpha = 0.16f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { row.onOpen() }
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    val initials = row.subtitle
-                                        .trim()
-                                        .split(Regex("\\s+"))
-                                        .take(2)
-                                        .joinToString("") { it.take(1).uppercase() }
-                                        .ifBlank { "U" }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(listOf(DeepVioletCard, DeepVioletGlow))
-                                            )
-                                            .border(1.dp, GoldGlow.copy(alpha = 0.55f), CircleShape),
-                                        contentAlignment = Alignment.Center
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text(
-                                            text = initials,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = AmberSpark
-                                        )
+                                        val initials = (row.doctorName.ifBlank { row.courseName })
+                                            .trim()
+                                            .split(Regex("\\s+"))
+                                            .take(2)
+                                            .joinToString("") { it.take(1).uppercase() }
+                                            .ifBlank { "U" }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(listOf(DeepVioletCard, DeepVioletGlow))
+                                                )
+                                                .border(1.dp, GoldGlow.copy(alpha = 0.42f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = initials,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = AmberSpark
+                                            )
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = row.title,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val doctorCourseLine = listOfNotNull(
+                                                row.courseName.takeIf { it.isNotBlank() },
+                                                row.doctorName.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            if (doctorCourseLine.isNotBlank()) {
+                                                Text(
+                                                    text = doctorCourseLine,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (row.timeText.isNotBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Schedule,
+                                                        contentDescription = null,
+                                                        tint = GoldGlow,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = row.timeText,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AmberSpark,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
 
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = row.title,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = row.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    if (row.isLive) {
+                                        LivePulsePill(label = strings.livePillLabel, isLive = true)
+                                    } else {
+                                        LivePulsePill(label = strings.upcomingBadge, isLive = false)
                                     }
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                if (row.isLive) {
-                                    LivePulsePill(label = strings.livePillLabel, isLive = true)
-                                } else {
-                                    LivePulsePill(label = strings.upcomingBadge, isLive = false)
                                 }
                             }
                         }
@@ -450,7 +510,7 @@ fun HomeDashboardScreen(
             }
         }
 
-        // 3. Challenge Mode (12h Cycle) Card with Gold Stopwatch (57955.jpg)
+        // 4. Compact & Sleek 12h Challenge Mode Card
         item(key = "challenge_mode_card") {
             GlowingBorderCard(
                 modifier = Modifier
@@ -458,7 +518,8 @@ fun HomeDashboardScreen(
                     .testTag("home_challenge_mode_card"),
                 useVioletBackdrop = true,
                 onClick = onOpenChallenges,
-                borderColors = listOf(GoldGlow, OrangeFlame)
+                cornerRadius = 18.dp,
+                borderColors = listOf(GoldGlow.copy(alpha = 0.24f), GoldGlow.copy(alpha = 0.20f))
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -467,18 +528,18 @@ fun HomeDashboardScreen(
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = strings.challengeModeTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = AmberSpark
                         )
                         Text(
                             text = countdownText,
-                            style = MaterialTheme.typography.headlineLarge.copy(
+                            style = MaterialTheme.typography.headlineMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 32.sp,
+                                fontSize = 24.sp,
                                 letterSpacing = 1.sp
                             ),
                             color = Color.White
@@ -489,17 +550,17 @@ fun HomeDashboardScreen(
                             } else {
                                 "12h Cycle • $roundQuestionCount Questions • ${funPrefs.funXp} XP"
                             },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = AmberSpark
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White.copy(alpha = 0.78f)
                         )
                     }
 
-                    GoldStopwatchIcon(size = 64.dp)
+                    GoldStopwatchIcon(size = 48.dp)
                 }
             }
         }
 
-        // 4. Quick-Hub Row for All Secondary Features
+        // 5. Quick-Hub Row
         item(key = "quick_hub_row") {
             Row(
                 modifier = Modifier
@@ -520,8 +581,8 @@ fun HomeDashboardScreen(
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        color = if (isDarkBg) Color(0xFF13172A) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.20f)),
                         modifier = Modifier.testTag(dest.testTag)
                     ) {
                         Row(
@@ -543,6 +604,17 @@ fun HomeDashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // 6. Static Super-Admin Controlled Credits (HOME placement)
+        if (systemSettings.showsCreditsAt("HOME")) {
+            item(key = "home_credits") {
+                UniCoreCreditsBanner(
+                    settings = systemSettings,
+                    placement = "HOME",
+                    animateTypewriterOnce = false
+                )
             }
         }
     }

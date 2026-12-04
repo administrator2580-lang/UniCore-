@@ -10,6 +10,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +73,7 @@ import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.AppThemeMode
 import com.example.notifications.UniCoreNotificationManager
 import com.example.security.ZeroCostQuotaManager
+import com.example.ui.components.UniCoreCreditsBanner
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
 
@@ -112,7 +115,7 @@ fun SecurityConsoleScreen(
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?) -> Unit,
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?, String?, Boolean, List<String>) -> Unit,
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -134,7 +137,7 @@ fun SecurityConsoleScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Profile & Session Card
@@ -632,13 +635,24 @@ fun SecurityConsoleScreen(
                 }
             }
         }
+
+        if (systemSettings.showsCreditsAt("PROFILE")) {
+            item(key = "profile_credits") {
+                UniCoreCreditsBanner(
+                    settings = systemSettings,
+                    placement = "PROFILE",
+                    animateTypewriterOnce = false
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuperAdminControlsCard(
     settings: SystemSettings,
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?) -> Unit
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, Long, Long, String?, String?, String?, Boolean, List<String>) -> Unit
 ) {
     val strings = LocalAppStrings.current
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
@@ -653,8 +667,32 @@ private fun SuperAdminControlsCard(
     var pomodoroBreakText by remember(settings.pomodoroBreakMinutes) {
         mutableStateOf(settings.pomodoroBreakMinutes.coerceIn(1L, 60L).toString())
     }
+    var footerDevelopedBy by remember(settings.footerDevelopedBy) { mutableStateOf(settings.footerDevelopedBy.orEmpty()) }
     var footerPoweredBy by remember(settings.footerPoweredBy) { mutableStateOf(settings.footerPoweredBy.orEmpty()) }
     var footerDirectedBy by remember(settings.footerDirectedBy) { mutableStateOf(settings.footerDirectedBy.orEmpty()) }
+    var creditsTypewriterEnabled by remember(settings.creditsTypewriterEnabled) {
+        mutableStateOf(settings.creditsTypewriterEnabled)
+    }
+    var creditsPlacements by remember(settings.creditsPlacements) {
+        mutableStateOf(
+            settings.creditsPlacements
+                .map { it.trim().uppercase() }
+                .filter { it.isNotBlank() }
+                .ifEmpty { listOf("ALL") }
+        )
+    }
+
+    val placementChoices = remember(strings) {
+        listOf(
+            "ALL" to strings.placementAllLabel,
+            "LOGIN" to strings.placementLoginLabel,
+            "HOME" to strings.placementHomeLabel,
+            "COURSES" to strings.placementCoursesLabel,
+            "CHALLENGES" to strings.placementChallengesLabel,
+            "PROFILE" to strings.placementProfileLabel,
+            "NONE" to strings.placementNoneLabel
+        )
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -751,6 +789,17 @@ private fun SuperAdminControlsCard(
             )
 
             OutlinedTextField(
+                value = footerDevelopedBy,
+                onValueChange = { footerDevelopedBy = it },
+                label = { Text(strings.footerDevelopedByLabel) },
+                placeholder = { Text("Developed by ...") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("footer_developed_by_input")
+            )
+
+            OutlinedTextField(
                 value = footerPoweredBy,
                 onValueChange = { footerPoweredBy = it },
                 label = { Text(strings.footerPoweredByLabel) },
@@ -772,6 +821,55 @@ private fun SuperAdminControlsCard(
                     .testTag("footer_directed_by_input")
             )
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.creditsTypewriterLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = creditsTypewriterEnabled,
+                    onCheckedChange = { creditsTypewriterEnabled = it },
+                    modifier = Modifier.testTag("credits_typewriter_switch")
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = strings.creditsPlacementsLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    placementChoices.forEach { (key, label) ->
+                        val isSelected = key in creditsPlacements
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                creditsPlacements = when (key) {
+                                    "ALL" -> listOf("ALL")
+                                    "NONE" -> listOf("NONE")
+                                    else -> {
+                                        val cleaned = creditsPlacements.filterNot { it == "ALL" || it == "NONE" }.toMutableList()
+                                        if (key in cleaned) cleaned.remove(key) else cleaned.add(key)
+                                        if (cleaned.isEmpty()) listOf("NONE") else cleaned
+                                    }
+                                }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("credits_placement_$key")
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     onUpdateSettings(
@@ -783,8 +881,11 @@ private fun SuperAdminControlsCard(
                         tutorialTitle.trim().ifBlank { null },
                         (pomodoroFocusText.toLongOrNull() ?: 25L).coerceIn(1L, 180L),
                         (pomodoroBreakText.toLongOrNull() ?: 5L).coerceIn(1L, 60L),
+                        footerDevelopedBy.trim().ifBlank { null },
                         footerPoweredBy.trim().ifBlank { null },
-                        footerDirectedBy.trim().ifBlank { null }
+                        footerDirectedBy.trim().ifBlank { null },
+                        creditsTypewriterEnabled,
+                        creditsPlacements
                     )
                 },
                 modifier = Modifier

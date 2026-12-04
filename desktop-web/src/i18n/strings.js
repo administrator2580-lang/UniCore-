@@ -385,7 +385,25 @@ export const EnglishStrings = {
   studentLecturesAttendanceTitle: 'Live Lectures Attendance',
   attendedBadge: 'Attended',
   notAttendedBadge: 'Missed',
-  doctorScopedReportNote: 'Showing academic metrics filtered to your assigned courses & years.'
+  doctorScopedReportNote: 'Showing academic metrics filtered to your assigned courses & years.',
+  lecturesStatLabel: 'Lectures',
+  welcomeGreetingPrefix: 'Welcome',
+  menuSettingsLabel: 'Menu & Settings',
+  footerDevelopedByLabel: 'Footer: Developed By',
+  creditsTypewriterLabel: 'Animated Typewriter Credits on Login',
+  creditsPlacementsLabel: 'Credits Display Locations',
+  placementAllLabel: 'All Screens',
+  placementLoginLabel: 'Login',
+  placementHomeLabel: 'Home',
+  placementCoursesLabel: 'Courses',
+  placementChallengesLabel: 'Challenges',
+  placementProfileLabel: 'Profile',
+  placementNoneLabel: 'Hidden',
+  retryRoomAction: 'Retry / Refresh Room',
+  restartRoomAction: 'Restart Room',
+  roomRestartedToast: 'Live room restarted with a fresh session ID.',
+  jitsiWaitingStudentNote: 'Waiting for the instructor to join as moderator. You will enter automatically once they arrive, or tap Retry.',
+  jitsiWaitingHostNote: 'You are hosting this room. If Jitsi shows a moderator login prompt, tap "Restart Room" to generate a fresh clean room.'
 };
 
 export const ArabicStrings = {
@@ -775,7 +793,25 @@ export const ArabicStrings = {
   studentLecturesAttendanceTitle: 'حضور المحاضرات المباشرة',
   attendedBadge: 'حضر',
   notAttendedBadge: 'لم يحضر',
-  doctorScopedReportNote: 'تظهر البيانات والدرجات المفلترة حسب مواد وفرق الدكتور فقط.'
+  doctorScopedReportNote: 'تظهر البيانات والدرجات المفلترة حسب مواد وفرق الدكتور فقط.',
+  lecturesStatLabel: 'المحاضرات',
+  welcomeGreetingPrefix: 'أهلاً',
+  menuSettingsLabel: 'القائمة والإعدادات',
+  footerDevelopedByLabel: 'تذييل التطبيق: Developed By',
+  creditsTypewriterLabel: 'تأثير الكتابة المتحرك للاعتمادات في شاشة الدخول',
+  creditsPlacementsLabel: 'أماكن ظهور شريط الاعتمادات',
+  placementAllLabel: 'كل الشاشات',
+  placementLoginLabel: 'شاشة الدخول',
+  placementHomeLabel: 'الرئيسية',
+  placementCoursesLabel: 'المقررات',
+  placementChallengesLabel: 'التحديات',
+  placementProfileLabel: 'الملف الشخصي',
+  placementNoneLabel: 'مخفي',
+  retryRoomAction: 'إعادة المحاولة / تحديث الغرفة',
+  restartRoomAction: 'إعادة تشغيل الغرفة',
+  roomRestartedToast: 'تم تجديد الغرفة بمعرّف بث جديد.',
+  jitsiWaitingStudentNote: 'بانتظار دخول الدكتور أو المشرف لبدء البث. سيتم إدخالك تلقائياً فور البدء أو اضغط إعادة المحاولة.',
+  jitsiWaitingHostNote: 'أنت مضيف هذه الغرفة. إذا ظهرت رسالة انتظار المشرف في Jitsi اضغط "إعادة تشغيل الغرفة" لتوليد غرفة جديدة فوراً.'
 };
 
 export function stringsFor(lang) {

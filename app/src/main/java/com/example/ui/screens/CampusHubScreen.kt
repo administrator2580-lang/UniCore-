@@ -142,6 +142,7 @@ fun CampusHubScreen(
         goLiveNow: Boolean
     ) -> Unit,
     onUpdateLectureStatus: (Lecture, LectureStatus) -> Unit,
+    onRegenerateLectureRoom: (Lecture) -> Unit = {},
     onJoinLecture: (Lecture) -> Unit,
     onDeleteLecture: (String) -> Unit,
     onCreateInstruction: (
@@ -276,6 +277,7 @@ fun CampusHubScreen(
                 lecturesState = lecturesState,
                 onAddLecture = { showCreateLecture = true },
                 onUpdateStatus = onUpdateLectureStatus,
+                onRestartRoom = onRegenerateLectureRoom,
                 onJoinLecture = onJoinLecture,
                 onDeleteLecture = onDeleteLecture
             )
@@ -722,13 +724,14 @@ private fun LiveLecturesSectionView(
     lecturesState: UiState<List<Lecture>>,
     onAddLecture: () -> Unit,
     onUpdateStatus: (Lecture, LectureStatus) -> Unit,
+    onRestartRoom: (Lecture) -> Unit,
     onJoinLecture: (Lecture) -> Unit,
     onDeleteLecture: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -891,6 +894,14 @@ private fun LiveLecturesSectionView(
                                                 Text(strings.startLiveAction)
                                             }
                                         } else {
+                                            OutlinedButton(
+                                                onClick = { onRestartRoom(lecture) },
+                                                modifier = Modifier.testTag("restart_lecture_room_${lecture.id}")
+                                            ) {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text(strings.restartRoomAction)
+                                            }
                                             OutlinedButton(
                                                 onClick = { onUpdateStatus(lecture, LectureStatus.ENDED) },
                                                 modifier = Modifier.testTag("end_live_${lecture.id}")
