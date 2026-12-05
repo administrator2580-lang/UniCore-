@@ -5,6 +5,7 @@ import android.content.Context
 import android.provider.Settings
 import com.example.R
 import com.example.data.OperationType
+import com.example.data.cache.UniCoreCacheManager
 import com.example.data.handleFirestoreError
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AssignmentItem
@@ -50,6 +51,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
@@ -631,10 +633,14 @@ class UniCoreRepository(
                 .replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]"), "_")
                 .take(80)
                 .ifBlank { "material.pdf" }
-            val cacheDir = File(context.filesDir, "course_cache").apply { mkdirs() }
+            val cacheDir = UniCoreCacheManager.courseCacheDir(context)
             val targetFile = File(cacheDir, "course_${course.id}_$safeName")
             if (!targetFile.canonicalPath.startsWith(cacheDir.canonicalPath + File.separator)) {
                 return Result.failure(SecurityException("Invalid local cache path."))
+            }
+
+            withContext(Dispatchers.IO) {
+                UniCoreCacheManager.evictSupersededCourseFiles(context, course.id, keepFileName = targetFile.name)
             }
 
             if (targetFile.exists() && targetFile.length() > 0L) {
@@ -642,6 +648,7 @@ class UniCoreRepository(
                     sha256Hex(targetFile.readBytes())
                 }
                 if (existingSha.equals(course.attachmentSha256, ignoreCase = true)) {
+                    runCatching { targetFile.setLastModified(System.currentTimeMillis()) }
                     return Result.success(targetFile)
                 }
                 targetFile.delete()
@@ -683,6 +690,7 @@ class UniCoreRepository(
                 tmp.writeBytes(assembledBytes)
                 if (targetFile.exists()) targetFile.delete()
                 tmp.renameTo(targetFile)
+                UniCoreCacheManager.evictSupersededCourseFiles(context, course.id, keepFileName = targetFile.name)
             }
             Result.success(targetFile)
         } catch (e: CancellationException) {
@@ -895,11 +903,18 @@ class UniCoreRepository(
         }
     }
 
-    suspend fun loadQuizImageBytes(quiz: Quiz): Result<ByteArray?> {
+    suspend fun loadQuizImageBytes(quiz: Quiz, context: Context? = null): Result<ByteArray?> {
         if (!quiz.hasImage || quiz.chunkCount <= 0L) return Result.success(null)
         val docPath = "quizzes/${quiz.id}/assets"
+        val versionTag = "${quiz.updatedAt?.seconds ?: 0L}_${quiz.updatedAt?.nanoseconds ?: 0}_${quiz.chunkCount}"
         return try {
             requireUserId()
+            if (context != null) {
+                val cached = UniCoreCacheManager.getCachedQuizImage(context, quiz.id, versionTag)
+                if (cached != null && cached.isNotEmpty()) {
+                    return Result.success(cached)
+                }
+            }
             val snap = db.collection("quizzes").document(quiz.id).collection("assets").get().await()
             val ordered = snap.documents
                 .mapNotNull { doc ->
@@ -912,6 +927,9 @@ class UniCoreRepository(
             val fullBase64 = ordered.joinToString("") { it.second }
             val bytes = withContext(Dispatchers.IO) {
                 Base64.decode(fullBase64, Base64.DEFAULT)
+            }
+            if (context != null && bytes.isNotEmpty()) {
+                UniCoreCacheManager.putCachedQuizImage(context, quiz.id, versionTag, bytes)
             }
             Result.success(bytes)
         } catch (e: CancellationException) {
@@ -1221,7 +1239,13 @@ class UniCoreRepository(
         if (code.length < 2) return Result.success(null)
         return try {
             requireUserId()
-            val snap = db.collection("student_roster").document(code).get().await()
+            val ref = db.collection("student_roster").document(code)
+            val snap = try {
+                ref.get(Source.SERVER).await()
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
+                ref.get().await()
+            }
             val entry = if (snap.exists()) snap.toObject(StudentRosterEntry::class.java) else null
             Result.success(entry)
         } catch (e: CancellationException) {
@@ -1302,6 +1326,7 @@ class UniCoreRepository(
                     )
                 )
 
+                val sectionKey = ArabicNormalizer.normalizeSectionKey(cleanSection)
                 if (!userSnap.exists()) {
                     val createPayload = mutableMapOf<String, Any>(
                         "userId" to uid,
@@ -1315,6 +1340,7 @@ class UniCoreRepository(
                         "departmentName" to cleanDept,
                         "academicYear" to cleanYear,
                         "sectionName" to cleanSection,
+                        "sectionKey" to sectionKey,
                         "placementCompleted" to true,
                         "lastActiveAtMillis" to nowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -1331,6 +1357,7 @@ class UniCoreRepository(
                         departmentName = cleanDept,
                         academicYear = cleanYear,
                         sectionName = cleanSection,
+                        sectionKey = sectionKey,
                         studentCode = cleanCode,
                         placementCompleted = true,
                         lastActiveAtMillis = nowMs
@@ -1344,6 +1371,7 @@ class UniCoreRepository(
                         "departmentName" to cleanDept,
                         "academicYear" to cleanYear,
                         "sectionName" to cleanSection,
+                        "sectionKey" to sectionKey,
                         "placementCompleted" to true,
                         "lastActiveAtMillis" to nowMs,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1365,6 +1393,7 @@ class UniCoreRepository(
                         departmentName = cleanDept,
                         academicYear = cleanYear,
                         sectionName = cleanSection,
+                        sectionKey = sectionKey,
                         studentCode = cleanCode,
                         placementCompleted = true,
                         lastActiveAtMillis = nowMs
@@ -1883,7 +1912,13 @@ class UniCoreRepository(
             }
             if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-            if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
+            if (!sectionName.isNullOrBlank()) {
+                val cleanSec = InputValidator.sanitizeText(sectionName).take(40)
+                payload["sectionName"] = cleanSec
+                payload["sectionKey"] = ArabicNormalizer.normalizeSectionKey(cleanSec)
+            } else {
+                payload["sectionKey"] = "ALL"
+            }
             if (!courseId.isNullOrBlank()) payload["courseId"] = courseId
             if (cleanVideo != null) payload["videoUrl"] = cleanVideo
             if (dueAtMillis > 0L) payload["dueAtMillis"] = dueAtMillis
@@ -1951,7 +1986,11 @@ class UniCoreRepository(
                         payload["departmentName"] = InputValidator.sanitizeText(row.departmentName).take(80)
                     }
                     if (!row.sectionName.isNullOrBlank()) {
-                        payload["sectionName"] = InputValidator.sanitizeText(row.sectionName).take(40)
+                        val cleanSec = InputValidator.sanitizeText(row.sectionName).take(40)
+                        payload["sectionName"] = cleanSec
+                        payload["sectionKey"] = ArabicNormalizer.normalizeSectionKey(cleanSec)
+                    } else {
+                        payload["sectionKey"] = "ALL"
                     }
                     if (matchedCourse != null) payload["courseId"] = matchedCourse.id
                     if (!row.videoUrl.isNullOrBlank()) {
@@ -2121,6 +2160,7 @@ class UniCoreRepository(
             val token = generateQrToken()
             val expiresAt = nowMs + 20_000L
 
+            val safeSectionKey = ArabicNormalizer.normalizeSectionKey(safeSection)
             val docRef = db.collection("attendance_sessions").document()
             docPath = docRef.path
             val payload = mutableMapOf<String, Any>(
@@ -2130,6 +2170,7 @@ class UniCoreRepository(
                 "hostName" to hostName,
                 "academicYear" to safeYear,
                 "sectionName" to safeSection,
+                "sectionKey" to safeSectionKey,
                 "sessionDateKey" to dateKey,
                 "startedAtMillis" to nowMs,
                 "status" to "active",
@@ -2165,6 +2206,7 @@ class UniCoreRepository(
                     departmentName = departmentName,
                     academicYear = safeYear,
                     sectionName = safeSection,
+                    sectionKey = safeSectionKey,
                     sessionDateKey = dateKey,
                     hostUid = uid,
                     hostName = hostName,
@@ -2267,7 +2309,7 @@ class UniCoreRepository(
         val docPath = "attendance_sessions/${parsed.sessionId}/records/$uid"
         return try {
             val sessionRef = db.collection("attendance_sessions").document(parsed.sessionId)
-            val sessionSnap = sessionRef.get().await()
+            val sessionSnap = sessionRef.get(Source.SERVER).await()
             if (!sessionSnap.exists()) {
                 return Result.failure(UserValidationException("جلسة الحضور غير موجودة أو تم حذفها."))
             }
@@ -2276,6 +2318,13 @@ class UniCoreRepository(
             if (session.status != "active") {
                 return Result.failure(UserValidationException("تم إغلاق جلسة الحضور من قِبل المحاضر."))
             }
+            if (!ArabicNormalizer.sectionsMatch(studentProfile.sectionName, session.sectionName)) {
+                return Result.failure(
+                    UserValidationException(
+                        "هذه الجلسة مخصصة لسكشن (${session.sectionName}) فقط ولا يمكنك تسجيل الحضور في سكشن غير سكشنك."
+                    )
+                )
+            }
             val nowMs = System.currentTimeMillis()
             val tokenMatched = parsed.token == session.activeToken ||
                 (!session.previousToken.isNullOrBlank() && parsed.token == session.previousToken)
@@ -2283,7 +2332,7 @@ class UniCoreRepository(
                 return Result.failure(UserValidationException("انتهت صلاحية رمز QR المتجدد. امسح الرمز الحالي المعروض على الشاشة."))
             }
             val recordRef = sessionRef.collection("records").document(uid)
-            val existingRecord = runCatching { recordRef.get().await() }.getOrNull()
+            val existingRecord = runCatching { recordRef.get(Source.SERVER).await() }.getOrNull()
             if (existingRecord != null && existingRecord.exists()) {
                 return Result.failure(UserValidationException("تم تسجيل حضورك بالفعل في هذه الجلسة."))
             }
@@ -2298,6 +2347,7 @@ class UniCoreRepository(
             val cleanDept = studentProfile.departmentName?.let { InputValidator.sanitizeText(it).take(80) }
             val cleanYear = studentProfile.academicYear?.takeIf { it.isNotBlank() } ?: session.academicYear
             val cleanSection = studentProfile.sectionName?.takeIf { it.isNotBlank() } ?: session.sectionName
+            val cleanSectionKey = ArabicNormalizer.normalizeSectionKey(cleanSection)
 
             val batch = db.batch()
             batch.set(
@@ -2316,6 +2366,7 @@ class UniCoreRepository(
                 "studentName" to cleanName,
                 "academicYear" to cleanYear.take(40),
                 "sectionName" to cleanSection.take(40),
+                "sectionKey" to cleanSectionKey,
                 "checkInMillis" to nowMs,
                 "status" to "PRESENT",
                 "scannedToken" to parsed.token,
@@ -2340,6 +2391,7 @@ class UniCoreRepository(
                     departmentName = cleanDept,
                     academicYear = cleanYear,
                     sectionName = cleanSection,
+                    sectionKey = cleanSectionKey,
                     checkInMillis = nowMs,
                     status = "PRESENT"
                 )
@@ -2381,6 +2433,7 @@ class UniCoreRepository(
             val actorUid = requireUserId()
             val nowMs = System.currentTimeMillis()
             val recRef = db.collection("attendance_sessions").document(session.id).collection("records").document(targetDocId)
+            val recSection = (targetStudent?.sectionName?.takeIf { it.isNotBlank() } ?: session.sectionName).take(40)
             val payload = mutableMapOf<String, Any>(
                 "sessionId" to session.id,
                 "courseId" to session.courseId.ifBlank { "general_course" },
@@ -2389,7 +2442,8 @@ class UniCoreRepository(
                 "studentCode" to code,
                 "studentName" to cleanName,
                 "academicYear" to (targetStudent?.academicYear?.takeIf { it.isNotBlank() } ?: session.academicYear).take(40),
-                "sectionName" to (targetStudent?.sectionName?.takeIf { it.isNotBlank() } ?: session.sectionName).take(40),
+                "sectionName" to recSection,
+                "sectionKey" to ArabicNormalizer.normalizeSectionKey(recSection),
                 "checkInMillis" to nowMs,
                 "status" to safeStatus,
                 "recordedByUid" to actorUid,
@@ -2404,6 +2458,45 @@ class UniCoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAttendanceSessionAsSuperAdmin(
+        sessionId: String,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val cleanId = when (val r = InputValidator.validateId(sessionId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val docPath = "attendance_sessions/$cleanId"
+        return try {
+            requireUserId()
+            val sessionRef = db.collection("attendance_sessions").document(cleanId)
+            val recordsSnap = runCatching { sessionRef.collection("records").get(Source.SERVER).await() }
+                .getOrElse { sessionRef.collection("records").get().await() }
+            val devicesSnap = runCatching { sessionRef.collection("devices").get(Source.SERVER).await() }
+                .getOrElse { sessionRef.collection("devices").get().await() }
+
+            val allRefs = recordsSnap.documents.map { it.reference } + devicesSnap.documents.map { it.reference }
+            allRefs.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+            sessionRef.delete().await()
+            governance.logAuditEvent(
+                action = "ATTENDANCE_SESSION_DELETED",
+                severity = AuditSeverity.HIGH,
+                targetPath = docPath,
+                details = "Super Admin deleted QR attendance session and ${recordsSnap.size()} attendance records."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -2517,6 +2610,7 @@ class UniCoreRepository(
                 "academicYear" to safeYear,
                 "section" to safeSection,
                 "sectionName" to safeSection,
+                "sectionKey" to ArabicNormalizer.normalizeSectionKey(safeSection),
                 "scheduledAt" to scheduledAtMillis.coerceAtLeast(0L),
                 "durationMinutes" to durationMinutes.coerceIn(5, 360).toLong(),
                 "status" to statusStr,
@@ -2671,7 +2765,11 @@ class UniCoreRepository(
             if (lecture.courseName.isNotBlank()) payload["courseName"] = lecture.courseName.take(120)
             if (lecture.doctorId.isNotBlank()) payload["doctorId"] = lecture.doctorId
             if (lecture.effectiveYear.isNotBlank()) payload["year"] = lecture.effectiveYear.take(40)
-            if (lecture.effectiveSection.isNotBlank()) payload["section"] = lecture.effectiveSection.take(40)
+            if (lecture.effectiveSection.isNotBlank()) {
+                val cleanSec = lecture.effectiveSection.take(40)
+                payload["section"] = cleanSec
+                payload["sectionKey"] = ArabicNormalizer.normalizeSectionKey(cleanSec)
+            }
 
             db.collection("lectures").document(lecture.id)
                 .collection("attendance").document(uid)
@@ -2964,6 +3062,61 @@ class UniCoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun forceRefreshServerCache(isStaff: Boolean, studentYear: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val cleanYear = studentYear.trim()
+            coroutineScope {
+                val tasks = mutableListOf(
+                    async { db.collection("system_settings").document("global").get(Source.SERVER).await() },
+                    async { db.collection("departments").get(Source.SERVER).await() },
+                    async { db.collection("academic_sections").get(Source.SERVER).await() }
+                )
+                if (isStaff) {
+                    tasks.add(async { db.collection("courses").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("schedule_items").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("lectures").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("quizzes").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("attendance_sessions").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("instructions").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("drive_folders").get(Source.SERVER).await() })
+                } else if (cleanYear.isNotBlank()) {
+                    tasks.add(async {
+                        db.collection("courses").whereEqualTo("published", true)
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("schedule_items").whereEqualTo("published", true)
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("lectures").whereIn("year", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("quizzes").whereEqualTo("published", true)
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("attendance_sessions").whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("instructions").whereEqualTo("published", true)
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                    tasks.add(async {
+                        db.collection("drive_folders").whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
+                }
+                tasks.forEach { it.await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

@@ -1,0 +1,256 @@
+package com.example.data.cache
+
+import android.content.Context
+import android.util.LruCache
+import com.example.data.model.SystemSettings
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+object UniCoreCacheManager {
+
+    private const val FIRESTORE_CACHE_SIZE_BYTES = 100L * 1024L * 1024L // 100 MB persistent local cache
+    private const val COURSE_CACHE_MAX_BYTES = 80L * 1024L * 1024L // 80 MB LRU disk cap
+    private const val QUIZ_IMAGE_CACHE_MAX_BYTES = 25L * 1024L * 1024L // 25 MB LRU disk cap
+    private const val SETTINGS_PREFS = "unicore_settings_snapshot_v1"
+    private const val KEY_SETTINGS_JSON = "global_settings_json"
+
+    private val configuredInstances = ConcurrentHashMap.newKeySet<Int>()
+
+    // Bounded 8 MB in-memory LRU for recently viewed quiz images
+    private val quizMemoryCache = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
+
+    /**
+     * Configures Firestore with explicit 100 MB persistent local disk cache + local index manager
+     * safely and idempotently before reads/listeners begin.
+     */
+    fun configureFirestore(db: FirebaseFirestore) {
+        val identity = System.identityHashCode(db)
+        if (!configuredInstances.add(identity)) return
+        runCatching {
+            val persistentSettings = PersistentCacheSettings.newBuilder()
+                .setSizeBytes(FIRESTORE_CACHE_SIZE_BYTES)
+                .build()
+            val settings = FirebaseFirestoreSettings.Builder(db.firestoreSettings)
+                .setLocalCacheSettings(persistentSettings)
+                .build()
+            db.firestoreSettings = settings
+        }
+        runCatching {
+            db.persistentCacheIndexManager?.enableIndexAutoCreation()
+        }
+    }
+
+    fun courseCacheDir(context: Context): File =
+        File(context.applicationContext.filesDir, "course_cache").apply { mkdirs() }
+
+    fun quizImageCacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "quiz_image_cache").apply { mkdirs() }
+
+    /**
+     * Deletes superseded cached files for a courseId (keepFileName preserved) and enforces LRU size cap.
+     */
+    fun evictSupersededCourseFiles(context: Context, courseId: String, keepFileName: String? = null) {
+        if (courseId.isBlank()) return
+        runCatching {
+            val dir = courseCacheDir(context)
+            val prefix = "course_${courseId}_"
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.startsWith(prefix) && file.name != keepFileName) {
+                    file.delete()
+                }
+            }
+            pruneDirectoryLru(dir, COURSE_CACHE_MAX_BYTES, excludePrefix = "gdrive_")
+        }
+    }
+
+    fun invalidateCourseCache(context: Context, courseId: String) {
+        evictSupersededCourseFiles(context, courseId, keepFileName = null)
+    }
+
+    fun pruneCourseCacheLru(context: Context) {
+        runCatching {
+            pruneDirectoryLru(courseCacheDir(context), COURSE_CACHE_MAX_BYTES, excludePrefix = "gdrive_")
+        }
+    }
+
+    suspend fun getCachedQuizImage(
+        context: Context,
+        quizId: String,
+        versionTag: String
+    ): ByteArray? {
+        if (quizId.isBlank()) return null
+        val cacheKey = "${quizId}_$versionTag"
+        quizMemoryCache.get(cacheKey)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = quizImageCacheDir(context)
+                val file = File(dir, "quiz_${cacheKey}.img")
+                if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return@runCatching null
+                if (file.exists() && file.length() > 0L) {
+                    file.setLastModified(System.currentTimeMillis())
+                    val bytes = file.readBytes()
+                    quizMemoryCache.put(cacheKey, bytes)
+                    bytes
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+    }
+
+    suspend fun putCachedQuizImage(
+        context: Context,
+        quizId: String,
+        versionTag: String,
+        bytes: ByteArray
+    ) {
+        if (quizId.isBlank() || bytes.isEmpty()) return
+        val cacheKey = "${quizId}_$versionTag"
+        quizMemoryCache.put(cacheKey, bytes)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = quizImageCacheDir(context)
+                val targetName = "quiz_${cacheKey}.img"
+                // Delete older cached images for the same quizId so edited quiz images never stale
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.startsWith("quiz_${quizId}_") && f.name != targetName) {
+                        f.delete()
+                    }
+                }
+                val file = File(dir, targetName)
+                if (file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                    val tmp = File(dir, "$targetName.tmp")
+                    tmp.writeBytes(bytes)
+                    if (file.exists()) file.delete()
+                    tmp.renameTo(file)
+                }
+                pruneDirectoryLru(dir, QUIZ_IMAGE_CACHE_MAX_BYTES)
+            }
+        }
+    }
+
+    fun invalidateQuizImage(context: Context, quizId: String) {
+        if (quizId.isBlank()) return
+        runCatching {
+            val snapshot = quizMemoryCache.snapshot()
+            snapshot.keys.filter { it.startsWith("${quizId}_") }.forEach { quizMemoryCache.remove(it) }
+            quizImageCacheDir(context).listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("quiz_${quizId}_")) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    fun clearTransientCaches(context: Context) {
+        runCatching {
+            quizMemoryCache.evictAll()
+            quizImageCacheDir(context).listFiles()?.forEach { it.delete() }
+            File(context.applicationContext.filesDir, "drive_index.json").delete()
+        }
+    }
+
+    fun saveSystemSettingsSnapshot(context: Context, settings: SystemSettings) {
+        runCatching {
+            val obj = JSONObject().apply {
+                put("dailyAiLimitPerUser", settings.dailyAiLimitPerUser)
+                put("dailyWriteLimitPerUser", settings.dailyWriteLimitPerUser)
+                put("maxFileUploadBytes", settings.maxFileUploadBytes)
+                put("aiEnabled", settings.aiEnabled)
+                put("zeroCostLockActive", settings.zeroCostLockActive)
+                put("tutorialVideoUrl", settings.tutorialVideoUrl ?: "")
+                put("tutorialVideoTitle", settings.tutorialVideoTitle ?: "")
+                put("pomodoroFocusMinutes", settings.pomodoroFocusMinutes)
+                put("pomodoroBreakMinutes", settings.pomodoroBreakMinutes)
+                put("footerDevelopedBy", settings.footerDevelopedBy ?: "")
+                put("footerPoweredBy", settings.footerPoweredBy ?: "")
+                put("footerDirectedBy", settings.footerDirectedBy ?: "")
+                put("creditsTypewriterEnabled", settings.creditsTypewriterEnabled)
+                put("creditsPlacements", JSONArray(settings.creditsPlacements))
+                put("scheduleImportUrl", settings.scheduleImportUrl ?: "")
+                put("showAttendanceInProgress", settings.showAttendanceInProgress)
+                put("progressAttendanceWeight", settings.progressAttendanceWeight)
+                put("jitsiDomain", settings.jitsiDomain)
+                put("jitsiFallbackDomain", settings.jitsiFallbackDomain)
+            }
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SETTINGS_JSON, obj.toString())
+                .apply()
+        }
+    }
+
+    fun loadSystemSettingsSnapshot(context: Context): SystemSettings? {
+        return runCatching {
+            val raw = context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_SETTINGS_JSON, null)
+                ?: return null
+            val obj = JSONObject(raw)
+            val placements = mutableListOf<String>()
+            val arr = obj.optJSONArray("creditsPlacements")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i)?.takeIf { it.isNotBlank() }?.let { placements.add(it) }
+                }
+            }
+            SystemSettings(
+                id = "global",
+                dailyAiLimitPerUser = obj.optLong("dailyAiLimitPerUser", 20L),
+                dailyWriteLimitPerUser = obj.optLong("dailyWriteLimitPerUser", 100L),
+                maxFileUploadBytes = obj.optLong("maxFileUploadBytes", 5_242_880L),
+                aiEnabled = obj.optBoolean("aiEnabled", true),
+                zeroCostLockActive = obj.optBoolean("zeroCostLockActive", false),
+                tutorialVideoUrl = obj.optString("tutorialVideoUrl").takeIf { it.isNotBlank() },
+                tutorialVideoTitle = obj.optString("tutorialVideoTitle").takeIf { it.isNotBlank() },
+                pomodoroFocusMinutes = obj.optLong("pomodoroFocusMinutes", 25L),
+                pomodoroBreakMinutes = obj.optLong("pomodoroBreakMinutes", 5L),
+                footerDevelopedBy = obj.optString("footerDevelopedBy").takeIf { it.isNotBlank() },
+                footerPoweredBy = obj.optString("footerPoweredBy").takeIf { it.isNotBlank() },
+                footerDirectedBy = obj.optString("footerDirectedBy").takeIf { it.isNotBlank() },
+                creditsTypewriterEnabled = obj.optBoolean("creditsTypewriterEnabled", true),
+                creditsPlacements = if (placements.isEmpty()) listOf("ALL") else placements,
+                scheduleImportUrl = obj.optString("scheduleImportUrl").takeIf { it.isNotBlank() },
+                showAttendanceInProgress = obj.optBoolean("showAttendanceInProgress", true),
+                progressAttendanceWeight = obj.optLong("progressAttendanceWeight", 25L),
+                jitsiDomain = obj.optString("jitsiDomain").ifBlank { "meet.jit.si" },
+                jitsiFallbackDomain = obj.optString("jitsiFallbackDomain").ifBlank { "meet.ffmuc.net" }
+            )
+        }.getOrNull()
+    }
+
+    internal fun pruneDirectoryLru(
+        dir: File,
+        maxBytes: Long,
+        excludePrefix: String? = null
+    ) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val candidates = dir.listFiles()
+            ?.filter { f ->
+                f.isFile &&
+                    !f.name.endsWith(".tmp") &&
+                    (excludePrefix == null || !f.name.startsWith(excludePrefix))
+            }
+            ?.sortedBy { it.lastModified() }
+            .orEmpty()
+        var total = candidates.sumOf { it.length() }
+        for (file in candidates) {
+            if (total <= maxBytes) break
+            val len = file.length()
+            if (file.delete()) {
+                total -= len
+            }
+        }
+    }
+}

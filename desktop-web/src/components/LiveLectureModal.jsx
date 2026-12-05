@@ -1,34 +1,41 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Info, LogOut, Radio, RefreshCw, RotateCcw, ShieldCheck, Video, X } from 'lucide-react';
+import { Info, LogOut, Radio, RefreshCw, RotateCcw, Server, ShieldCheck, Video, X } from 'lucide-react';
+import { validateJitsiDomain } from '../security/validators';
 
-let jitsiScriptPromise = null;
+const jitsiScriptPromises = new Map();
 
-function ensureJitsiExternalApiLoaded() {
+function ensureJitsiExternalApiLoaded(domain = 'meet.jit.si') {
   if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
-  if (window.JitsiMeetExternalAPI) return Promise.resolve(window.JitsiMeetExternalAPI);
-  if (jitsiScriptPromise) return jitsiScriptPromise;
+  if (jitsiScriptPromises.has(domain)) return jitsiScriptPromises.get(domain);
 
-  jitsiScriptPromise = new Promise((resolve, reject) => {
+  const promise = new Promise((resolve, reject) => {
+    if (window.JitsiMeetExternalAPI && document.querySelector(`script[data-jitsi-domain="${domain}"]`)) {
+      resolve(window.JitsiMeetExternalAPI);
+      return;
+    }
     const script = document.createElement('script');
-    script.src = 'https://meet.jit.si/external_api.js';
+    script.src = `https://${domain}/external_api.js`;
     script.async = true;
+    script.dataset.jitsiDomain = domain;
     script.onload = () => {
       if (window.JitsiMeetExternalAPI) resolve(window.JitsiMeetExternalAPI);
       else reject(new Error('Jitsi External API unavailable'));
     };
     script.onerror = () => {
-      jitsiScriptPromise = null;
-      reject(new Error('Failed to load Jitsi External API'));
+      jitsiScriptPromises.delete(domain);
+      reject(new Error(`Failed to load Jitsi External API from ${domain}`));
     };
     document.head.appendChild(script);
   });
-  return jitsiScriptPromise;
+  jitsiScriptPromises.set(domain, promise);
+  return promise;
 }
 
 export default function LiveLectureModal({
   lecture,
   userProfile,
   userRole,
+  systemSettings = null,
   strings,
   canRestartRoom = false,
   onRestartRoom,
@@ -38,8 +45,19 @@ export default function LiveLectureModal({
   const apiRef = useRef(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [useIframeFallback, setUseIframeFallback] = useState(false);
+  const [useBackupServer, setUseBackupServer] = useState(false);
   const [showWaitingNotice, setShowWaitingNotice] = useState(true);
   const [restarting, setRestarting] = useState(false);
+
+  const primaryDomain = useMemo(
+    () => validateJitsiDomain(systemSettings?.jitsiDomain, false).value || 'meet.jit.si',
+    [systemSettings?.jitsiDomain]
+  );
+  const fallbackDomain = useMemo(
+    () => validateJitsiDomain(systemSettings?.jitsiFallbackDomain, false).value || 'meet.ffmuc.net',
+    [systemSettings?.jitsiFallbackDomain]
+  );
+  const activeDomain = useBackupServer && fallbackDomain ? fallbackDomain : primaryDomain;
 
   const safeRoom = useMemo(() => {
     const raw = String(lecture?.roomName || lecture?.id || 'unicore-live')
@@ -64,7 +82,7 @@ export default function LiveLectureModal({
 
   useEffect(() => {
     setShowWaitingNotice(true);
-  }, [safeRoom, reloadNonce]);
+  }, [safeRoom, activeDomain, reloadNonce]);
 
   useEffect(() => {
     if (!lecture) return undefined;
@@ -80,11 +98,11 @@ export default function LiveLectureModal({
       apiRef.current = null;
     }
 
-    ensureJitsiExternalApiLoaded()
+    ensureJitsiExternalApiLoaded(activeDomain)
       .then((JitsiMeetExternalAPI) => {
         if (cancelled || !containerRef.current) return;
         containerRef.current.innerHTML = '';
-        const api = new JitsiMeetExternalAPI('meet.jit.si', {
+        const api = new JitsiMeetExternalAPI(activeDomain, {
           roomName: safeRoom,
           parentNode: containerRef.current,
           width: '100%',
@@ -134,7 +152,7 @@ export default function LiveLectureModal({
         apiRef.current = null;
       }
     };
-  }, [lecture?.id, safeRoom, reloadNonce, fullParticipantName, startMuted, onLeave]);
+  }, [lecture?.id, safeRoom, activeDomain, reloadNonce, fullParticipantName, startMuted, onLeave]);
 
   if (!lecture) return null;
 
@@ -153,8 +171,9 @@ export default function LiveLectureModal({
     'interfaceConfig.HIDE_INVITE_MORE_HEADER=true'
   ].join('&');
 
-  const jitsiSrc = `https://meet.jit.si/${safeRoom}#${jitsiHash}`;
+  const jitsiSrc = `https://${activeDomain}/${safeRoom}#${jitsiHash}`;
   const isHost = userRole !== 'STUDENT';
+  const hasBackupServer = Boolean(fallbackDomain && fallbackDomain !== primaryDomain);
 
   const handleRestart = async () => {
     if (!onRestartRoom || restarting) return;
@@ -197,7 +216,12 @@ export default function LiveLectureModal({
               <span>{lecture.title}</span>
             </div>
             <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.72)' }}>
-              {[lecture.courseName, lecture.doctorName, lecture.year !== 'ALL' ? lecture.year : null]
+              {[
+                lecture.courseName,
+                lecture.doctorName,
+                lecture.year !== 'ALL' ? lecture.year : null,
+                lecture.section && lecture.section !== 'ALL' ? lecture.section : null
+              ]
                 .filter(Boolean)
                 .join(' • ')}
             </div>
@@ -209,7 +233,7 @@ export default function LiveLectureModal({
             <ShieldCheck size={14} />
             <span>{fullParticipantName}</span>
           </span>
-          <span className="pill pill-secondary" title={safeRoom}>
+          <span className="pill pill-secondary" title={`${activeDomain}/${safeRoom}`}>
             <Radio size={13} />
             <span>{safeRoom}</span>
           </span>
@@ -222,6 +246,21 @@ export default function LiveLectureModal({
             <RefreshCw size={15} />
             <span>{strings.retryRoomAction}</span>
           </button>
+          {hasBackupServer ? (
+            <button
+              type="button"
+              className={`btn ${useBackupServer ? 'btn-primary' : 'btn-outlined'}`}
+              style={{ minHeight: '40px', padding: '6px 12px', borderRadius: '12px' }}
+              title={activeDomain}
+              onClick={() => {
+                setUseBackupServer((prev) => !prev);
+                setReloadNonce((n) => n + 1);
+              }}
+            >
+              <Server size={15} />
+              <span>{strings.switchBackupServerAction}</span>
+            </button>
+          ) : null}
           {canRestartRoom && onRestartRoom ? (
             <button
               type="button"
@@ -273,7 +312,7 @@ export default function LiveLectureModal({
       <div className="live-lecture-frame-wrap">
         {useIframeFallback ? (
           <iframe
-            key={`${safeRoom}-${reloadNonce}`}
+            key={`${safeRoom}-${activeDomain}-${reloadNonce}`}
             src={jitsiSrc}
             className="live-lecture-iframe"
             title={lecture.title || 'UniCore Live Lecture'}
@@ -283,7 +322,7 @@ export default function LiveLectureModal({
         ) : (
           <div
             ref={containerRef}
-            key={`${safeRoom}-${reloadNonce}`}
+            key={`${safeRoom}-${activeDomain}-${reloadNonce}`}
             style={{ width: '100%', height: '100%' }}
           />
         )}

@@ -103,6 +103,7 @@ data class UserProfile(
     val departmentName: String? = null,
     val academicYear: String? = null,
     val sectionName: String? = null,
+    val sectionKey: String? = null,
     val studentCode: String? = null,
     val placementCompleted: Boolean = false,
     val favoriteCourseIds: List<String> = emptyList(),
@@ -138,6 +139,8 @@ data class SystemSettings(
     val scheduleImportUrl: String? = null,
     val showAttendanceInProgress: Boolean = true,
     val progressAttendanceWeight: Long = 25L,
+    val jitsiDomain: String = "meet.jit.si",
+    val jitsiFallbackDomain: String = "meet.ffmuc.net",
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -232,6 +235,22 @@ data class AcademicDepartment(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class AcademicSection(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val sectionKey: String = "",
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String? = null,
+    val orderIndex: Long = 0L,
+    val createdBy: String = "",
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class DriveSyncedFile(
     val fileId: String,
     val folderId: String,
@@ -319,6 +338,7 @@ data class ScheduleItem(
     val departmentName: String? = null,
     val academicYear: String? = null,
     val sectionName: String? = null,
+    val sectionKey: String? = null,
     val courseId: String? = null,
     val videoUrl: String? = null,
     val dueAtMillis: Long = 0L,
@@ -355,6 +375,7 @@ data class Lecture(
     val academicYear: String? = null,
     val section: String = "ALL",
     val sectionName: String? = null,
+    val sectionKey: String? = null,
     val departmentId: String? = null,
     val departmentName: String? = null,
     val scheduledAt: Long = 0L,
@@ -418,6 +439,7 @@ data class AttendanceSession(
     val departmentName: String? = null,
     val academicYear: String = "ALL",
     val sectionName: String = "ALL",
+    val sectionKey: String? = null,
     val sessionDateKey: String = "",
     val hostUid: String = "",
     val hostName: String = "",
@@ -448,6 +470,7 @@ data class AttendanceRecord(
     val departmentName: String? = null,
     val academicYear: String = "ALL",
     val sectionName: String = "ALL",
+    val sectionKey: String? = null,
     val checkInMillis: Long = 0L,
     val status: String = "PRESENT",
     val scannedToken: String? = null,
@@ -784,9 +807,9 @@ object AcademicScopeFilter {
         }
         val sectionMatches = when {
             itemSection.isNullOrBlank() -> true
-            itemSection.equals("ALL", ignoreCase = true) -> true
-            profile.sectionName.isNullOrBlank() -> true
-            else -> itemSection.equals(profile.sectionName, ignoreCase = true)
+            com.example.util.ArabicNormalizer.normalizeSectionKey(itemSection) == "ALL" -> true
+            profile.sectionName.isNullOrBlank() -> false
+            else -> com.example.util.ArabicNormalizer.sectionsMatch(profile.sectionName, itemSection)
         }
         return deptMatches && yearMatches && sectionMatches
     }

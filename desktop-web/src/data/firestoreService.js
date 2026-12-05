@@ -5,6 +5,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -32,15 +33,27 @@ import {
   uint8ToBase64,
   UserValidationError,
   validateBoundedText,
+  validateJitsiDomain,
   validateOptionalHttpsUrl,
   validateSelectedUploadFile
 } from '../security/validators';
 import {
   normalizeArabicName,
+  normalizeSectionKey,
   normalizeStudentCode,
   parseQrAttendancePayload,
+  sectionsMatch,
   sha256HexString
 } from '../utils/arabicNormalize';
+import {
+  clearAllBlobCaches,
+  getCachedCourseBytes,
+  getCachedQuizImage,
+  invalidateCourseCache,
+  invalidateQuizCache,
+  putCachedCourseBytes,
+  putCachedQuizImage
+} from './webCacheService';
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'fvathyvhmed@gmail.com';
 const EMAIL_REGEX = /^[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -115,12 +128,12 @@ export function matchesStudentScope(userProfile, userRole, item) {
   const itemDeptId = item?.departmentId || '';
   const itemDeptName = item?.departmentName || '';
   const itemYear = item?.academicYear || '';
-  const itemSection = item?.sectionName || '';
+  const itemSection = item?.sectionKey || item?.sectionName || item?.section || '';
 
   const pDeptId = userProfile.departmentId || '';
   const pDeptName = userProfile.departmentName || '';
   const pYear = userProfile.academicYear || '';
-  const pSection = userProfile.sectionName || '';
+  const pSection = userProfile.sectionKey || userProfile.sectionName || '';
 
   const deptMatches =
     (!itemDeptId && !itemDeptName) ||
@@ -136,11 +149,7 @@ export function matchesStudentScope(userProfile, userRole, item) {
     !pYear ||
     itemYear.trim().toLowerCase() === pYear.trim().toLowerCase();
 
-  const sectionMatches =
-    !itemSection ||
-    itemSection.toUpperCase() === 'ALL' ||
-    !pSection ||
-    itemSection.trim().toLowerCase() === pSection.trim().toLowerCase();
+  const sectionMatches = sectionsMatch(pSection, itemSection);
 
   return deptMatches && yearMatches && sectionMatches;
 }
@@ -185,6 +194,8 @@ export const DEFAULT_SYSTEM_SETTINGS = {
   scheduleImportUrl: '',
   showAttendanceInProgress: true,
   progressAttendanceWeight: 25,
+  jitsiDomain: 'meet.jit.si',
+  jitsiFallbackDomain: 'meet.ffmuc.net',
   footerDevelopedBy: '',
   footerPoweredBy: 'Powered by UniCore',
   footerDirectedBy: '',
@@ -221,6 +232,18 @@ export function getCachedPublicSystemSettings() {
 function cachePublicSystemSettings(settings) {
   try {
     localStorage.setItem(PUBLIC_SETTINGS_CACHE_KEY, JSON.stringify({
+      dailyAiLimitPerUser: settings?.dailyAiLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyAiLimitPerUser,
+      dailyWriteLimitPerUser: settings?.dailyWriteLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyWriteLimitPerUser,
+      maxFileUploadBytes: settings?.maxFileUploadBytes ?? DEFAULT_SYSTEM_SETTINGS.maxFileUploadBytes,
+      aiEnabled: settings?.aiEnabled !== false,
+      zeroCostLockActive: Boolean(settings?.zeroCostLockActive),
+      pomodoroFocusMinutes: settings?.pomodoroFocusMinutes ?? 25,
+      pomodoroBreakMinutes: settings?.pomodoroBreakMinutes ?? 5,
+      scheduleImportUrl: settings?.scheduleImportUrl || '',
+      showAttendanceInProgress: settings?.showAttendanceInProgress !== false,
+      progressAttendanceWeight: settings?.progressAttendanceWeight ?? 25,
+      jitsiDomain: settings?.jitsiDomain || 'meet.jit.si',
+      jitsiFallbackDomain: settings?.jitsiFallbackDomain ?? 'meet.ffmuc.net',
       footerDevelopedBy: settings?.footerDevelopedBy || '',
       footerPoweredBy: settings?.footerPoweredBy || 'Powered by UniCore',
       footerDirectedBy: settings?.footerDirectedBy || '',
@@ -232,11 +255,12 @@ function cachePublicSystemSettings(settings) {
   }
 }
 
-export async function fetchPublicSystemSettings(db) {
+export async function fetchPublicSystemSettings(db, fromServer = false) {
   const cached = getCachedPublicSystemSettings();
   if (!db) return cached;
   try {
-    const snap = await getDoc(doc(db, 'system_settings', 'global'));
+    const ref = doc(db, 'system_settings', 'global');
+    const snap = fromServer ? await getDocFromServer(ref) : await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data() || {};
       const merged = {
@@ -252,6 +276,11 @@ export async function fetchPublicSystemSettings(db) {
     // Return cached fallback when offline or blocked
   }
   return cached;
+}
+
+export async function forceRefreshServerCache(db) {
+  await clearAllBlobCaches();
+  return fetchPublicSystemSettings(db, true);
 }
 
 export function isValidJitsiRoomName(roomName) {
@@ -982,6 +1011,7 @@ export async function updateCourseDetails(
   };
 
   await updateDoc(doc(db, 'courses', courseId), updates);
+  await invalidateCourseCache(courseId).catch(() => {});
 }
 
 export async function deleteCourse(db, courseId) {
@@ -993,12 +1023,28 @@ export async function deleteCourse(db, courseId) {
     // Proceed deleting course document
   }
   await deleteDoc(doc(db, 'courses', courseId));
+  await invalidateCourseCache(courseId).catch(() => {});
 }
 
 export async function downloadCourseAttachmentBytes(db, course) {
   if (!course?.hasAttachment || !course?.chunkCount || !course?.attachmentSha256) {
     throw new UserValidationError('This course does not have a downloadable attachment.');
   }
+  const expectedSha = String(course.attachmentSha256).toLowerCase();
+  const cachedBytes = await getCachedCourseBytes(course.id, expectedSha).catch(() => null);
+  if (cachedBytes instanceof Uint8Array && cachedBytes.byteLength > 0) {
+    const cachedSha = await sha256Hex(cachedBytes);
+    if (cachedSha.toLowerCase() === expectedSha) {
+      return {
+        bytes: cachedBytes,
+        base64: uint8ToBase64(cachedBytes),
+        fileName: course.attachmentName || 'material.pdf',
+        mimeType: course.attachmentMimeType || 'application/pdf',
+        fromCache: true
+      };
+    }
+  }
+
   const chunkSnap = await getDocs(collection(db, 'courses', course.id, 'chunks'));
   const ordered = chunkSnap.docs
     .map((d) => ({
@@ -1022,9 +1068,11 @@ export async function downloadCourseAttachmentBytes(db, course) {
   }
 
   const actualSha = await sha256Hex(combined);
-  if (actualSha.toLowerCase() !== String(course.attachmentSha256).toLowerCase()) {
+  if (actualSha.toLowerCase() !== expectedSha) {
     throw new Error('File integrity check (SHA-256) failed.');
   }
+
+  await putCachedCourseBytes(course.id, expectedSha, combined).catch(() => {});
 
   return {
     bytes: combined,
@@ -1086,6 +1134,104 @@ export async function deleteDepartment(db, auth, deptId) {
   if (!isValidId(deptId)) throw new UserValidationError('Invalid department ID.');
   await deleteDoc(doc(db, 'departments', deptId));
   await logAuditEvent(db, auth, 'DEPARTMENT_UPDATED', 'INFO', `departments/${deptId}`, 'Deleted academic department.');
+}
+
+// --- Managed Academic Sections (SUPER_ADMIN CRUD) ---
+
+export function subscribeAcademicSections(db, onData, onError) {
+  return onSnapshot(
+    collection(db, 'academic_sections'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort(
+          (a, b) =>
+            (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0) ||
+            String(a.name || '').localeCompare(String(b.name || ''))
+        );
+      onData(list);
+    },
+    onError
+  );
+}
+
+export async function upsertAcademicSection(
+  db,
+  auth,
+  { existingSectionId = null, name, departmentId = null, departmentName = null, academicYear = null, orderIndex = 0 }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  assertCleanText(`${name} ${departmentName || ''} ${academicYear || ''}`);
+  const nRes = validateBoundedText(name, 'Section name', 1, 40);
+  if (!nRes.valid) throw new UserValidationError(nRes.reason);
+
+  const sectionKey = normalizeSectionKey(nRes.value);
+  const safeOrder = Math.max(0, Math.min(500, Math.trunc(Number(orderIndex) || 0)));
+  const cleanDeptId = departmentId && isValidId(departmentId) ? departmentId : '';
+  const cleanDeptName = departmentName ? sanitizeText(departmentName).slice(0, 80) : '';
+  const cleanYear = academicYear ? sanitizeText(academicYear).slice(0, 40) : '';
+
+  if (existingSectionId && isValidId(existingSectionId)) {
+    const updates = {
+      name: nRes.value,
+      sectionKey,
+      departmentId: cleanDeptId ? cleanDeptId : deleteField(),
+      departmentName: cleanDeptName ? cleanDeptName : deleteField(),
+      academicYear: cleanYear ? cleanYear : deleteField(),
+      orderIndex: safeOrder,
+      updatedBy: uid,
+      updatedAt: serverTimestamp()
+    };
+    await updateDoc(doc(db, 'academic_sections', existingSectionId), updates);
+    await logAuditEvent(
+      db,
+      auth,
+      'SECTION_UPDATED',
+      'INFO',
+      `academic_sections/${existingSectionId}`,
+      `Updated managed section '${nRes.value}' (${sectionKey}).`
+    );
+    return existingSectionId;
+  }
+
+  const sectionId = makeShortId('sec');
+  const payload = {
+    name: nRes.value,
+    sectionKey,
+    orderIndex: safeOrder,
+    createdBy: uid,
+    updatedBy: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (cleanDeptId) payload.departmentId = cleanDeptId;
+  if (cleanDeptName) payload.departmentName = cleanDeptName;
+  if (cleanYear) payload.academicYear = cleanYear;
+
+  await setDoc(doc(db, 'academic_sections', sectionId), payload);
+  await logAuditEvent(
+    db,
+    auth,
+    'SECTION_UPDATED',
+    'INFO',
+    `academic_sections/${sectionId}`,
+    `Created managed section '${nRes.value}' (${sectionKey}).`
+  );
+  return sectionId;
+}
+
+export async function deleteAcademicSection(db, auth, sectionId) {
+  if (!isValidId(sectionId)) throw new UserValidationError('Invalid section ID.');
+  await deleteDoc(doc(db, 'academic_sections', sectionId));
+  await logAuditEvent(
+    db,
+    auth,
+    'SECTION_UPDATED',
+    'INFO',
+    `academic_sections/${sectionId}`,
+    'Deleted managed academic section.'
+  );
 }
 
 // --- Drive Folders ---
@@ -1395,6 +1541,10 @@ export async function fetchQuizAnswerKeyForReview(db, quizId) {
 
 export async function loadQuizImageDataUrl(db, quiz) {
   if (!quiz?.hasImage || !quiz?.chunkCount) return null;
+  const versionTag = String(quiz.updatedAt?.toMillis?.() || quiz.chunkCount || 'v1');
+  const cached = await getCachedQuizImage(quiz.id, versionTag).catch(() => null);
+  if (cached) return cached;
+
   const snap = await getDocs(collection(db, 'quizzes', quiz.id, 'assets'));
   const ordered = snap.docs
     .map((d) => ({ idx: Number(d.data().chunkIndex ?? d.id), data: d.data().data }))
@@ -1402,7 +1552,9 @@ export async function loadQuizImageDataUrl(db, quiz) {
     .sort((a, b) => a.idx - b.idx);
   if (ordered.length === 0) return null;
   const base64 = ordered.map((x) => x.data).join('');
-  return `data:${quiz.imageMimeType || 'image/jpeg'};base64,${base64}`;
+  const dataUrl = `data:${quiz.imageMimeType || 'image/jpeg'};base64,${base64}`;
+  await putCachedQuizImage(quiz.id, versionTag, dataUrl).catch(() => {});
+  return dataUrl;
 }
 
 export async function deleteQuiz(db, quizId) {
@@ -1419,6 +1571,7 @@ export async function deleteQuiz(db, quizId) {
     // Ignore
   }
   await deleteDoc(doc(db, 'quizzes', quizId));
+  await invalidateQuizCache(quizId).catch(() => {});
 }
 
 export async function submitQuizAttempt(db, auth, { quiz, selectedIndices }) {
@@ -2274,6 +2427,8 @@ export async function updateSystemSettingsAsSuperAdmin(
     pomodoroBreakMinutes = 5,
     showAttendanceInProgress = true,
     progressAttendanceWeight = 25,
+    jitsiDomain = 'meet.jit.si',
+    jitsiFallbackDomain = 'meet.ffmuc.net',
     footerDevelopedBy = '',
     footerPoweredBy = '',
     footerDirectedBy = '',
@@ -2291,6 +2446,13 @@ export async function updateSystemSettingsAsSuperAdmin(
   if (!tutUrlCheck.valid) throw new UserValidationError(tutUrlCheck.reason);
   const schedUrlCheck = validateOptionalHttpsUrl(scheduleImportUrl);
   if (!schedUrlCheck.valid) throw new UserValidationError(schedUrlCheck.reason);
+  const jPrimaryCheck = validateJitsiDomain(jitsiDomain, true);
+  if (!jPrimaryCheck.valid) throw new UserValidationError(jPrimaryCheck.reason);
+  const jFallbackCheck = validateJitsiDomain(jitsiFallbackDomain, true);
+  if (!jFallbackCheck.valid) throw new UserValidationError(jFallbackCheck.reason);
+  const resolvedJitsiPrimary = jPrimaryCheck.value || 'meet.jit.si';
+  const resolvedJitsiFallback = jFallbackCheck.value || '';
+
   const cleanTitle = sanitizeText(tutorialVideoTitle || '').slice(0, 120);
   assertCleanText(`${footerDevelopedBy || ''} ${footerPoweredBy || ''} ${footerDirectedBy || ''}`);
   const cleanDevelopedBy = sanitizeText(footerDevelopedBy || '').slice(0, 120);
@@ -2307,6 +2469,8 @@ export async function updateSystemSettingsAsSuperAdmin(
     pomodoroBreakMinutes: breakMin,
     showAttendanceInProgress: showAttendanceInProgress !== false,
     progressAttendanceWeight: attWeight,
+    jitsiDomain: resolvedJitsiPrimary,
+    jitsiFallbackDomain: resolvedJitsiFallback ? resolvedJitsiFallback : deleteField(),
     tutorialVideoUrl: tutUrlCheck.value ? tutUrlCheck.value : deleteField(),
     tutorialVideoTitle: cleanTitle ? cleanTitle : deleteField(),
     scheduleImportUrl: schedUrlCheck.value ? schedUrlCheck.value : deleteField(),
@@ -2320,6 +2484,17 @@ export async function updateSystemSettingsAsSuperAdmin(
   });
 
   cachePublicSystemSettings({
+    dailyAiLimitPerUser: aiCap,
+    dailyWriteLimitPerUser: writeCap,
+    aiEnabled: Boolean(aiEnabled),
+    zeroCostLockActive: Boolean(zeroCostLockActive),
+    pomodoroFocusMinutes: focusMin,
+    pomodoroBreakMinutes: breakMin,
+    scheduleImportUrl: schedUrlCheck.value || '',
+    showAttendanceInProgress: showAttendanceInProgress !== false,
+    progressAttendanceWeight: attWeight,
+    jitsiDomain: resolvedJitsiPrimary,
+    jitsiFallbackDomain: resolvedJitsiFallback,
     footerDevelopedBy: cleanDevelopedBy,
     footerPoweredBy: cleanPoweredBy || 'Powered by UniCore',
     footerDirectedBy: cleanDirectedBy,
@@ -2333,7 +2508,7 @@ export async function updateSystemSettingsAsSuperAdmin(
     'SETTINGS_CHANGED',
     'HIGH',
     'system_settings/global',
-    `Super Admin updated settings: aiLimit=${aiCap}, pomodoro=${focusMin}/${breakMin}m, attWeight=${attWeight}%`
+    `Super Admin updated settings: aiLimit=${aiCap}, pomodoro=${focusMin}/${breakMin}m, attWeight=${attWeight}%, jitsi=${resolvedJitsiPrimary}`
   );
 }
 
@@ -2342,8 +2517,14 @@ export async function updateSystemSettingsAsSuperAdmin(
 export async function fetchStudentRosterPreview(db, rawStudentCode) {
   const code = normalizeStudentCode(rawStudentCode);
   if (code.length < 2) return null;
-  const snap = await getDoc(doc(db, 'student_roster', code));
-  return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  const ref = doc(db, 'student_roster', code);
+  try {
+    const snap = await getDocFromServer(ref);
+    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  } catch {
+    const snap = await getDoc(ref);
+    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  }
 }
 
 export async function saveUserAcademicPlacement(
@@ -2399,6 +2580,7 @@ export async function saveUserAcademicPlacement(
       updatedAt: serverTimestamp()
     });
 
+    const normalizedSecKey = normalizeSectionKey(sRes.value);
     if (!userSnap.exists()) {
       tx.set(userRef, {
         userId: uid,
@@ -2412,6 +2594,7 @@ export async function saveUserAcademicPlacement(
         departmentName: cleanDeptName,
         academicYear: yRes.value,
         sectionName: sRes.value,
+        sectionKey: normalizedSecKey,
         placementCompleted: true,
         lastActiveAtMillis: nowMs,
         createdAt: serverTimestamp(),
@@ -2426,6 +2609,7 @@ export async function saveUserAcademicPlacement(
         departmentName: cleanDeptName,
         academicYear: yRes.value,
         sectionName: sRes.value,
+        sectionKey: normalizedSecKey,
         placementCompleted: true,
         lastActiveAtMillis: nowMs,
         updatedAt: serverTimestamp()
@@ -2447,6 +2631,7 @@ export async function saveUserAcademicPlacement(
       departmentName: cleanDeptName,
       academicYear: yRes.value,
       sectionName: sRes.value,
+      sectionKey: normalizedSecKey,
       placementCompleted: true,
       lastActiveAtMillis: nowMs
     };
@@ -2620,6 +2805,7 @@ export async function updateStudentPlacementAsSuperAdmin(
     departmentName: dRes.value,
     academicYear: yRes.value,
     sectionName: sRes.value,
+    sectionKey: normalizeSectionKey(sRes.value),
     studentCode: cleanCode ? cleanCode : deleteField(),
     placementCompleted: true,
     updatedAt: serverTimestamp()
@@ -3056,7 +3242,9 @@ export async function createScheduleItem(
     payload.departmentName = sanitizeText(departmentName).slice(0, 80);
   }
   if (sectionName && sanitizeText(sectionName)) {
-    payload.sectionName = sanitizeText(sectionName).slice(0, 40);
+    const cleanSec = sanitizeText(sectionName).slice(0, 40);
+    payload.sectionName = cleanSec;
+    payload.sectionKey = normalizeSectionKey(cleanSec);
   }
   if (vRes.value) payload.videoUrl = vRes.value;
 
@@ -3096,7 +3284,11 @@ export async function bulkImportScheduleItems(db, auth, rows, departments = [], 
       if (matchedCourse?.id) payload.courseId = matchedCourse.id;
       if (matchedDept?.id) payload.departmentId = matchedDept.id;
       if (row.departmentName) payload.departmentName = sanitizeText(row.departmentName).slice(0, 80);
-      if (row.sectionName) payload.sectionName = sanitizeText(row.sectionName).slice(0, 40);
+      if (row.sectionName) {
+        const cleanSec = sanitizeText(row.sectionName).slice(0, 40);
+        payload.sectionName = cleanSec;
+        payload.sectionKey = normalizeSectionKey(cleanSec);
+      }
       if (row.videoUrl) payload.videoUrl = row.videoUrl;
       batch.set(doc(collection(db, 'schedule_items')), payload);
       count += 1;
@@ -3213,6 +3405,7 @@ export async function startAttendanceSession(
   const tokenExpiresAtMillis = nowMs + 20_000;
   const safeYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const safeSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
+  const safeSectionKey = normalizeSectionKey(safeSection);
 
   const docRef = doc(collection(db, 'attendance_sessions'));
   const payload = {
@@ -3222,6 +3415,7 @@ export async function startAttendanceSession(
     hostName,
     academicYear: safeYear,
     sectionName: safeSection,
+    sectionKey: safeSectionKey,
     sessionDateKey: dateKey,
     startedAtMillis: nowMs,
     status: 'active',
@@ -3316,13 +3510,18 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   }
 
   const sessionRef = doc(db, 'attendance_sessions', parsed.sessionId);
-  const sessionSnap = await getDoc(sessionRef);
+  const sessionSnap = await getDocFromServer(sessionRef);
   if (!sessionSnap.exists()) {
     throw new UserValidationError('جلسة الحضور غير موجودة أو تم حذفها.');
   }
   const session = { id: sessionSnap.id, ...sessionSnap.data() };
   if (session.status !== 'active') {
     throw new UserValidationError('تم إغلاق جلسة الحضور من قِبل المحاضر.');
+  }
+  const studentSec = studentProfile?.sectionKey || studentProfile?.sectionName || '';
+  const sessionSec = session.sectionKey || session.sectionName || '';
+  if (!sectionsMatch(studentSec, sessionSec)) {
+    throw new UserValidationError('غير مسموح: جلسة الحضور هذه مخصصة لسكشن آخر غير سكشنك المعتمد.');
   }
   const nowMs = Date.now();
   const tokenMatched =
@@ -3333,7 +3532,7 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   }
 
   const recordRef = doc(db, 'attendance_sessions', session.id, 'records', uid);
-  const existingRecord = await getDoc(recordRef).catch(() => null);
+  const existingRecord = await getDocFromServer(recordRef).catch(() => getDoc(recordRef).catch(() => null));
   if (existingRecord && existingRecord.exists()) {
     throw new UserValidationError('تم تسجيل حضورك بالفعل في هذه الجلسة.');
   }
@@ -3345,6 +3544,7 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   const cleanName = sanitizeText(studentProfile?.displayName || 'Student').slice(0, 80) || 'Student';
   const cleanYear = sanitizeText(studentProfile?.academicYear || session.academicYear || 'ALL').slice(0, 40) || 'ALL';
   const cleanSection = sanitizeText(studentProfile?.sectionName || session.sectionName || 'ALL').slice(0, 40) || 'ALL';
+  const cleanSectionKey = normalizeSectionKey(cleanSection);
 
   const batch = writeBatch(db);
   batch.set(deviceRef, {
@@ -3360,6 +3560,7 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
     studentName: cleanName,
     academicYear: cleanYear,
     sectionName: cleanSection,
+    sectionKey: cleanSectionKey,
     checkInMillis: nowMs,
     status: 'PRESENT',
     scannedToken: parsed.token,
@@ -3375,6 +3576,34 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   return recordPayload;
 }
 
+export async function deleteAttendanceSessionAsSuperAdmin(db, auth, session) {
+  const sessionId = session?.id;
+  if (!isValidId(sessionId)) throw new UserValidationError('Invalid attendance session ID.');
+
+  const [recordsSnap, devicesSnap] = await Promise.all([
+    getDocs(collection(db, 'attendance_sessions', sessionId, 'records')),
+    getDocs(collection(db, 'attendance_sessions', sessionId, 'devices'))
+  ]);
+
+  const docsToDelete = [...recordsSnap.docs, ...devicesSnap.docs];
+  for (let i = 0; i < docsToDelete.length; i += 350) {
+    const slice = docsToDelete.slice(i, i + 350);
+    const batch = writeBatch(db);
+    slice.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+
+  await deleteDoc(doc(db, 'attendance_sessions', sessionId));
+  await logAuditEvent(
+    db,
+    auth,
+    'ATTENDANCE_SESSION_DELETED',
+    'HIGH',
+    `attendance_sessions/${sessionId}`,
+    `Super Admin deleted QR attendance session '${session.courseName || sessionId}' and ${recordsSnap.docs.length} records.`
+  );
+}
+
 export async function upsertManualAttendanceRecord(
   db,
   auth,
@@ -3388,6 +3617,7 @@ export async function upsertManualAttendanceRecord(
   if (cleanName.length < 2) throw new UserValidationError('أدخل اسم الطالب.');
   const safeStatus = ['PRESENT', 'LATE', 'EXCUSED'].includes(status) ? status : 'PRESENT';
   const targetDocId = targetStudent?.userId || `manual_${code}`;
+  const cleanSection = targetStudent?.sectionName || session.sectionName || 'ALL';
   const payload = {
     sessionId: session.id,
     courseId: session.courseId || 'general_course',
@@ -3396,7 +3626,8 @@ export async function upsertManualAttendanceRecord(
     studentCode: code,
     studentName: cleanName,
     academicYear: targetStudent?.academicYear || session.academicYear || 'ALL',
-    sectionName: targetStudent?.sectionName || session.sectionName || 'ALL',
+    sectionName: cleanSection,
+    sectionKey: normalizeSectionKey(cleanSection),
     checkInMillis: Date.now(),
     status: safeStatus,
     recordedByUid: actorUid,
@@ -3466,6 +3697,7 @@ export async function createLecture(
 
   const cleanYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const cleanSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
+  const cleanSectionKey = normalizeSectionKey(cleanSection);
   const status = startLiveImmediately ? 'live' : 'scheduled';
   const roomName = generateSafeJitsiRoomName(cRes.value);
 
@@ -3479,6 +3711,7 @@ export async function createLecture(
     academicYear: cleanYear,
     section: cleanSection,
     sectionName: cleanSection,
+    sectionKey: cleanSectionKey,
     scheduledAt: whenMs,
     durationMinutes: dur,
     status,

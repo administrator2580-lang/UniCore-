@@ -13,14 +13,18 @@ import {
   GraduationCap,
   Headset,
   Image as ImageIcon,
+  Layers,
   Link2Off,
   Lock,
   LogOut,
   Moon,
   Palette,
+  Plus,
+  RefreshCw,
   Reply,
   Search,
   Send,
+  Server,
   Settings,
   Shield,
   ShieldAlert,
@@ -40,6 +44,7 @@ import {
 } from '../firebase/config';
 import {
   bulkImportRoster,
+  deleteAcademicSection,
   deleteRosterEntry,
   deleteSupportMessage,
   deleteUserAccountAsSuperAdmin,
@@ -60,6 +65,7 @@ import {
   updateDoctorScope,
   updateStudentPlacementAsSuperAdmin,
   updateSystemSettingsAsSuperAdmin,
+  upsertAcademicSection,
   upsertRosterEntry
 } from '../data/firestoreService';
 import {
@@ -69,6 +75,9 @@ import {
 } from '../utils/excelUtils';
 /* global __UNICORE_IS_PROD__ */
 import { safeUserErrorMessage } from '../security/validators';
+import { sectionsMatch } from '../utils/arabicNormalize';
+
+const DEFAULT_SECTION_CHIPS = ['سكشن 1', 'سكشن 2', 'سكشن 3', 'سكشن 4'];
 
 export default function AccountConsoleView({
   strings,
@@ -88,7 +97,10 @@ export default function AccountConsoleView({
   onSetSoundEnabled,
   onTestSound,
   onOpenPlacementModal,
+  onForceRefreshCache = null,
+  isRefreshingCache = false,
   departments = [],
+  academicSections = [],
   courses = [],
   usersDirectory,
   studentRoster = [],
@@ -112,6 +124,7 @@ export default function AccountConsoleView({
   const [userSearch, setUserSearch] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterModalEntry, setRosterModalEntry] = useState(null); // null | {} | existingEntry
+  const [sectionModalTarget, setSectionModalTarget] = useState(null); // null | {} | existingSection
   const [importingRoster, setImportingRoster] = useState(false);
 
   const [aiEnabled, setAiEnabled] = useState(Boolean(systemSettings?.aiEnabled ?? true));
@@ -132,6 +145,10 @@ export default function AccountConsoleView({
   );
   const [progressAttendanceWeight, setProgressAttendanceWeight] = useState(
     String(systemSettings?.progressAttendanceWeight ?? 25)
+  );
+  const [jitsiDomain, setJitsiDomain] = useState(systemSettings?.jitsiDomain || 'meet.jit.si');
+  const [jitsiFallbackDomain, setJitsiFallbackDomain] = useState(
+    systemSettings?.jitsiFallbackDomain ?? 'meet.ffmuc.net'
   );
   const [footerDevelopedBy, setFooterDevelopedBy] = useState(systemSettings?.footerDevelopedBy || '');
   const [footerPoweredBy, setFooterPoweredBy] = useState(systemSettings?.footerPoweredBy || '');
@@ -157,6 +174,8 @@ export default function AccountConsoleView({
     setPomodoroBreakMinutes(String(systemSettings?.pomodoroBreakMinutes || 5));
     setShowAttendanceInProgress(systemSettings?.showAttendanceInProgress !== false);
     setProgressAttendanceWeight(String(systemSettings?.progressAttendanceWeight ?? 25));
+    setJitsiDomain(systemSettings?.jitsiDomain || 'meet.jit.si');
+    setJitsiFallbackDomain(systemSettings?.jitsiFallbackDomain ?? 'meet.ffmuc.net');
     setFooterDevelopedBy(systemSettings?.footerDevelopedBy || '');
     setFooterPoweredBy(systemSettings?.footerPoweredBy || '');
     setFooterDirectedBy(systemSettings?.footerDirectedBy || '');
@@ -418,6 +437,23 @@ export default function AccountConsoleView({
             {strings.testSoundAction}
           </button>
         </div>
+
+        {onForceRefreshCache ? (
+          <div className="row-between" style={{ flexWrap: 'wrap', paddingTop: '4px' }}>
+            <span className="muted" style={{ fontSize: '0.84rem' }}>
+              {strings.forceRefreshAction}
+            </span>
+            <button
+              type="button"
+              className="btn btn-outlined"
+              disabled={isRefreshingCache}
+              onClick={() => onForceRefreshCache()}
+            >
+              {isRefreshingCache ? <span className="spinner" /> : <RefreshCw size={15} />}
+              <span>{strings.forceRefreshAction}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Tiered Support & Escalation Messaging */}
@@ -837,6 +873,76 @@ export default function AccountConsoleView({
         </div>
       ) : null}
 
+      {/* Managed Academic Sections (SUPER_ADMIN ONLY) */}
+      {userRole === 'SUPER_ADMIN' ? (
+        <div className="m3-card">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div className="row-gap">
+              <Layers size={20} style={{ color: 'var(--gold)' }} />
+              <div>
+                <h3 style={{ margin: 0 }}>{strings.sectionsManagementTitle} ({academicSections.length})</h3>
+                <div className="muted" style={{ fontSize: '0.82rem' }}>{strings.sectionsManagementSub}</div>
+              </div>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={() => setSectionModalTarget({})}>
+              <Plus size={15} />
+              <span>{strings.addSectionAction}</span>
+            </button>
+          </div>
+
+          {academicSections.length === 0 ? (
+            <div className="muted">{strings.noSectionsDefinedYet}</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '280px', overflowY: 'auto' }}>
+              {academicSections.map((sec) => (
+                <div
+                  key={sec.id}
+                  className="m3-subsurface"
+                  style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700 }}>
+                      {sec.name}{' '}
+                      <span className="pill pill-tertiary" style={{ fontSize: '0.72rem' }}>
+                        {sec.sectionKey}
+                      </span>
+                    </div>
+                    <div className="muted" style={{ fontSize: '0.78rem' }}>
+                      {[sec.departmentName, sec.academicYear, `${strings.sectionOrderLabel}: ${sec.orderIndex ?? 0}`]
+                        .filter(Boolean)
+                        .join(' • ')}
+                    </div>
+                  </div>
+                  <div className="row-gap">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={strings.editCourseAction}
+                      onClick={() => setSectionModalTarget(sec)}
+                    >
+                      <Edit3 size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ color: 'var(--error)' }}
+                      title={strings.deleteLabel}
+                      onClick={() =>
+                        deleteAcademicSection(db, auth, sec.id).catch((e) =>
+                          onShowToast(safeUserErrorMessage(e, 'Could not delete academic section.'))
+                        )
+                      }
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {/* Super Admin Policy & Connection Controls */}
       {userRole === 'SUPER_ADMIN' ? (
         <div className="m3-card">
@@ -1040,6 +1146,32 @@ export default function AccountConsoleView({
             </div>
           </div>
 
+          <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">
+                <span className="row-gap" style={{ gap: '6px' }}>
+                  <Server size={14} style={{ color: 'var(--gold)' }} />
+                  <span>{strings.jitsiPrimaryDomainLabel}</span>
+                </span>
+              </label>
+              <input
+                className="m3-input"
+                placeholder="meet.jit.si"
+                value={jitsiDomain}
+                onChange={(e) => setJitsiDomain(e.target.value)}
+              />
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label className="field-label">{strings.jitsiFallbackDomainLabel}</label>
+              <input
+                className="m3-input"
+                placeholder="meet.ffmuc.net"
+                value={jitsiFallbackDomain}
+                onChange={(e) => setJitsiFallbackDomain(e.target.value)}
+              />
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-primary"
@@ -1057,6 +1189,8 @@ export default function AccountConsoleView({
                   pomodoroBreakMinutes,
                   showAttendanceInProgress,
                   progressAttendanceWeight,
+                  jitsiDomain,
+                  jitsiFallbackDomain,
                   footerDevelopedBy,
                   footerPoweredBy,
                   footerDirectedBy,
@@ -1270,6 +1404,7 @@ export default function AccountConsoleView({
           strings={strings}
           user={placementEditTarget}
           departments={departments}
+          academicSections={academicSections}
           onClose={() => setPlacementEditTarget(null)}
           onSubmit={async (payload) => {
             try {
@@ -1288,6 +1423,7 @@ export default function AccountConsoleView({
           strings={strings}
           entry={rosterModalEntry}
           departments={departments}
+          academicSections={academicSections}
           onClose={() => setRosterModalEntry(null)}
           onSubmit={async (payload) => {
             try {
@@ -1296,6 +1432,24 @@ export default function AccountConsoleView({
               onShowToast(strings.savePolicyButton);
             } catch (err) {
               onShowToast(safeUserErrorMessage(err, 'Could not save student roster record.'));
+            }
+          }}
+        />
+      ) : null}
+
+      {sectionModalTarget ? (
+        <UpsertAcademicSectionModal
+          strings={strings}
+          section={sectionModalTarget}
+          departments={departments}
+          onClose={() => setSectionModalTarget(null)}
+          onSubmit={async (payload) => {
+            try {
+              await upsertAcademicSection(db, auth, payload);
+              setSectionModalTarget(null);
+              onShowToast(strings.saveSectionAction);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not save academic section.'));
             }
           }}
         />
@@ -1989,13 +2143,27 @@ function ReplySupportModal({ strings, message, onClose, onSubmit }) {
   );
 }
 
-function EditStudentPlacementModal({ strings, user, departments = [], onClose, onSubmit }) {
+function EditStudentPlacementModal({
+  strings,
+  user,
+  departments = [],
+  academicSections = [],
+  onClose,
+  onSubmit
+}) {
   const [deptId, setDeptId] = useState(user?.departmentId || departments[0]?.id || '');
   const [deptNameInput, setDeptNameInput] = useState(user?.departmentName || departments[0]?.name || '');
   const [year, setYear] = useState(user?.academicYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState(user?.sectionName || '');
   const [studentCode, setStudentCode] = useState(user?.studentCode || '');
   const [saving, setSaving] = useState(false);
+
+  const sectionChips = useMemo(() => {
+    const names = Array.from(
+      new Set((academicSections || []).map((s) => String(s?.name || '').trim()).filter(Boolean))
+    );
+    return names.length > 0 ? names : DEFAULT_SECTION_CHIPS;
+  }, [academicSections]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -2058,6 +2226,18 @@ function EditStudentPlacementModal({ strings, user, departments = [], onClose, o
             <input className="m3-input" value={sectionName} onChange={(e) => setSectionName(e.target.value)} required />
           </div>
         </div>
+        <div className="chip-scroll">
+          {sectionChips.map((sec) => (
+            <button
+              key={sec}
+              type="button"
+              className={`m3-chip ${sectionName.trim() && sectionsMatch(sectionName, sec) ? 'selected' : ''}`}
+              onClick={() => setSectionName(sec)}
+            >
+              {sec}
+            </button>
+          ))}
+        </div>
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -2069,7 +2249,14 @@ function EditStudentPlacementModal({ strings, user, departments = [], onClose, o
   );
 }
 
-function UpsertRosterModal({ strings, entry, departments = [], onClose, onSubmit }) {
+function UpsertRosterModal({
+  strings,
+  entry,
+  departments = [],
+  academicSections = [],
+  onClose,
+  onSubmit
+}) {
   const isEdit = Boolean(entry?.studentCode);
   const [studentCode, setStudentCode] = useState(entry?.studentCode || '');
   const [studentName, setStudentName] = useState(entry?.studentName || '');
@@ -2078,6 +2265,13 @@ function UpsertRosterModal({ strings, entry, departments = [], onClose, onSubmit
   const [academicYear, setAcademicYear] = useState(entry?.academicYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState(entry?.sectionName || '');
   const [saving, setSaving] = useState(false);
+
+  const sectionChips = useMemo(() => {
+    const names = Array.from(
+      new Set((academicSections || []).map((s) => String(s?.name || '').trim()).filter(Boolean))
+    );
+    return names.length > 0 ? names : DEFAULT_SECTION_CHIPS;
+  }, [academicSections]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -2135,10 +2329,105 @@ function UpsertRosterModal({ strings, entry, departments = [], onClose, onSubmit
             <input className="m3-input" value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
           </div>
         </div>
+        <div className="chip-scroll">
+          {sectionChips.map((sec) => (
+            <button
+              key={sec}
+              type="button"
+              className={`m3-chip ${sectionName.trim() && sectionsMatch(sectionName, sec) ? 'selected' : ''}`}
+              onClick={() => setSectionName(sec)}
+            >
+              {sec}
+            </button>
+          ))}
+        </div>
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
           <button type="submit" className="btn btn-primary" disabled={saving || !studentCode.trim() || !studentName.trim()}>
             {saving ? <span className="spinner" /> : strings.savePolicyButton}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function UpsertAcademicSectionModal({ strings, section, departments = [], onClose, onSubmit }) {
+  const [name, setName] = useState(section?.name || '');
+  const [orderIndex, setOrderIndex] = useState(String(section?.orderIndex ?? 0));
+  const [deptId, setDeptId] = useState(section?.departmentId || '');
+  const [academicYear, setAcademicYear] = useState(section?.academicYear || '');
+  const [saving, setSaving] = useState(false);
+
+  const chosenDept = departments.find((d) => d.id === deptId) || null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        className="modal-panel"
+        style={{ maxWidth: '460px' }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSaving(true);
+          await onSubmit({
+            existingSectionId: section?.id || null,
+            name,
+            orderIndex,
+            departmentId: chosenDept?.id || null,
+            departmentName: chosenDept?.name || null,
+            academicYear: academicYear || null
+          });
+          setSaving(false);
+        }}
+      >
+        <div className="row-between">
+          <h3 style={{ margin: 0 }}>{section?.id ? strings.saveSectionAction : strings.addSectionAction}</h3>
+          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="row-gap">
+          <div className="field-group" style={{ flex: 2 }}>
+            <label className="field-label">{strings.sectionNameInputLabel}</label>
+            <input className="m3-input" value={name} onChange={(e) => setName(e.target.value)} required />
+          </div>
+          <div className="field-group" style={{ flex: 1 }}>
+            <label className="field-label">{strings.sectionOrderLabel}</label>
+            <input
+              className="m3-input"
+              type="number"
+              min={0}
+              max={500}
+              value={orderIndex}
+              onChange={(e) => setOrderIndex(e.target.value)}
+            />
+          </div>
+        </div>
+        {departments.length > 0 ? (
+          <div className="field-group">
+            <label className="field-label">{strings.selectDepartmentLabel}</label>
+            <select
+              className="m3-input"
+              value={deptId}
+              onChange={(e) => setDeptId(e.target.value)}
+            >
+              <option value="">{strings.allDepartments}</option>
+              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+        ) : null}
+        <div className="field-group">
+          <label className="field-label">{strings.selectYearLabel}</label>
+          <input
+            className="m3-input"
+            placeholder={strings.allYears}
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+          />
+        </div>
+        <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !name.trim()}>
+            {saving ? <span className="spinner" /> : strings.saveSectionAction}
           </button>
         </div>
       </form>

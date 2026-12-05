@@ -84,6 +84,8 @@ fun LiveLectureWebViewScreen(
     lecture: Lecture,
     userName: String,
     userRole: UserRole,
+    jitsiDomain: String = "meet.jit.si",
+    jitsiFallbackDomain: String = "meet.ffmuc.net",
     canRestartRoom: Boolean = false,
     onRestartRoom: (Lecture) -> Unit = {},
     onLeave: () -> Unit
@@ -91,6 +93,34 @@ fun LiveLectureWebViewScreen(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
+
+    fun normalizeHost(raw: String?, fallback: String): String {
+        val cleaned = raw.orEmpty()
+            .trim()
+            .lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore(":")
+        return cleaned.ifBlank { fallback }
+    }
+
+    val primaryHost = remember(jitsiDomain) { normalizeHost(jitsiDomain, "meet.jit.si") }
+    val fallbackHost = remember(jitsiFallbackDomain) { normalizeHost(jitsiFallbackDomain, "meet.ffmuc.net") }
+    var activeHost by remember(primaryHost) { mutableStateOf(primaryHost) }
+
+    fun isAllowedJitsiHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        if (h.isBlank()) return false
+        return h == primaryHost ||
+            h.endsWith(".$primaryHost") ||
+            h == fallbackHost ||
+            h.endsWith(".$fallbackHost") ||
+            h == "meet.jit.si" ||
+            h.endsWith(".jit.si") ||
+            h == "meet.ffmuc.net" ||
+            h.endsWith(".ffmuc.net")
+    }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
@@ -140,7 +170,7 @@ fun LiveLectureWebViewScreen(
         onLeave()
     }
 
-    DisposableEffect(lecture.id, lecture.roomName, reloadNonce) {
+    DisposableEffect(lecture.id, lecture.roomName, activeHost, reloadNonce) {
         onDispose {
             cleanupWebView()
         }
@@ -165,7 +195,7 @@ fun LiveLectureWebViewScreen(
     val encodedName = Uri.encode(jitsiDisplayLabel)
     val startAudioMuted = userRole == UserRole.STUDENT
 
-    val jitsiUrl = remember(safeRoom, encodedName, startAudioMuted) {
+    val jitsiUrl = remember(activeHost, safeRoom, encodedName, startAudioMuted) {
         listOf(
             "userInfo.displayName=\"$encodedName\"",
             "config.prejoinPageEnabled=false",
@@ -183,7 +213,7 @@ fun LiveLectureWebViewScreen(
             "interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false",
             "interfaceConfig.DISABLE_JOIN_LEAVE_NOTIFICATIONS=true",
             "interfaceConfig.HIDE_INVITE_MORE_HEADER=true"
-        ).joinToString("&", prefix = "https://meet.jit.si/$safeRoom#")
+        ).joinToString("&", prefix = "https://$activeHost/$safeRoom#")
     }
 
     val isHost = canRestartRoom ||
@@ -230,7 +260,7 @@ fun LiveLectureWebViewScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${lecture.courseName} • $jitsiDisplayLabel",
+                                text = "${lecture.courseName} • $jitsiDisplayLabel • $activeHost",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberSpark,
                                 maxLines = 1,
@@ -282,6 +312,26 @@ fun LiveLectureWebViewScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White
                         )
+                    }
+
+                    if (fallbackHost != primaryHost) {
+                        OutlinedButton(
+                            onClick = {
+                                cleanupWebView()
+                                activeHost = if (activeHost == primaryHost) fallbackHost else primaryHost
+                                reloadNonce += 1
+                            },
+                            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("switch_backup_jitsi_server_button")
+                        ) {
+                            Icon(Icons.Default.Autorenew, contentDescription = null, tint = GoldGlow, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = strings.switchBackupServerAction,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White
+                            )
+                        }
                     }
 
                     if (isHost) {
@@ -378,7 +428,7 @@ fun LiveLectureWebViewScreen(
                 }
             }
         } else {
-            key(safeRoom, reloadNonce) {
+            key(activeHost, safeRoom, reloadNonce) {
                 AndroidView(
                     modifier = Modifier
                         .fillMaxSize()
@@ -403,14 +453,14 @@ fun LiveLectureWebViewScreen(
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val host = request?.url?.host?.lowercase().orEmpty()
-                                    return host != "meet.jit.si" && !host.endsWith(".jit.si")
+                                    return !isAllowedJitsiHost(host)
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {
                                 override fun onPermissionRequest(request: PermissionRequest?) {
                                     val req = request ?: return
                                     val originHost = req.origin?.host?.lowercase().orEmpty()
-                                    if (originHost == "meet.jit.si" || originHost.endsWith(".jit.si")) {
+                                    if (isAllowedJitsiHost(originHost)) {
                                         req.grant(req.resources)
                                     } else {
                                         req.deny()

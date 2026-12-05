@@ -33,6 +33,38 @@ export function normalizeStudentCode(raw = '') {
     .slice(0, 40);
 }
 
+const SECTION_PREFIX_RE = /^(?:سيكشن|سكشن|فصل|مجموعه|مجموعة|section|sec|group|grp)[\s\-_#:]*([a-z0-9\u0621-\u064A]+)$/i;
+
+export function normalizeSectionKey(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'ALL';
+  const normalized = normalizeArabicName(trimmed);
+  if (['all', 'الكل', 'كل', 'عام', 'جميع السكاشن', 'كل السكاشن'].includes(normalized)) {
+    return 'ALL';
+  }
+  const m = normalized.match(SECTION_PREFIX_RE);
+  if (m && m[1]) {
+    const token = m[1].replace(/[^a-z0-9\u0621-\u064A_-]/g, '');
+    if (token) return `sec_${token}`.slice(0, 40);
+  }
+  const cleaned = normalized
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9\u0621-\u064A_-]/g, '')
+    .replace(/^_+|_+$/g, '');
+  if (/^\d+$/.test(cleaned)) {
+    return `sec_${cleaned}`.slice(0, 40);
+  }
+  return (cleaned || 'ALL').slice(0, 40);
+}
+
+export function sectionsMatch(studentSection, itemSection) {
+  const itemKey = normalizeSectionKey(itemSection);
+  if (itemKey === 'ALL') return true;
+  const studentKey = normalizeSectionKey(studentSection);
+  if (studentKey === 'ALL') return false;
+  return studentKey === itemKey;
+}
+
 export function buildQrPayloadString(sessionId, token, seq) {
   return JSON.stringify({ unicoreQr: 1, sid: sessionId, tok: token, seq });
 }

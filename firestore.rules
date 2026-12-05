@@ -159,6 +159,13 @@ service cloud.firestore {
         url.matches('^https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$');
     }
 
+    function isValidJitsiDomain(domain) {
+      return domain is string &&
+        domain.size() >= 4 &&
+        domain.size() <= 100 &&
+        domain.matches('^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
     function userHasAcademicYear() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         'academicYear' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
@@ -179,6 +186,40 @@ service cloud.firestore {
 
     function userSectionName() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionName;
+    }
+
+    function userHasSectionKey() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'sectionKey' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionKey is string &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionKey.size() >= 1;
+    }
+
+    function userSectionKey() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sectionKey;
+    }
+
+    function matchesStudentSection(data) {
+      return (
+        !('sectionKey' in data) &&
+        !('sectionName' in data) &&
+        !('section' in data)
+      ) || (
+        data.get('sectionKey', '__NONE__') == 'ALL' ||
+        (!('sectionKey' in data) && (
+          data.get('sectionName', '__NONE__') in ['ALL', 'الكل', ''] ||
+          data.get('section', '__NONE__') in ['ALL', 'الكل', '']
+        ))
+      ) || (
+        userHasSectionKey() &&
+        'sectionKey' in data &&
+        data.sectionKey == userSectionKey()
+      ) || (
+        userHasSectionName() && (
+          data.get('sectionName', '__NONE__') == userSectionName() ||
+          data.get('section', '__NONE__') == userSectionName()
+        )
+      );
     }
 
     function matchesStudentYear(data) {
@@ -240,6 +281,8 @@ service cloud.firestore {
         (!('footerDirectedBy' in data) || data.footerDirectedBy == null || (data.footerDirectedBy is string && data.footerDirectedBy.size() <= 120)) &&
         (!('creditsTypewriterEnabled' in data) || data.creditsTypewriterEnabled is bool) &&
         (!('creditsPlacements' in data) || isValidStringList(data.creditsPlacements, 10)) &&
+        (!('jitsiDomain' in data) || data.jitsiDomain == null || isValidJitsiDomain(data.jitsiDomain)) &&
+        (!('jitsiFallbackDomain' in data) || data.jitsiFallbackDomain == null || data.jitsiFallbackDomain == '' || isValidJitsiDomain(data.jitsiFallbackDomain)) &&
         data.updatedBy is string && isValidId(data.updatedBy) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -260,6 +303,7 @@ service cloud.firestore {
         (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
         (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&
+        (!('sectionKey' in data) || data.sectionKey == null || (data.sectionKey is string && data.sectionKey.size() <= 40)) &&
         (!('placementCompleted' in data) || data.placementCompleted is bool) &&
         (!('favoriteCourseIds' in data) || isValidStringList(data.favoriteCourseIds, 100)) &&
         (!('completedAssignmentIds' in data) || isValidStringList(data.completedAssignmentIds, 200)) &&
@@ -356,6 +400,19 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAcademicSection(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40 &&
+        (!('departmentId' in data) || data.departmentId == null || data.departmentId == '' || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
+        (!('orderIndex' in data) || (data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500)) &&
+        (!('createdBy' in data) || isValidId(data.createdBy)) &&
+        data.updatedBy is string && isValidId(data.updatedBy) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidAssignment(data) {
       return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
         data.description is string && data.description.size() <= 800 &&
@@ -435,6 +492,7 @@ service cloud.firestore {
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
         data.section is string && data.section.size() >= 1 && data.section.size() <= 40 &&
         (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        (!('sectionKey' in data) || (data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40)) &&
         (!('departmentId' in data) || isValidId(data.departmentId)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
         data.scheduledAt is int && data.scheduledAt >= 0 &&
@@ -458,6 +516,7 @@ service cloud.firestore {
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40)) &&
         (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40)) &&
+        (!('sectionKey' in data) || (data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40)) &&
         (!('courseId' in data) || isValidId(data.courseId)) &&
         (!('videoUrl' in data) || isValidHttpsUrl(data.videoUrl)) &&
         (!('dueAtMillis' in data) || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
@@ -615,6 +674,8 @@ service cloud.firestore {
           'ROSTER_IMPORTED',
           'ATTENDANCE_SESSION_STARTED',
           'ATTENDANCE_SESSION_ENDED',
+          'ATTENDANCE_SESSION_DELETED',
+          'SECTION_UPDATED',
           'SCHEDULE_IMPORTED',
           'USER_DELETED',
           'TUTORIAL_UPDATED',
@@ -756,6 +817,29 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
+    match /academic_sections/{sectionId} {
+      allow get, list: if isSignedIn() && isActiveAccount();
+      allow create: if isSuperAdmin() && isActiveAccount() &&
+        isValidId(sectionId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll(['name', 'sectionKey', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'name', 'sectionKey', 'departmentId', 'departmentName', 'academicYear',
+          'orderIndex', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidAcademicSection(incoming());
+      allow update: if isSuperAdmin() && isActiveAccount() &&
+        isValidId(sectionId) &&
+        isValidAcademicSection(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'sectionKey', 'departmentId', 'departmentName', 'academicYear',
+          'orderIndex', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(sectionId);
+    }
+
     match /system_settings/{settingId} {
       allow get: if settingId == 'global' || (isSignedIn() && isValidId(settingId));
       allow list: if isSuperAdmin();
@@ -774,6 +858,7 @@ service cloud.firestore {
           'showAttendanceInProgress', 'progressAttendanceWeight',
           'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
           'creditsTypewriterEnabled', 'creditsPlacements',
+          'jitsiDomain', 'jitsiFallbackDomain',
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidSystemSettings(incoming());
@@ -790,6 +875,7 @@ service cloud.firestore {
           'showAttendanceInProgress', 'progressAttendanceWeight',
           'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
           'creditsTypewriterEnabled', 'creditsPlacements',
+          'jitsiDomain', 'jitsiFallbackDomain',
           'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
@@ -811,7 +897,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'userId', 'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
           'accountDisabled', 'banUntilMillis', 'banReason', 'studentCode',
-          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey', 'placementCompleted',
           'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
           'classroomConnected', 'createdAt', 'updatedAt'
@@ -842,7 +928,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
           'accountDisabled', 'banUntilMillis', 'banReason', 'studentCode',
-          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey', 'placementCompleted',
           'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
           'classroomConnected',
@@ -866,7 +952,7 @@ service cloud.firestore {
           existing().get('academicYear', '') == '' ||
           existing().get('sectionName', '') == '' ||
           !incoming().diff(existing()).affectedKeys().hasAny([
-            'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted', 'studentCode'
+            'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey', 'placementCompleted', 'studentCode'
           ])
         ) &&
         isValidUserUpdateBase() &&
@@ -1193,7 +1279,7 @@ service cloud.firestore {
     match /lectures/{lectureId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(lectureId) && (
         isStaff() ||
-        ((!('published' in existing()) || existing().published == true) && matchesLectureStudentScope(existing()))
+        ((!('published' in existing()) || existing().published == true) && matchesLectureStudentScope(existing()) && matchesStudentSection(existing()))
       );
       allow list: if isSignedIn() && isActiveAccount() && (
         isStaff() ||
@@ -1206,7 +1292,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'title', 'courseName', 'courseId', 'doctorId', 'doctorName',
-          'year', 'academicYear', 'section', 'sectionName', 'departmentId', 'departmentName',
+          'year', 'academicYear', 'section', 'sectionName', 'sectionKey', 'departmentId', 'departmentName',
           'scheduledAt', 'durationMinutes', 'status', 'roomName', 'published', 'createdAt', 'updatedAt'
         ]) &&
         isValidLecture(incoming()) && (
@@ -1220,7 +1306,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'courseName', 'courseId', 'doctorId', 'doctorName',
-          'year', 'academicYear', 'section', 'sectionName', 'departmentId', 'departmentName',
+          'year', 'academicYear', 'section', 'sectionName', 'sectionKey', 'departmentId', 'departmentName',
           'scheduledAt', 'durationMinutes', 'status', 'roomName', 'published', 'updatedAt'
         ]) && (
           isSuperAdmin() || (
@@ -1258,7 +1344,8 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/lectures/$(lectureId)) && (
             isStaff() || (
               get(/databases/$(database)/documents/lectures/$(lectureId)).data.status == 'live' &&
-              matchesLectureStudentScope(get(/databases/$(database)/documents/lectures/$(lectureId)).data)
+              matchesLectureStudentScope(get(/databases/$(database)/documents/lectures/$(lectureId)).data) &&
+              matchesStudentSection(get(/databases/$(database)/documents/lectures/$(lectureId)).data)
             )
           );
         allow delete: if isSuperAdmin() || isAdmin();
@@ -1273,7 +1360,7 @@ service cloud.firestore {
 
     match /schedule_items/{itemId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(itemId) && (
-        (existing().published == true && matchesStudentYear(existing())) ||
+        (existing().published == true && matchesStudentYear(existing()) && matchesStudentSection(existing())) ||
         isStaff()
       );
       allow list: if isSignedIn() && isActiveAccount() && (
@@ -1289,7 +1376,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'title', 'itemType', 'dayOfWeek', 'startTimeText', 'endTimeText', 'locationOrMode',
-          'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
           'courseId', 'videoUrl', 'dueAtMillis', 'published', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidScheduleItem(incoming()) && (
@@ -1303,7 +1390,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'itemType', 'dayOfWeek', 'startTimeText', 'endTimeText', 'locationOrMode',
-          'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'instructorName', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
           'courseId', 'videoUrl', 'dueAtMillis', 'published', 'updatedAt'
         ]) && (
           isAdmin() ||
@@ -1869,6 +1956,7 @@ service cloud.firestore {
         (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
         data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
+        (!('sectionKey' in data) || (data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40)) &&
         data.sessionDateKey is string && data.sessionDateKey.size() >= 8 && data.sessionDateKey.size() <= 16 &&
         data.startedAtMillis is int && data.startedAtMillis >= 0 &&
         (!('endedAtMillis' in data) || data.endedAtMillis == null || (data.endedAtMillis is int && data.endedAtMillis >= 0)) &&
@@ -1893,6 +1981,7 @@ service cloud.firestore {
         (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
         data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
+        (!('sectionKey' in data) || (data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40)) &&
         data.checkInMillis is int && data.checkInMillis >= 0 &&
         data.status in ['PRESENT', 'LATE', 'EXCUSED'] &&
         (!('scannedToken' in data) || data.scannedToken == null || isValidQrToken(data.scannedToken)) &&
@@ -1904,7 +1993,7 @@ service cloud.firestore {
 
     match /attendance_sessions/{sessionId} {
       allow get: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
-        isStaff() || matchesStudentYear(existing())
+        isStaff() || (matchesStudentYear(existing()) && matchesStudentSection(existing()))
       );
       allow list: if isSignedIn() && isActiveAccount() && (
         isStaff() || matchesStudentYear(resource.data)
@@ -1922,7 +2011,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'courseId', 'courseName', 'lectureId', 'scheduleItemId',
           'hostUid', 'hostName', 'hostEmail',
-          'departmentId', 'departmentName', 'academicYear', 'sectionName',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
           'sessionDateKey', 'startedAtMillis', 'endedAtMillis', 'status',
           'activeToken', 'previousToken', 'tokenSeq', 'tokenExpiresAtMillis',
           'archiveReportName', 'attendanceCount',
@@ -1947,9 +2036,7 @@ service cloud.firestore {
           isAdmin() ||
           (isDoctor() && (existing().hostUid == request.auth.uid || isDoctorScopedData(existing())))
         );
-      allow delete: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
-        isSuperAdmin() || isAdmin()
-      );
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(sessionId);
 
       match /records/{userId} {
         allow get, list: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && (
@@ -1976,7 +2063,8 @@ service cloud.firestore {
                 incoming().scannedToken == get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.get('previousToken', '')
               ) &&
               request.time.toMillis() <= get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.tokenExpiresAtMillis + 5000 &&
-              matchesStudentYear(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data)
+              matchesStudentYear(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data) &&
+              matchesStudentSection(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data)
             ) || (
               'recordedByUid' in incoming() &&
               incoming().recordedByUid == request.auth.uid && (
@@ -1986,11 +2074,12 @@ service cloud.firestore {
               )
             )
           );
-        allow update, delete: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && isValidId(userId) && (
+        allow update: if isSignedIn() && isActiveAccount() && isValidId(sessionId) && isValidId(userId) && (
           isSuperAdmin() ||
           isAdmin() ||
           (isDoctor() && isDoctorScopedData(get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data))
         );
+        allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(sessionId) && isValidId(userId);
       }
 
       // Single-device lock per attendance session (write-once; prevents same device multi-account check-in without exposing peer IDs)
@@ -2006,7 +2095,7 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/attendance_sessions/$(sessionId)) &&
           get(/databases/$(database)/documents/attendance_sessions/$(sessionId)).data.status == 'active';
         allow update: if false;
-        allow delete: if isSuperAdmin() || isAdmin();
+        allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(sessionId) && isValidId(deviceHash);
       }
     }
 

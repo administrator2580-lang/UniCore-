@@ -106,6 +106,40 @@ object InputValidator {
         }
     }
 
+    private val JITSI_HOST_REGEX = Regex("^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$")
+
+    fun validateJitsiDomain(raw: String?, allowEmpty: Boolean = false): ValidationResult<String> {
+        val cleaned = (raw ?: "")
+            .trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore("?")
+            .trim()
+            .lowercase()
+        if (cleaned.isEmpty()) {
+            return if (allowEmpty) ValidationResult.Valid("")
+            else ValidationResult.Invalid("أدخل نطاق سيرفر البث (مثل meet.jit.si).")
+        }
+        if (containsInjectionPayload(cleaned) ||
+            cleaned.length < 4 ||
+            cleaned.length > 100 ||
+            !JITSI_HOST_REGEX.matches(cleaned)
+        ) {
+            return ValidationResult.Invalid("نطاق السيرفر غير صالح (مثال: meet.jit.si أو meet.ffmuc.net).")
+        }
+        if (cleaned in BLOCKED_HOSTS ||
+            cleaned.startsWith("10.") ||
+            cleaned.startsWith("192.168.") ||
+            cleaned.startsWith("172.16.") ||
+            cleaned.endsWith(".local") ||
+            cleaned.endsWith(".internal")
+        ) {
+            return ValidationResult.Invalid("النطاقات المحلية غير مسموح بها.")
+        }
+        return ValidationResult.Valid(cleaned)
+    }
+
     private val DRIVE_FOLDER_ID_REGEX = Regex("^[a-zA-Z0-9_-]{10,128}$")
     private val DRIVE_URL_FOLDER_REGEX = Regex("^https://drive\\.google\\.com/(?:drive/(?:u/\\d+/)?folders/|open\\?id=)([a-zA-Z0-9_-]{10,128}).*$")
 

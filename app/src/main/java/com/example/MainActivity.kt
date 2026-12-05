@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -95,6 +96,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.cache.UniCoreCacheManager
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.NotificationScopeFilter
 import com.example.data.model.UserRole
@@ -434,7 +436,9 @@ private fun UniCoreAuthenticatedShell(
     val firestoreDb = remember(context) {
         runCatching {
             val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
-            FirebaseFirestore.getInstance(databaseId)
+            FirebaseFirestore.getInstance(databaseId).also { db ->
+                UniCoreCacheManager.configureFirestore(db)
+            }
         }.getOrNull()
     }
 
@@ -456,7 +460,7 @@ private fun UniCoreAuthenticatedShell(
                 UniCoreViewModel(
                     appContext = app.applicationContext,
                     repository = UniCoreRepository(firestoreDb),
-                    governance = UniCoreGovernanceRepository(firestoreDb),
+                    governance = UniCoreGovernanceRepository(firestoreDb, appContext = app.applicationContext),
                     aiRepository = AiTutorRepository(),
                     driveSyncRepository = GoogleDriveSyncRepository(),
                     rateLimiter = RateLimiter(app.applicationContext),
@@ -529,6 +533,8 @@ private fun UniCoreAuthenticatedShell(
     val quotaSnapshot by viewModel.quotaSnapshot.collectAsStateWithLifecycle()
     val coursesState by viewModel.coursesState.collectAsStateWithLifecycle()
     val departmentsState by viewModel.departmentsState.collectAsStateWithLifecycle()
+    val academicSectionsState by viewModel.academicSectionsState.collectAsStateWithLifecycle()
+    val isRefreshingCache by viewModel.isRefreshingCache.collectAsStateWithLifecycle()
     val driveFoldersState by viewModel.driveFoldersState.collectAsStateWithLifecycle()
     val driveFilesState by viewModel.driveFilesState.collectAsStateWithLifecycle()
     val isDriveRefreshing by viewModel.isDriveRefreshing.collectAsStateWithLifecycle()
@@ -897,6 +903,28 @@ private fun UniCoreAuthenticatedShell(
                                                 }
                                             )
                                         }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = strings.forceRefreshAction,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = null,
+                                                    tint = AmberSpark
+                                                )
+                                            },
+                                            enabled = !isRefreshingCache,
+                                            onClick = {
+                                                showTopMenu = false
+                                                viewModel.forceRefreshAllData(context)
+                                            },
+                                            modifier = Modifier.testTag("force_refresh_menu_item")
+                                        )
                                     }
                                 }
                             }
@@ -1151,6 +1179,7 @@ private fun UniCoreAuthenticatedShell(
                                 userProfile = userProfile,
                                 systemSettings = systemSettings,
                                 departmentsState = departmentsState,
+                                academicSectionsState = academicSectionsState,
                                 coursesState = coursesState,
                                 scheduleItemsState = scheduleItemsState,
                                 assignmentsState = assignmentsState,
@@ -1187,6 +1216,7 @@ private fun UniCoreAuthenticatedShell(
                                 onDeleteLecture = viewModel::deleteLecture,
                                 onStartAttendanceSession = viewModel::startAttendanceSession,
                                 onOpenAttendanceSession = viewModel::openAttendanceSessionDialog,
+                                onDeleteAttendanceSession = viewModel::deleteAttendanceSession,
                                 onOpenStudentQrScanner = { showStudentQrScanner = true },
                                 onCreateInstruction = viewModel::createInstruction,
                                 onDeleteInstruction = viewModel::deleteInstruction,
@@ -1338,8 +1368,10 @@ private fun UniCoreAuthenticatedShell(
                                 roleInvitesState = roleInvitesState,
                                 supportMessagesState = supportMessagesState,
                                 departmentsState = departmentsState,
+                                academicSectionsState = academicSectionsState,
                                 coursesState = coursesState,
                                 studentRosterState = studentRosterState,
+                                isRefreshingCache = isRefreshingCache,
                                 onSetLanguage = onSetLanguage,
                                 onSetThemeMode = { mode ->
                                     scope.launch { prefsRepository.setThemeMode(mode) }
@@ -1353,6 +1385,7 @@ private fun UniCoreAuthenticatedShell(
                                 onTestSound = {
                                     UniCoreNotificationManager.playChimePreview(context)
                                 },
+                                onForceRefresh = { viewModel.forceRefreshAllData(context) },
                                 onOpenPlacementEditor = { showPlacementEditor = true },
                                 onInviteAccount = { email, nameHint, role, deptIds, years, courseIds ->
                                     viewModel.inviteAccountByEmail(
@@ -1376,6 +1409,8 @@ private fun UniCoreAuthenticatedShell(
                                 onTimedBanUser = viewModel::setUserTimedBan,
                                 onDeleteUser = viewModel::deleteUserAccount,
                                 onUpdateStudentPlacement = viewModel::updateStudentPlacementAsSuperAdmin,
+                                onUpsertAcademicSection = viewModel::upsertAcademicSection,
+                                onDeleteAcademicSection = viewModel::deleteAcademicSection,
                                 onUpsertRosterEntry = viewModel::upsertRosterEntry,
                                 onImportRosterUri = { uri -> viewModel.importRosterFromUri(context, uri) },
                                 onDownloadRosterTemplate = { viewModel.downloadRosterTemplate(context) },
@@ -1406,9 +1441,11 @@ private fun UniCoreAuthenticatedShell(
         userProfile?.sectionName.isNullOrBlank()
     if ((needsFirstTimePlacement || showPlacementEditor) && canOpenPlacement) {
         val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+        val academicSections = (academicSectionsState as? UiState.Success)?.data.orEmpty()
         OnboardingPlacementDialog(
             userProfile = userProfile,
             departments = departments,
+            academicSections = academicSections,
             isBlockingFirstTime = needsFirstTimePlacement && !showPlacementEditor,
             isSaving = placementSaving,
             errorMessage = placementError,
@@ -1487,6 +1524,8 @@ private fun UniCoreAuthenticatedShell(
             lecture = liveLecture,
             userName = userProfile?.displayName ?: "UniCore User",
             userRole = userRole,
+            jitsiDomain = systemSettings.jitsiDomain,
+            jitsiFallbackDomain = systemSettings.jitsiFallbackDomain,
             canRestartRoom = userRole != UserRole.STUDENT,
             onRestartRoom = viewModel::regenerateLectureRoom,
             onLeave = viewModel::leaveLiveLecture

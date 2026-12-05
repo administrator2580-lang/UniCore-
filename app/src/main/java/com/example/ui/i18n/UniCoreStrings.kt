@@ -426,6 +426,136 @@ interface UniCoreStrings {
         } else {
             "Upload an Excel (.xlsx) or CSV schedule file, or paste a Google Sheet / CSV link to sync."
         }
+
+    val studentGuidelinesCardTitle: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "تعليمات هامة لطلاب UniCore"
+        } else {
+            "Important UniCore Student Guidelines"
+        }
+
+    val studentGuidelinesBody: String
+        get() = if (language == AppLanguage.ARABIC) {
+            """📌 تعليمات هامة لطلاب UniCore لضمان انتظام الدراسة واستخدام التطبيق بشكل صحيح:
+
+1️⃣ التسجيل وتحديد القسم والسكشن:
+- يُرجى التأكد من إدخال كود الطالب الصحيح والاسم الكامل المطابق لكشوف الكلية عند التسجيل.
+- التزم باختيار القسم والفرقة والسكشن الفعلي المسجل به؛ حيث لن تتمكن من دخول محاضرات أو سكاشن أو تسجيل حضور في سكشن غير سكشنك.
+- في حال وجود خطأ في بياناتك أو رغبتك في تعديل السكشن، تواصل مع (الادمن) لمراجعة البيانات وتحديثها.
+
+2️⃣ الحضور والغياب الذكي (QR Code):
+- يتم تسجيل الحضور إلكترونياً داخل المحاضرة أو السكشن عبر مسح رمز الـ QR من شاشة الدكتور/المعيد.
+- الرمز متغير تلقائياً كل 15 ثانية ويُستخدم لمرة واحدة فقط لكل طالب؛ لذا لا جدوى من تصوير الشاشة أو مشاركة الكود خارج القاعة.
+- تأكد من تفعيل الكاميرا واتصال الإنترنت قبل بدء أخذ الحضور، وتابع نسبة حضورك وتقدمك الدراسي باستمرار من "لوحة معلومات التقدم" في الصفحة الرئيسية.
+
+3️⃣ الجداول والمقررات والبث المباشر:
+- تابع "جدول المحاضرات والسكاشن" يومياً لمعرفة مواعيد المحاضرات والسكاشن والقاعات أو روابط البث المباشر.
+- عند دخول البث المباشر، التزم بالهدوء وكتم الميكروفون (Mute) إلا عند الإذن بالمشاركة، والدخول باسمك الحقيقي.
+- جميع ملفات المقررات متاحة للتحميل والمراجعة في أي وقت، ويمكنك استخدام المساعد الذكي للبحث السريع داخل موادك.
+
+4️⃣ التحديات والالتزام العام:
+- احرص على حل تحديات الكويزات المتجددة كل 12 ساعة لرفع مستواك وتقييمك في المواد.
+- يُمنع مشاركة حسابك الشخصي مع أي طالب آخر؛ فكل حساب مرتبط بكود طالب وجهاز محدد.
+
+مع تمنياتنا لكم بالتوفيق والنجاح الدائم 🎓✨"""
+        } else {
+            """📌 Important UniCore Student Guidelines:
+
+1️⃣ Registration, Department & Section:
+- Ensure you enter your accurate Student Code and Full Name matching your faculty sheet.
+- Select your true department, academic year, and section; you cannot join lectures, sections, or QR attendance outside your registered section.
+- If there is an error in your details or you need a section update, contact your Admin.
+
+2️⃣ Smart QR Attendance:
+- Attendance is recorded in-class by scanning the live QR code displayed by your instructor.
+- The code rotates automatically every 15 seconds and is single-use per student and device.
+- Keep your camera and internet active before check-in, and monitor your attendance percentage from the Home Progress Dashboard.
+
+3️⃣ Schedules, Courses & Live Rooms:
+- Check your Lecture & Section Schedule daily for rooms, timings, and live lecture sessions.
+- Keep your microphone muted during live sessions unless permitted to speak, and join with your real name.
+- All course materials are available for download anytime, and you can search them quickly via AI Tutor.
+
+4️⃣ Challenges & Account Integrity:
+- Solve the refreshing 12-hour challenge rounds to boost your mastery and standing.
+- Never share your personal account; each account is locked to one student code and device.
+
+Wishing you continued success 🎓✨"""
+        }
+
+    val understandAndContinuePlacement: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "فهمت والمتابعة لتسجيل الكود والسكشن"
+        } else {
+            "I Understand & Continue to Registration"
+        }
+
+    val deleteSessionAction: String
+        get() = if (language == AppLanguage.ARABIC) "حذف الجلسة" else "Delete Session"
+
+    val deleteSessionConfirmTitle: String
+        get() = if (language == AppLanguage.ARABIC) "تأكيد حذف جلسة الحضور" else "Delete Attendance Session?"
+
+    val deleteSessionConfirmBody: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "سيتم حذف جلسة الحضور وجميع سجلات حضور الطلاب المرتبطة بها نهائياً. هل تريد المتابعة؟"
+        } else {
+            "This will permanently delete the attendance session and all recorded student check-ins. Continue?"
+        }
+
+    val sessionDeletedToast: String
+        get() = if (language == AppLanguage.ARABIC) "تم حذف جلسة الحضور وسجلاتها بنجاح." else "Attendance session and records deleted."
+
+    val sectionsManagementTitle: String
+        get() = if (language == AppLanguage.ARABIC) "إدارة السكاشن المعتمدة" else "Managed Academic Sections"
+
+    val sectionsManagementSub: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "إضافة وتعديل وحذف السكاشن الرسمية وربطها بالأقسام والفرق لعزل الغرف والحضور."
+        } else {
+            "Create, edit, or delete official sections tied to departments and years for strict isolation."
+        }
+
+    val addSectionAction: String
+        get() = if (language == AppLanguage.ARABIC) "إضافة سكشن" else "Add Section"
+
+    val sectionNameInputLabel: String
+        get() = if (language == AppLanguage.ARABIC) "اسم السكشن (مثال: سكشن 1)" else "Section Name (e.g. Section 1)"
+
+    val sectionOrderLabel: String
+        get() = if (language == AppLanguage.ARABIC) "الترتيب" else "Order"
+
+    val saveSectionAction: String
+        get() = if (language == AppLanguage.ARABIC) "حفظ السكشن" else "Save Section"
+
+    val noSectionsDefinedYet: String
+        get() = if (language == AppLanguage.ARABIC) "لم تتم إضافة سكاشن مخصصة بعد." else "No custom sections added yet."
+
+    val sectionMismatchLectureError: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "غير مسموح: هذه المحاضرة أو الجلسة مخصصة لسكشن آخر غير سكشنك المعتمد."
+        } else {
+            "Access denied: this lecture or session is restricted to a different section."
+        }
+
+    val jitsiPrimaryDomainLabel: String
+        get() = if (language == AppLanguage.ARABIC) "نطاق سيرفر البث الرئيسي (Jitsi)" else "Primary Jitsi Server Domain"
+
+    val jitsiFallbackDomainLabel: String
+        get() = if (language == AppLanguage.ARABIC) "نطاق سيرفر البث الاحتياطي" else "Fallback Jitsi Server Domain"
+
+    val switchBackupServerAction: String
+        get() = if (language == AppLanguage.ARABIC) "تبديل للسيرفر الاحتياطي" else "Switch Backup Server"
+
+    val forceRefreshAction: String
+        get() = if (language == AppLanguage.ARABIC) "تحديث فوري" else "Force Refresh"
+
+    val forceRefreshSuccessToast: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "تم تحديث البيانات ومسح الكاش القديم من السيرفر."
+        } else {
+            "Data refreshed from server and stale caches cleared."
+        }
 }
 
 @Immutable

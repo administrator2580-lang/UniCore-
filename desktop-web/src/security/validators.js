@@ -104,6 +104,31 @@ export function validateOptionalHttpsUrl(rawUrl) {
   }
 }
 
+export function validateJitsiDomain(raw, allowEmpty = false) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split('?')[0]
+    .trim()
+    .toLowerCase();
+  if (!cleaned) {
+    return allowEmpty
+      ? { valid: true, value: '' }
+      : { valid: false, reason: 'Enter a Jitsi server domain (e.g., meet.jit.si).' };
+  }
+  if (
+    containsInjectionPayload(cleaned) ||
+    cleaned.length < 4 ||
+    cleaned.length > 100 ||
+    !/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleaned) ||
+    isPrivateOrLocalHostname(cleaned)
+  ) {
+    return { valid: false, reason: 'Invalid Jitsi server domain (e.g., meet.jit.si).' };
+  }
+  return { valid: true, value: cleaned };
+}
+
 export function extractGoogleDriveFolder(rawUrl) {
   const cleaned = String(rawUrl || '').trim();
   if (!cleaned) {

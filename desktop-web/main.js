@@ -81,9 +81,15 @@ function createStaticHandler(resolvedDist) {
         targetPath = path.join(resolvedDist, 'index.html');
       }
       const ext = path.extname(targetPath).toLowerCase();
+      const cacheControl =
+        ext === '.html'
+          ? 'no-store, must-revalidate'
+          : relPath.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=3600, must-revalidate';
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=86400'
+        'Cache-Control': cacheControl
       });
       fs.createReadStream(targetPath).pipe(res);
     } catch {
@@ -677,7 +683,9 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('drive:sync-folders', async (_event, folders) => {
+  ipcMain.handle('drive:sync-folders', async (_event, payload) => {
+    const folders = Array.isArray(payload) ? payload : payload?.folders;
+    const forceRefresh = Boolean(!Array.isArray(payload) && payload?.forceRefresh);
     if (!Array.isArray(folders)) return { files: [], downloadedIds: getDownloadedIds() };
     const validFolders = folders
       .slice(0, 20)
@@ -716,8 +724,8 @@ function registerIpcHandlers() {
     }
 
     if (collected.length === 0 && lastError) {
-      const cachedFiles = loadDriveIndex();
-      return { files: cachedFiles, downloadedIds: getDownloadedIds(), error: lastError.message, fromCache: true };
+      const cachedFiles = forceRefresh ? [] : loadDriveIndex();
+      return { files: cachedFiles, downloadedIds: getDownloadedIds(), error: lastError.message, fromCache: !forceRefresh };
     }
     saveDriveIndex(collected);
     return { files: collected, downloadedIds: getDownloadedIds() };
@@ -854,12 +862,11 @@ async function createWindow() {
     try {
       const parsed = new URL(String(rawUrl || ''));
       const host = parsed.hostname.toLowerCase();
-      return (
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host === 'meet.jit.si' ||
-        host.endsWith('.jit.si')
-      );
+      if (host === 'localhost' || host === '127.0.0.1') return true;
+      if (parsed.protocol !== 'https:') return false;
+      if (host.endsWith('.local') || host.endsWith('.internal')) return false;
+      if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(host)) return false;
+      return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host);
     } catch {
       return false;
     }

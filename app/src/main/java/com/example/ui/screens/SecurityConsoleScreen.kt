@@ -24,25 +24,32 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.AuditLog
 import com.example.data.model.Course
 import com.example.data.model.RoleInvite
@@ -94,13 +103,16 @@ fun SecurityConsoleScreen(
     roleInvitesState: UiState<List<RoleInvite>>,
     supportMessagesState: UiState<List<SupportMessage>>,
     departmentsState: UiState<List<AcademicDepartment>> = UiState.Success(emptyList()),
+    academicSectionsState: UiState<List<AcademicSection>> = UiState.Success(emptyList()),
     coursesState: UiState<List<Course>> = UiState.Success(emptyList()),
     studentRosterState: UiState<List<StudentRosterEntry>> = UiState.Success(emptyList()),
+    isRefreshingCache: Boolean = false,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetSystemNotifications: (Boolean) -> Unit,
     onSetNotificationSound: (Boolean) -> Unit,
     onTestSound: () -> Unit,
+    onForceRefresh: () -> Unit = {},
     onOpenPlacementEditor: () -> Unit,
     onInviteAccount: (String, String, UserRole, List<String>, List<String>, List<String>) -> Unit,
     onRevokeInvite: (String) -> Unit,
@@ -115,6 +127,8 @@ fun SecurityConsoleScreen(
     onTimedBanUser: (UserProfile, Long, String) -> Unit,
     onDeleteUser: (UserProfile) -> Unit = {},
     onUpdateStudentPlacement: (UserProfile, String?, String, String, String, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onUpsertAcademicSection: (String?, String, String?, String?, String?, Long) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteAcademicSection: (String) -> Unit = {},
     onUpsertRosterEntry: (String, String, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
     onImportRosterUri: (Uri) -> Unit = {},
     onDownloadRosterTemplate: () -> Unit = {},
@@ -123,7 +137,7 @@ fun SecurityConsoleScreen(
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit,
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>, String?, String?) -> Unit,
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -131,6 +145,7 @@ fun SecurityConsoleScreen(
     val isAr = strings.language == AppLanguage.ARABIC
     var showAuditLogs by remember { mutableStateOf(false) }
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val academicSections = (academicSectionsState as? UiState.Success)?.data.orEmpty()
     val courses = (coursesState as? UiState.Success)?.data.orEmpty()
 
     var hasSystemPermission by remember {
@@ -499,6 +514,22 @@ fun SecurityConsoleScreen(
                         Spacer(Modifier.size(8.dp))
                         Text(strings.testSoundAction)
                     }
+
+                    OutlinedButton(
+                        onClick = onForceRefresh,
+                        enabled = !isRefreshingCache,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("force_refresh_cache_button")
+                    ) {
+                        if (isRefreshingCache) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.size(8.dp))
+                        Text(strings.forceRefreshAction)
+                    }
                 }
             }
         }
@@ -524,6 +555,7 @@ fun SecurityConsoleScreen(
                     usersState = usersDirectoryState,
                     invitesState = roleInvitesState,
                     departments = departments,
+                    academicSections = academicSections,
                     courses = courses,
                     onInviteAccount = onInviteAccount,
                     onRevokeInvite = onRevokeInvite,
@@ -542,12 +574,25 @@ fun SecurityConsoleScreen(
             }
         }
 
+        // Managed Academic Sections (SUPER_ADMIN only)
+        if (userRole == UserRole.SUPER_ADMIN) {
+            item {
+                ManagedSectionsCard(
+                    sections = academicSections,
+                    departments = departments,
+                    onUpsertSection = onUpsertAcademicSection,
+                    onDeleteSection = onDeleteAcademicSection
+                )
+            }
+        }
+
         // Student Code Roster Management (SUPER_ADMIN only)
         if (userRole == UserRole.SUPER_ADMIN) {
             item {
                 StudentRosterManagementCard(
                     rosterState = studentRosterState,
                     departments = departments,
+                    academicSections = academicSections,
                     onUpsertRosterEntry = onUpsertRosterEntry,
                     onImportRosterUri = onImportRosterUri,
                     onDownloadRosterTemplate = onDownloadRosterTemplate,
@@ -674,9 +719,209 @@ fun SecurityConsoleScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun ManagedSectionsCard(
+    sections: List<AcademicSection>,
+    departments: List<AcademicDepartment>,
+    onUpsertSection: (String?, String, String?, String?, String?, Long) -> Unit,
+    onDeleteSection: (String) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var showEditor by remember { mutableStateOf(false) }
+    var editingSection by remember { mutableStateOf<AcademicSection?>(null) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("managed_sections_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "${strings.sectionsManagementTitle} (${sections.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Button(
+                    onClick = {
+                        editingSection = null
+                        showEditor = true
+                    },
+                    modifier = Modifier.testTag("add_academic_section_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text(strings.addSectionAction)
+                }
+            }
+
+            Text(
+                text = strings.sectionsManagementSub,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (sections.isEmpty()) {
+                Text(
+                    text = strings.noSectionsDefinedYet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                sections.forEach { sec ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sec.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                val meta = listOfNotNull(
+                                    sec.departmentName?.takeIf { it.isNotBlank() },
+                                    sec.academicYear?.takeIf { it.isNotBlank() && !it.equals("ALL", true) },
+                                    "#${sec.orderIndex}"
+                                ).joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        editingSection = sec
+                                        showEditor = true
+                                    },
+                                    modifier = Modifier.testTag("edit_academic_section_${sec.id}")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = strings.editCourseAction, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { onDeleteSection(sec.id) },
+                                    modifier = Modifier.testTag("delete_academic_section_${sec.id}")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        val initial = editingSection
+        var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+        var orderText by remember(initial) { mutableStateOf((initial?.orderIndex ?: (sections.size + 1L)).toString()) }
+        var selectedDeptId by remember(initial) { mutableStateOf(initial?.departmentId) }
+        var selectedYear by remember(initial) { mutableStateOf(initial?.academicYear) }
+        val selectedDept = departments.firstOrNull { it.id == selectedDeptId }
+
+        AlertDialog(
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (initial == null) strings.addSectionAction else strings.editCourseAction) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(strings.sectionNameInputLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("academic_section_name_input")
+                    )
+                    OutlinedTextField(
+                        value = orderText,
+                        onValueChange = { orderText = it.filter(Char::isDigit).take(3) },
+                        label = { Text(strings.sectionOrderLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (departments.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = selectedDeptId == null,
+                                onClick = { selectedDeptId = null; selectedYear = null },
+                                label = { Text(strings.allDepartments) }
+                            )
+                            departments.forEach { d ->
+                                FilterChip(
+                                    selected = selectedDeptId == d.id,
+                                    onClick = { selectedDeptId = d.id; selectedYear = null },
+                                    label = { Text(d.name) }
+                                )
+                            }
+                        }
+                        val deptYears = selectedDept?.years.orEmpty()
+                        if (deptYears.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilterChip(
+                                    selected = selectedYear == null,
+                                    onClick = { selectedYear = null },
+                                    label = { Text(strings.allYearsOption) }
+                                )
+                                deptYears.forEach { yr ->
+                                    FilterChip(
+                                        selected = selectedYear == yr,
+                                        onClick = { selectedYear = yr },
+                                        label = { Text(yr) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpsertSection(
+                            initial?.id,
+                            name.trim(),
+                            selectedDept?.id,
+                            selectedDept?.name,
+                            selectedYear,
+                            orderText.toLongOrNull() ?: 0L
+                        )
+                        showEditor = false
+                    },
+                    enabled = name.trim().length >= 2,
+                    modifier = Modifier.testTag("confirm_save_academic_section")
+                ) {
+                    Text(strings.saveSectionAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditor = false }) { Text(strings.cancelAction) }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun SuperAdminControlsCard(
     settings: SystemSettings,
-    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit
+    onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>, String?, String?) -> Unit
 ) {
     val strings = LocalAppStrings.current
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
@@ -686,6 +931,8 @@ private fun SuperAdminControlsCard(
     var tutorialTitle by remember(settings.tutorialVideoTitle) { mutableStateOf(settings.tutorialVideoTitle.orEmpty()) }
     var tutorialUrl by remember(settings.tutorialVideoUrl) { mutableStateOf(settings.tutorialVideoUrl.orEmpty()) }
     var scheduleImportUrl by remember(settings.scheduleImportUrl) { mutableStateOf(settings.scheduleImportUrl.orEmpty()) }
+    var jitsiDomain by remember(settings.jitsiDomain) { mutableStateOf(settings.jitsiDomain.ifBlank { "meet.jit.si" }) }
+    var jitsiFallbackDomain by remember(settings.jitsiFallbackDomain) { mutableStateOf(settings.jitsiFallbackDomain.ifBlank { "meet.ffmuc.net" }) }
     var pomodoroFocusText by remember(settings.pomodoroFocusMinutes) {
         mutableStateOf(settings.pomodoroFocusMinutes.coerceIn(1L, 180L).toString())
     }
@@ -941,6 +1188,28 @@ private fun SuperAdminControlsCard(
                 }
             }
 
+            OutlinedTextField(
+                value = jitsiDomain,
+                onValueChange = { jitsiDomain = it },
+                label = { Text(strings.jitsiPrimaryDomainLabel) },
+                placeholder = { Text("meet.jit.si") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("jitsi_primary_domain_input")
+            )
+
+            OutlinedTextField(
+                value = jitsiFallbackDomain,
+                onValueChange = { jitsiFallbackDomain = it },
+                label = { Text(strings.jitsiFallbackDomainLabel) },
+                placeholder = { Text("meet.ffmuc.net") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("jitsi_fallback_domain_input")
+            )
+
             Button(
                 onClick = {
                     onUpdateSettings(
@@ -959,7 +1228,9 @@ private fun SuperAdminControlsCard(
                         footerPoweredBy.trim().ifBlank { null },
                         footerDirectedBy.trim().ifBlank { null },
                         creditsTypewriterEnabled,
-                        creditsPlacements
+                        creditsPlacements,
+                        jitsiDomain.trim().ifBlank { null },
+                        jitsiFallbackDomain.trim().ifBlank { null }
                     )
                 },
                 modifier = Modifier

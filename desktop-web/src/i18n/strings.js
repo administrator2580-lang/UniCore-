@@ -443,7 +443,48 @@ export const EnglishStrings = {
   showAttendanceInProgressLabel: 'Include QR Attendance in Home Progress',
   progressAttendanceWeightLabel: 'Attendance Weight in Progress (%)',
   qrAttendanceHistoryTitle: 'QR Attendance Sessions',
-  noAttendanceSessionsYet: 'No QR attendance sessions recorded yet.'
+  noAttendanceSessionsYet: 'No QR attendance sessions recorded yet.',
+  studentGuidelinesCardTitle: 'Important UniCore Student Guidelines',
+  studentGuidelinesBody: `📌 Important UniCore Student Guidelines:
+
+1️⃣ Registration, Department & Section:
+- Ensure you enter your accurate Student Code and Full Name matching your faculty sheet.
+- Select your true department, academic year, and section; you cannot join lectures, sections, or QR attendance outside your registered section.
+- If there is an error in your details or you need a section update, contact your Admin.
+
+2️⃣ Smart QR Attendance:
+- Attendance is recorded in-class by scanning the live QR code displayed by your instructor.
+- The code rotates automatically every 15 seconds and is single-use per student and device.
+- Keep your camera and internet active before check-in, and monitor your attendance percentage from the Home Progress Dashboard.
+
+3️⃣ Schedules, Courses & Live Rooms:
+- Check your Lecture & Section Schedule daily for rooms, timings, and live lecture sessions.
+- Keep your microphone muted during live sessions unless permitted to speak, and join with your real name.
+- All course materials are available for download anytime, and you can search them quickly via AI Tutor.
+
+4️⃣ Challenges & Account Integrity:
+- Solve the refreshing 12-hour challenge rounds to boost your mastery and standing.
+- Never share your personal account; each account is locked to one student code and device.
+
+Wishing you continued success 🎓✨`,
+  understandAndContinuePlacement: 'I Understand & Continue to Registration',
+  deleteSessionAction: 'Delete Session',
+  deleteSessionConfirmTitle: 'Delete Attendance Session?',
+  deleteSessionConfirmBody: 'This will permanently delete the attendance session and all recorded student check-ins. Continue?',
+  sessionDeletedToast: 'Attendance session and records deleted.',
+  sectionsManagementTitle: 'Managed Academic Sections',
+  sectionsManagementSub: 'Add, edit, or delete official sections tied to departments and years for strict isolation.',
+  addSectionAction: 'Add Section',
+  sectionNameInputLabel: 'Section Name (e.g. Section 1)',
+  sectionOrderLabel: 'Order',
+  saveSectionAction: 'Save Section',
+  noSectionsDefinedYet: 'No custom sections added yet.',
+  sectionMismatchLectureError: 'Access denied: this lecture or session is restricted to a different section.',
+  jitsiPrimaryDomainLabel: 'Primary Jitsi Server Domain',
+  jitsiFallbackDomainLabel: 'Fallback Jitsi Server Domain',
+  switchBackupServerAction: 'Switch Backup Server',
+  forceRefreshAction: 'Force Refresh',
+  forceRefreshSuccessToast: 'Data refreshed from server and stale caches cleared.'
 };
 
 export const ArabicStrings = {
@@ -891,7 +932,48 @@ export const ArabicStrings = {
   showAttendanceInProgressLabel: 'تضمين نسبة حضور QR في تقدم الرئيسية',
   progressAttendanceWeightLabel: 'وزن الحضور في نسبة التقدم (%)',
   qrAttendanceHistoryTitle: 'جلسات حضور QR',
-  noAttendanceSessionsYet: 'لا توجد جلسات حضور QR مسجلة بعد.'
+  noAttendanceSessionsYet: 'لا توجد جلسات حضور QR مسجلة بعد.',
+  studentGuidelinesCardTitle: 'تعليمات هامة لطلاب UniCore',
+  studentGuidelinesBody: `📌 تعليمات هامة لطلاب UniCore لضمان انتظام الدراسة واستخدام التطبيق بشكل صحيح:
+
+1️⃣ التسجيل وتحديد القسم والسكشن:
+- يُرجى التأكد من إدخال كود الطالب الصحيح والاسم الكامل المطابق لكشوف الكلية عند التسجيل.
+- التزم باختيار القسم والفرقة والسكشن الفعلي المسجل به؛ حيث لن تتمكن من دخول محاضرات أو سكاشن أو تسجيل حضور في سكشن غير سكشنك.
+- في حال وجود خطأ في بياناتك أو رغبتك في تعديل السكشن، تواصل مع (الادمن) لمراجعة البيانات وتحديثها.
+
+2️⃣ الحضور والغياب الذكي (QR Code):
+- يتم تسجيل الحضور إلكترونياً داخل المحاضرة أو السكشن عبر مسح رمز الـ QR من شاشة الدكتور/المعيد.
+- الرمز متغير تلقائياً كل 15 ثانية ويُستخدم لمرة واحدة فقط لكل طالب؛ لذا لا جدوى من تصوير الشاشة أو مشاركة الكود خارج القاعة.
+- تأكد من تفعيل الكاميرا واتصال الإنترنت قبل بدء أخذ الحضور، وتابع نسبة حضورك وتقدمك الدراسي باستمرار من "لوحة معلومات التقدم" في الصفحة الرئيسية.
+
+3️⃣ الجداول والمقررات والبث المباشر:
+- تابع "جدول المحاضرات والسكاشن" يومياً لمعرفة مواعيد المحاضرات والسكاشن والقاعات أو روابط البث المباشر.
+- عند دخول البث المباشر، التزم بالهدوء وكتم الميكروفون (Mute) إلا عند الإذن بالمشاركة، والدخول باسمك الحقيقي.
+- جميع ملفات المقررات متاحة للتحميل والمراجعة في أي وقت، ويمكنك استخدام المساعد الذكي للبحث السريع داخل موادك.
+
+4️⃣ التحديات والالتزام العام:
+- احرص على حل تحديات الكويزات المتجددة كل 12 ساعة لرفع مستواك وتقييمك في المواد.
+- يُمنع مشاركة حسابك الشخصي مع أي طالب آخر؛ فكل حساب مرتبط بكود طالب وجهاز محدد.
+
+مع تمنياتنا لكم بالتوفيق والنجاح الدائم 🎓✨`,
+  understandAndContinuePlacement: 'فهمت والمتابعة لتسجيل الكود والسكشن',
+  deleteSessionAction: 'حذف الجلسة',
+  deleteSessionConfirmTitle: 'تأكيد حذف جلسة الحضور',
+  deleteSessionConfirmBody: 'سيتم حذف جلسة الحضور وجميع سجلات حضور الطلاب المرتبطة بها نهائياً. هل تريد المتابعة؟',
+  sessionDeletedToast: 'تم حذف جلسة الحضور وسجلاتها بنجاح.',
+  sectionsManagementTitle: 'إدارة السكاشن المعتمدة',
+  sectionsManagementSub: 'إضافة وتعديل وحذف السكاشن الرسمية وربطها بالأقسام والفرق لعزل الغرف والحضور.',
+  addSectionAction: 'إضافة سكشن',
+  sectionNameInputLabel: 'اسم السكشن (مثال: سكشن 1)',
+  sectionOrderLabel: 'الترتيب',
+  saveSectionAction: 'حفظ السكشن',
+  noSectionsDefinedYet: 'لم تتم إضافة سكاشن مخصصة بعد.',
+  sectionMismatchLectureError: 'غير مسموح: هذه المحاضرة أو الجلسة مخصصة لسكشن آخر غير سكشنك المعتمد.',
+  jitsiPrimaryDomainLabel: 'نطاق سيرفر البث الرئيسي (Jitsi)',
+  jitsiFallbackDomainLabel: 'نطاق سيرفر البث الاحتياطي',
+  switchBackupServerAction: 'تبديل للسيرفر الاحتياطي',
+  forceRefreshAction: 'تحديث فوري',
+  forceRefreshSuccessToast: 'تم تحديث البيانات ومسح الكاش القديم من السيرفر.'
 };
 
 export function stringsFor(lang) {

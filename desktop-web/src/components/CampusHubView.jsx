@@ -8,6 +8,7 @@ import {
   Clock,
   Coffee,
   Download,
+  Info,
   Link2,
   Megaphone,
   Pause,
@@ -62,6 +63,7 @@ import {
 import { openExternalHttpsUrl } from '../utils/externalLink';
 import { safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
+import { sectionsMatch } from '../utils/arabicNormalize';
 import StudentGuidePlayer from './StudentGuidePlayer';
 
 const DAYS_LIST = [
@@ -74,6 +76,24 @@ const DAYS_LIST = [
   { id: 6, ar: 'الجمعة', en: 'Friday' }
 ];
 
+const DEFAULT_SECTION_NAMES = ['سكشن 1', 'سكشن 2', 'سكشن 3', 'سكشن 4'];
+
+function resolveSectionSuggestions(academicSections = [], deptId = '', year = '') {
+  const scoped = (academicSections || []).filter((sec) => {
+    const deptOk = !sec.departmentId || !deptId || sec.departmentId === deptId;
+    const yearOk =
+      !sec.academicYear ||
+      !year.trim() ||
+      sec.academicYear.trim().toLowerCase() === year.trim().toLowerCase();
+    return deptOk && yearOk;
+  });
+  const pool = scoped.length > 0 ? scoped : academicSections || [];
+  const names = Array.from(
+    new Set(pool.map((s) => String(s?.name || '').trim()).filter(Boolean))
+  );
+  return names.length > 0 ? names : DEFAULT_SECTION_NAMES;
+}
+
 export default function CampusHubView({
   strings,
   language,
@@ -83,6 +103,7 @@ export default function CampusHubView({
   userProfile,
   systemSettings,
   departments,
+  academicSections = [],
   courses = [],
   scheduleItems,
   assignments = [],
@@ -98,6 +119,7 @@ export default function CampusHubView({
   onOpenQrScanner = null,
   onStartAttendanceQr = null,
   onOpenAttendanceSession = null,
+  onDeleteAttendanceSession = null,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
@@ -115,6 +137,8 @@ export default function CampusHubView({
   const [showImportSchedule, setShowImportSchedule] = useState(false);
   const [showAddLecture, setShowAddLecture] = useState(false);
   const [showAddInstruction, setShowAddInstruction] = useState(false);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState(null);
+  const [deletingSession, setDeletingSession] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 30_000);
@@ -523,9 +547,26 @@ export default function CampusHubView({
                           .join(' • ')}
                       </div>
                     </div>
-                    <span className={`pill ${isLiveSess ? 'pill-primary' : 'pill-secondary'}`}>
-                      {isLiveSess ? strings.lectureStatusLive : strings.lectureStatusEnded}
-                    </span>
+                    <div className="row-gap">
+                      <span className={`pill ${isLiveSess ? 'pill-primary' : 'pill-secondary'}`}>
+                        {isLiveSess ? strings.lectureStatusLive : strings.lectureStatusEnded}
+                      </span>
+                      {userRole === 'SUPER_ADMIN' && onDeleteAttendanceSession ? (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ color: 'var(--error)' }}
+                          title={strings.deleteSessionAction}
+                          aria-label={strings.deleteSessionAction}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteSession(sess);
+                          }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 );
               })}
@@ -777,6 +818,33 @@ export default function CampusHubView({
             ) : null}
           </div>
 
+          <div
+            style={{
+              background: '#13172A',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              borderRadius: '14px',
+              padding: '16px 18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px'
+            }}
+          >
+            <div className="row-gap" style={{ color: '#FDE047', fontWeight: 800, fontSize: '1rem' }}>
+              <Info size={18} style={{ color: '#F59E0B', flexShrink: 0 }} />
+              <span>{strings.studentGuidelinesCardTitle}</span>
+            </div>
+            <div
+              style={{
+                color: '#F1F5F9',
+                fontSize: '0.9rem',
+                lineHeight: 1.7,
+                whiteSpace: 'pre-wrap'
+              }}
+            >
+              {strings.studentGuidelinesBody}
+            </div>
+          </div>
+
           {scopedInstructions.length === 0 ? (
             <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px' }}>
               <Megaphone size={38} style={{ color: 'var(--primary)' }} />
@@ -861,6 +929,7 @@ export default function CampusHubView({
           strings={strings}
           language={language}
           departments={scopedDepartmentsForDoctor}
+          academicSections={academicSections}
           defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddSchedule(false)}
           onSubmit={async (payload) => {
@@ -878,13 +947,25 @@ export default function CampusHubView({
       {showAddLecture ? (
         <CreateLectureModal
           strings={strings}
+          language={language}
           departments={scopedDepartmentsForDoctor}
+          academicSections={academicSections}
           courses={scopedCoursesForManage}
           defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddLecture(false)}
           onSubmit={async (payload) => {
             try {
-              await createLecture(db, auth, payload);
+              if (payload.perSectionRooms && Array.isArray(payload.targetSections) && payload.targetSections.length > 0) {
+                for (const sec of payload.targetSections) {
+                  await createLecture(db, auth, {
+                    ...payload,
+                    title: `${payload.title} (${sec})`.slice(0, 120),
+                    sectionName: sec
+                  });
+                }
+              } else {
+                await createLecture(db, auth, payload);
+              }
               setShowAddLecture(false);
               onShowToast(strings.addLectureAction);
             } catch (err) {
@@ -898,6 +979,7 @@ export default function CampusHubView({
         <AddInstructionModal
           strings={strings}
           departments={scopedDepartmentsForDoctor}
+          academicSections={academicSections}
           defaultYear={userRole === 'DOCTOR' ? userProfile?.assignedYears?.[0] || '' : ''}
           onClose={() => setShowAddInstruction(false)}
           onSubmit={async (payload) => {
@@ -939,6 +1021,56 @@ export default function CampusHubView({
             }
           }}
         />
+      ) : null}
+
+      {pendingDeleteSession ? (
+        <div
+          className="modal-backdrop"
+          onClick={() => (!deletingSession ? setPendingDeleteSession(null) : null)}
+        >
+          <div className="modal-panel" style={{ maxWidth: '440px' }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, color: 'var(--error)' }}>{strings.deleteSessionConfirmTitle}</h3>
+            <div style={{ fontWeight: 700 }}>{pendingDeleteSession.courseName}</div>
+            <div className="muted" style={{ fontSize: '0.84rem' }}>
+              {[
+                pendingDeleteSession.sessionDateKey,
+                pendingDeleteSession.departmentName,
+                pendingDeleteSession.academicYear,
+                pendingDeleteSession.sectionName
+              ]
+                .filter(Boolean)
+                .join(' • ')}
+            </div>
+            <div className="muted" style={{ lineHeight: 1.55 }}>{strings.deleteSessionConfirmBody}</div>
+            <div className="row-between" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-text"
+                disabled={deletingSession}
+                onClick={() => setPendingDeleteSession(null)}
+              >
+                {strings.cancelAction}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={deletingSession}
+                style={{ background: '#DC2626', color: '#FFFFFF' }}
+                onClick={async () => {
+                  setDeletingSession(true);
+                  try {
+                    await onDeleteAttendanceSession?.(pendingDeleteSession);
+                    setPendingDeleteSession(null);
+                  } finally {
+                    setDeletingSession(false);
+                  }
+                }}
+              >
+                {deletingSession ? <span className="spinner" /> : strings.deleteSessionAction}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );
@@ -1325,7 +1457,15 @@ export function ForFunZone({
   );
 }
 
-function AddScheduleModal({ strings, language, departments, defaultYear = '', onClose, onSubmit }) {
+function AddScheduleModal({
+  strings,
+  language,
+  departments,
+  academicSections = [],
+  defaultYear = '',
+  onClose,
+  onSubmit
+}) {
   const [title, setTitle] = useState('');
   const [itemType, setItemType] = useState('LECTURE');
   const [dayOfWeek, setDayOfWeek] = useState(0);
@@ -1338,6 +1478,10 @@ function AddScheduleModal({ strings, language, departments, defaultYear = '', on
   const [sectionName, setSectionName] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
+  const sectionSuggestions = useMemo(
+    () => resolveSectionSuggestions(academicSections, deptId, year),
+    [academicSections, deptId, year]
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -1423,6 +1567,26 @@ function AddScheduleModal({ strings, language, departments, defaultYear = '', on
           <input className="m3-input" placeholder={strings.allSectionsOption} value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
         </div>
 
+        <div className="chip-scroll">
+          <button
+            type="button"
+            className={`m3-chip ${!sectionName.trim() ? 'selected' : ''}`}
+            onClick={() => setSectionName('')}
+          >
+            {strings.allSectionsOption}
+          </button>
+          {sectionSuggestions.map((sec) => (
+            <button
+              key={sec}
+              type="button"
+              className={`m3-chip ${sectionName.trim() && sectionsMatch(sectionName, sec) ? 'selected' : ''}`}
+              onClick={() => setSectionName(sec)}
+            >
+              {sec}
+            </button>
+          ))}
+        </div>
+
         <input className="m3-input" placeholder={strings.lectureVideoUrlLabel} value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} />
 
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
@@ -1434,19 +1598,33 @@ function AddScheduleModal({ strings, language, departments, defaultYear = '', on
   );
 }
 
-function CreateLectureModal({ strings, departments, courses = [], defaultYear = '', onClose, onSubmit }) {
+function CreateLectureModal({
+  strings,
+  language,
+  departments,
+  academicSections = [],
+  courses = [],
+  defaultYear = '',
+  onClose,
+  onSubmit
+}) {
   const [title, setTitle] = useState('');
   const [courseId, setCourseId] = useState('');
   const [courseName, setCourseName] = useState(courses[0]?.title || '');
   const [scheduledStr, setScheduledStr] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [startLiveImmediately, setStartLiveImmediately] = useState(false);
+  const [perSectionRooms, setPerSectionRooms] = useState(false);
   const [deptId, setDeptId] = useState(departments[0]?.id || '');
   const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
   const [saving, setSaving] = useState(false);
 
   const chosenDept = departments.find((d) => d.id === deptId) || null;
+  const sectionSuggestions = useMemo(
+    () => resolveSectionSuggestions(academicSections, deptId, year),
+    [academicSections, deptId, year]
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -1464,6 +1642,8 @@ function CreateLectureModal({ strings, departments, courses = [], defaultYear = 
             scheduledAt: Number.isNaN(whenMs) ? Date.now() : whenMs,
             durationMinutes,
             startLiveImmediately,
+            perSectionRooms,
+            targetSections: sectionSuggestions,
             departmentId: chosenDept?.id || null,
             departmentName: chosenDept?.name || null,
             academicYear: year || null,
@@ -1530,8 +1710,50 @@ function CreateLectureModal({ strings, departments, courses = [], defaultYear = 
 
         <div className="row-gap">
           <input className="m3-input" placeholder={strings.allYears} value={year} onChange={(e) => setYear(e.target.value)} />
-          <input className="m3-input" placeholder={strings.allSectionsOption} value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
+          <input
+            className="m3-input"
+            placeholder={strings.allSectionsOption}
+            value={sectionName}
+            disabled={perSectionRooms}
+            onChange={(e) => setSectionName(e.target.value)}
+          />
         </div>
+
+        {!perSectionRooms ? (
+          <div className="chip-scroll">
+            <button
+              type="button"
+              className={`m3-chip ${!sectionName.trim() ? 'selected' : ''}`}
+              onClick={() => setSectionName('')}
+            >
+              {strings.allSectionsOption}
+            </button>
+            {sectionSuggestions.map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                className={`m3-chip ${sectionName.trim() && sectionsMatch(sectionName, sec) ? 'selected' : ''}`}
+                onClick={() => setSectionName(sec)}
+              >
+                {sec}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <label className="row-gap" style={{ cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={perSectionRooms}
+            onChange={(e) => setPerSectionRooms(e.target.checked)}
+            style={{ width: '18px', height: '18px' }}
+          />
+          <span>
+            {language === 'ENGLISH'
+              ? `Create separate room per section (${sectionSuggestions.length})`
+              : `إنشاء غرفة مستقلة لكل سكشن (${sectionSuggestions.length})`}
+          </span>
+        </label>
 
         <label className="row-gap" style={{ cursor: 'pointer' }}>
           <input
@@ -1554,7 +1776,14 @@ function CreateLectureModal({ strings, departments, courses = [], defaultYear = 
   );
 }
 
-function AddInstructionModal({ strings, departments, defaultYear = '', onClose, onSubmit }) {
+function AddInstructionModal({
+  strings,
+  departments,
+  academicSections = [],
+  defaultYear = '',
+  onClose,
+  onSubmit
+}) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [priority, setPriority] = useState('NORMAL');
@@ -1562,6 +1791,10 @@ function AddInstructionModal({ strings, departments, defaultYear = '', onClose, 
   const [year, setYear] = useState(defaultYear || departments[0]?.years?.[0] || '');
   const [sectionName, setSectionName] = useState('');
   const chosenDept = departments.find((d) => d.id === deptId) || null;
+  const sectionSuggestions = useMemo(
+    () => resolveSectionSuggestions(academicSections, deptId, year),
+    [academicSections, deptId, year]
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -1607,6 +1840,25 @@ function AddInstructionModal({ strings, departments, defaultYear = '', onClose, 
         <div className="row-gap">
           <input className="m3-input" placeholder={strings.allYears} value={year} onChange={(e) => setYear(e.target.value)} />
           <input className="m3-input" placeholder={strings.allSectionsOption} value={sectionName} onChange={(e) => setSectionName(e.target.value)} />
+        </div>
+        <div className="chip-scroll">
+          <button
+            type="button"
+            className={`m3-chip ${!sectionName.trim() ? 'selected' : ''}`}
+            onClick={() => setSectionName('')}
+          >
+            {strings.allSectionsOption}
+          </button>
+          {sectionSuggestions.map((sec) => (
+            <button
+              key={sec}
+              type="button"
+              className={`m3-chip ${sectionName.trim() && sectionsMatch(sectionName, sec) ? 'selected' : ''}`}
+              onClick={() => setSectionName(sec)}
+            >
+              {sec}
+            </button>
+          ))}
         </div>
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn btn-text" onClick={onClose}>{strings.cancelAction}</button>

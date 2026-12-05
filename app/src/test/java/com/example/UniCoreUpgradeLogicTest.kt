@@ -15,6 +15,7 @@ import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.archiveMonthPair
+import com.example.data.cache.UniCoreCacheManager
 import com.example.security.InputValidator
 import com.example.util.ArabicNormalizer
 import org.junit.Assert.assertEquals
@@ -22,6 +23,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class UniCoreUpgradeLogicTest {
 
@@ -316,5 +319,54 @@ class UniCoreUpgradeLogicTest {
             progressAttendanceWeight = 40
         )
         assertEquals(50, disabled.overallPct)
+    }
+
+    @Test
+    fun sectionNormalizationAndMatching_handlesArabicAndEnglishVariants() {
+        assertEquals("sec_2", ArabicNormalizer.normalizeSectionKey("سكشن 2"))
+        assertEquals("sec_2", ArabicNormalizer.normalizeSectionKey("  Section  ٢ "))
+        assertEquals("sec_2", ArabicNormalizer.normalizeSectionKey("sec-2"))
+        assertEquals("sec_2", ArabicNormalizer.normalizeSectionKey("2"))
+        assertEquals("ALL", ArabicNormalizer.normalizeSectionKey("الكل"))
+
+        assertTrue(ArabicNormalizer.sectionsMatch("سكشن 2", "Section ٢"))
+        assertTrue(ArabicNormalizer.sectionsMatch("سكشن 2", "ALL"))
+        assertFalse(ArabicNormalizer.sectionsMatch("سكشن 2", "سكشن 3"))
+        assertFalse(ArabicNormalizer.sectionsMatch(null, "سكشن 1"))
+    }
+
+    @Test
+    fun validateJitsiDomain_acceptsPublicHostsAndRejectsLocalAndInjectionInputs() {
+        val validPrimary = InputValidator.validateJitsiDomain("https://Meet.Jit.Si/some-room")
+        assertTrue(validPrimary is InputValidator.ValidationResult.Valid)
+        assertEquals("meet.jit.si", (validPrimary as InputValidator.ValidationResult.Valid).value)
+
+        val emptyAllowed = InputValidator.validateJitsiDomain("   ", allowEmpty = true)
+        assertTrue(emptyAllowed is InputValidator.ValidationResult.Valid)
+        assertEquals("", (emptyAllowed as InputValidator.ValidationResult.Valid).value)
+
+        assertTrue(InputValidator.validateJitsiDomain("localhost") is InputValidator.ValidationResult.Invalid)
+        assertTrue(InputValidator.validateJitsiDomain("192.168.1.5") is InputValidator.ValidationResult.Invalid)
+        assertTrue(InputValidator.validateJitsiDomain("javascript:alert(1)") is InputValidator.ValidationResult.Invalid)
+    }
+
+    @Test
+    fun cacheManager_pruneDirectoryLru_evictsOldestFilesWhilePreservingExcludedPrefix() {
+        val tempDir = createTempDirectory("unicore_cache_test").toFile()
+        try {
+            val oldest = File(tempDir, "course_old.pdf").apply { writeBytes(ByteArray(60)); setLastModified(1_000L) }
+            val middle = File(tempDir, "course_mid.pdf").apply { writeBytes(ByteArray(60)); setLastModified(2_000L) }
+            val newest = File(tempDir, "course_new.pdf").apply { writeBytes(ByteArray(60)); setLastModified(3_000L) }
+            val pinned = File(tempDir, "gdrive_keep.pdf").apply { writeBytes(ByteArray(100)); setLastModified(500L) }
+
+            UniCoreCacheManager.pruneDirectoryLru(tempDir, maxBytes = 120L, excludePrefix = "gdrive_")
+
+            assertFalse(oldest.exists())
+            assertTrue(middle.exists())
+            assertTrue(newest.exists())
+            assertTrue(pinned.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

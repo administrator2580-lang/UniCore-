@@ -3321,3 +3321,257 @@ test("33. Student direct placement create, incomplete legacy placement completio
     })
   );
 });
+
+test("34. QR attendance session deletion is restricted strictly to SUPER_ADMIN", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_omar";
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const doctorDb = testEnv.authenticatedContext(DOCTOR_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: "omar@unicore.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("attendance_sessions").doc("att_del_1").set({
+      courseId: "course_y1_doc",
+      courseName: "Power Systems",
+      hostUid: DOCTOR_UID,
+      hostName: "Dr. Omar",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      sessionDateKey: "2026-12-05",
+      startedAtMillis: Date.now() - 10000,
+      status: "ended",
+      activeToken: "tok_del_0001",
+      tokenSeq: 1,
+      tokenExpiresAtMillis: Date.now(),
+      attendanceCount: 1,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).set({
+      sessionId: "att_del_1",
+      courseId: "course_y1_doc",
+      courseName: "Power Systems",
+      userId: STUDENT_A,
+      studentCode: "2026001",
+      studentName: "Alice Student",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      checkInMillis: Date.now() - 5000,
+      status: "PRESENT",
+      scannedToken: "tok_del_0001",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("attendance_sessions").doc("att_del_1").collection("devices").doc("dev_del_1").set({
+      userId: STUDENT_A,
+      createdAt: pastDate(),
+    });
+  });
+
+  // STUDENT, DOCTOR, and ADMIN are ALL denied deleting sessions, records, or devices
+  await assertFails(aliceDb.collection("attendance_sessions").doc("att_del_1").delete());
+  await assertFails(doctorDb.collection("attendance_sessions").doc("att_del_1").delete());
+  await assertFails(adminDb.collection("attendance_sessions").doc("att_del_1").delete());
+
+  await assertFails(aliceDb.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).delete());
+  await assertFails(doctorDb.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).delete());
+  await assertFails(adminDb.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).delete());
+
+  await assertFails(adminDb.collection("attendance_sessions").doc("att_del_1").collection("devices").doc("dev_del_1").delete());
+  await assertFails(doctorDb.collection("attendance_sessions").doc("att_del_1").collection("devices").doc("dev_del_1").delete());
+
+  // ADMIN and DOCTOR can still update attendance record status (e.g. EXCUSED)
+  await assertSucceeds(
+    adminDb.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).update({
+      status: "EXCUSED",
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // SUPER_ADMIN can delete records, devices, and the attendance session
+  await assertSucceeds(superDb.collection("attendance_sessions").doc("att_del_1").collection("records").doc(STUDENT_A).delete());
+  await assertSucceeds(superDb.collection("attendance_sessions").doc("att_del_1").collection("devices").doc("dev_del_1").delete());
+  await assertSucceeds(superDb.collection("attendance_sessions").doc("att_del_1").delete());
+});
+
+test("35. Managed academic_sections CRUD, normalized section isolation, and configurable Jitsi domains", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const peerSec2Uid = "student_y1_sec2";
+  const peerSec2Db = testEnv.authenticatedContext(peerSec2Uid).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(STUDENT_A).update({
+      studentCode: "2026001",
+      sectionName: "سيكشن 1",
+      sectionKey: "sec_1",
+      placementCompleted: true,
+    });
+    await db.collection("users").doc(peerSec2Uid).set({
+      userId: peerSec2Uid,
+      displayName: "Omar Sec2",
+      role: "STUDENT",
+      studentCode: "2026099",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 2",
+      sectionKey: "sec_2",
+      placementCompleted: true,
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("lectures").doc("lec_sec1_only").set({
+      title: "Sec 1 Live",
+      courseName: "Circuits",
+      doctorId: ADMIN_UID,
+      doctorName: "Dr. Carol",
+      year: "الفرقة الأولى",
+      academicYear: "الفرقة الأولى",
+      section: "سكشن 1",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      scheduledAt: Date.now(),
+      status: "live",
+      roomName: "unicore-sec1-live",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("attendance_sessions").doc("att_sec1_only").set({
+      courseId: "course_cs101",
+      courseName: "Circuits",
+      hostUid: ADMIN_UID,
+      hostName: "Dr. Carol",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      sessionDateKey: "2026-12-05",
+      startedAtMillis: Date.now(),
+      status: "active",
+      activeToken: "tok_sec1_live_1",
+      tokenSeq: 1,
+      tokenExpiresAtMillis: Date.now() + 30000,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+  });
+
+  // Super Admin CRUD on academic_sections; regular Admin/Student denied write
+  await assertSucceeds(
+    superDb.collection("academic_sections").doc("sec_doc_1").set({
+      name: "سكشن 1",
+      sectionKey: "sec_1",
+      orderIndex: 1,
+      createdBy: SUPER_ADMIN_UID,
+      updatedBy: SUPER_ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    adminDb.collection("academic_sections").doc("sec_doc_2").set({
+      name: "سكشن 2",
+      sectionKey: "sec_2",
+      orderIndex: 2,
+      updatedBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("academic_sections").get());
+
+  // Normalized sectionKey allows "سيكشن 1" (Alice) to get & join "سكشن 1" lecture & QR check-in
+  await assertSucceeds(aliceDb.collection("lectures").doc("lec_sec1_only").get());
+  await assertSucceeds(
+    aliceDb.collection("lectures").doc("lec_sec1_only").collection("attendance").doc(STUDENT_A).set({
+      userId: STUDENT_A,
+      lectureId: "lec_sec1_only",
+      studentName: "Alice Student",
+      joinedAtMillis: Date.now(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("attendance_sessions").doc("att_sec1_only").collection("records").doc(STUDENT_A).set({
+      sessionId: "att_sec1_only",
+      courseId: "course_cs101",
+      courseName: "Circuits",
+      userId: STUDENT_A,
+      studentCode: "2026001",
+      studentName: "Alice Student",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      sectionKey: "sec_1",
+      checkInMillis: Date.now(),
+      status: "PRESENT",
+      scannedToken: "tok_sec1_live_1",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Same academic year but different section ("sec_2") is strictly BLOCKED from "sec_1"
+  await assertFails(peerSec2Db.collection("lectures").doc("lec_sec1_only").get());
+  await assertFails(
+    peerSec2Db.collection("lectures").doc("lec_sec1_only").collection("attendance").doc(peerSec2Uid).set({
+      userId: peerSec2Uid,
+      lectureId: "lec_sec1_only",
+      studentName: "Omar Sec2",
+      joinedAtMillis: Date.now(),
+    })
+  );
+  await assertFails(peerSec2Db.collection("attendance_sessions").doc("att_sec1_only").get());
+  await assertFails(
+    peerSec2Db.collection("attendance_sessions").doc("att_sec1_only").collection("records").doc(peerSec2Uid).set({
+      sessionId: "att_sec1_only",
+      courseId: "course_cs101",
+      courseName: "Circuits",
+      userId: peerSec2Uid,
+      studentCode: "2026099",
+      studentName: "Omar Sec2",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 2",
+      sectionKey: "sec_2",
+      checkInMillis: Date.now(),
+      status: "PRESENT",
+      scannedToken: "tok_sec1_live_1",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Super Admin can configure jitsiDomain & jitsiFallbackDomain; invalid host is rejected
+  await assertSucceeds(
+    superDb.collection("system_settings").doc("global").update({
+      jitsiDomain: "meet.ffmuc.net",
+      jitsiFallbackDomain: "meet.jit.si",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertFails(
+    superDb.collection("system_settings").doc("global").update({
+      jitsiDomain: "https://meet.jit.si/bad",
+      updatedBy: SUPER_ADMIN_UID,
+      updatedAt: pastDate(40),
+    })
+  );
+});

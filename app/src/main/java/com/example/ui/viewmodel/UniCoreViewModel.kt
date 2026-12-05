@@ -8,7 +8,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.cache.UniCoreCacheManager
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.AdminRecord
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AssignmentSubmission
@@ -187,6 +189,11 @@ class UniCoreViewModel(
     private val _pomodoroState = MutableStateFlow(PomodoroUiState())
     val pomodoroState: StateFlow<PomodoroUiState> = _pomodoroState.asStateFlow()
 
+    private val _isRefreshingCache = MutableStateFlow(false)
+    val isRefreshingCache: StateFlow<Boolean> = _isRefreshingCache.asStateFlow()
+
+    private var lastSyncedFoldersSignature: String? = null
+
     private var activeAiJob: Job? = null
     private var pomodoroTickerJob: Job? = null
 
@@ -313,11 +320,25 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
+    val academicSectionsState: StateFlow<UiState<List<AcademicSection>>> =
+        isActiveSessionFlow
+            .flatMapLatest { active ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else governance.observeAcademicSections().asUiState("academic_sections")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
     init {
         viewModelScope.launch {
             driveFoldersState.collect { state ->
                 if (state is UiState.Success) {
-                    refreshDriveFiles(state.data)
+                    val signature = state.data
+                        .sortedBy { it.folderId }
+                        .joinToString("|") { "${it.folderId}:${it.folderUrl}:${it.updatedAt?.seconds ?: 0L}" }
+                    if (signature != lastSyncedFoldersSignature) {
+                        lastSyncedFoldersSignature = signature
+                        refreshDriveFiles(state.data)
+                    }
                 }
             }
         }
@@ -933,6 +954,9 @@ class UniCoreViewModel(
                 videoUrl = videoUrl,
                 videoTitle = videoTitle
             )
+            if (result.isSuccess) {
+                UniCoreCacheManager.invalidateCourseCache(appContext, courseId)
+            }
             _statusBanner.value = result.fold(
                 onSuccess = { "Course updated." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update course.") }
@@ -975,6 +999,80 @@ class UniCoreViewModel(
         }
     }
 
+    fun upsertAcademicSection(
+        existingSectionId: String?,
+        name: String,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        orderIndex: Long = 0L
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_SUPER_ADMIN_ATTEMPT",
+                    AuditSeverity.HIGH,
+                    "academic_sections",
+                    "Non-SuperAdmin attempted to modify academic sections."
+                )
+                _statusBanner.value = "إدارة السكاشن متاحة للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val res = governance.upsertAcademicSection(
+                existingSectionId = existingSectionId,
+                rawName = name,
+                departmentId = departmentId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                orderIndex = orderIndex
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم حفظ السكشن بنجاح." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حفظ السكشن.") }
+            )
+        }
+    }
+
+    fun deleteAcademicSection(sectionId: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "إدارة السكاشن متاحة للسوبر أدمن فقط."
+                return@launch
+            }
+            val res = governance.deleteAcademicSection(sectionId)
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم حذف السكشن بنجاح." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حذف السكشن.") }
+            )
+        }
+    }
+
+    fun forceRefreshAllData(context: Context = appContext) {
+        if (_isRefreshingCache.value) return
+        viewModelScope.launch {
+            _isRefreshingCache.value = true
+            try {
+                UniCoreCacheManager.clearTransientCaches(context)
+                lastSyncedFoldersSignature = null
+                val res = repository.forceRefreshServerCache(
+                    isStaff = _userRole.value != UserRole.STUDENT,
+                    studentYear = userProfile.value?.academicYear.orEmpty()
+                )
+                val folders = (driveFoldersState.value as? UiState.Success)?.data.orEmpty()
+                if (folders.isNotEmpty()) {
+                    refreshDriveFiles(folders)
+                }
+                _statusBanner.value = res.fold(
+                    onSuccess = { "تم تحديث البيانات والملفات من السيرفر بنجاح." },
+                    onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر التحديث من السيرفر. تأكد من الاتصال.") }
+                )
+            } finally {
+                _isRefreshingCache.value = false
+            }
+        }
+    }
+
     fun openCourseAttachment(context: Context, course: Course) {
         viewModelScope.launch {
             _openingCourseId.value = course.id
@@ -1010,6 +1108,9 @@ class UniCoreViewModel(
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) return@launch
             val result = repository.deleteCourse(courseId)
+            if (result.isSuccess) {
+                UniCoreCacheManager.invalidateCourseCache(appContext, courseId)
+            }
             _statusBanner.value = result.fold(
                 onSuccess = { "Course deleted." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete course.") }
@@ -1354,13 +1455,16 @@ class UniCoreViewModel(
     }
 
     suspend fun fetchQuizImageBytes(quiz: Quiz): ByteArray? {
-        return repository.loadQuizImageBytes(quiz).getOrNull()
+        return repository.loadQuizImageBytes(quiz, appContext).getOrNull()
     }
 
     fun deleteQuiz(quizId: String) {
         viewModelScope.launch {
             if (_userRole.value == UserRole.STUDENT) return@launch
             val result = repository.deleteQuiz(quizId)
+            if (result.isSuccess) {
+                UniCoreCacheManager.invalidateQuizImage(appContext, quizId)
+            }
             _statusBanner.value = result.fold(
                 onSuccess = { "Quiz deleted." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Could not delete quiz.") }
@@ -2641,6 +2745,29 @@ class UniCoreViewModel(
         _activeHostAttendanceSessionId.value = null
     }
 
+    fun deleteAttendanceSession(sessionId: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_SUPER_ADMIN_ATTEMPT",
+                    AuditSeverity.CRITICAL,
+                    "attendance_sessions/$sessionId",
+                    "Non-SuperAdmin attempted to delete QR attendance session."
+                )
+                _statusBanner.value = "حذف جلسات الحضور متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            val res = repository.deleteAttendanceSessionAsSuperAdmin(sessionId, governance)
+            if (res.isSuccess && _activeHostAttendanceSessionId.value == sessionId) {
+                _activeHostAttendanceSessionId.value = null
+            }
+            _statusBanner.value = res.fold(
+                onSuccess = { "تم حذف جلسة الحضور وسجلاتها بنجاح." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حذف جلسة الحضور.") }
+            )
+        }
+    }
+
     fun rotateActiveAttendanceToken() {
         val session = activeHostAttendanceSession.value ?: return
         if (session.status != "active") return
@@ -2812,6 +2939,10 @@ class UniCoreViewModel(
         val role = _userRole.value
         if (role == UserRole.STUDENT && lecture.lectureStatus != LectureStatus.LIVE) {
             _statusBanner.value = "This lecture is not live yet."
+            return
+        }
+        if (role == UserRole.STUDENT && !ArabicNormalizer.sectionsMatch(userProfile.value?.sectionName, lecture.effectiveSection)) {
+            _statusBanner.value = "هذه الجلسة مخصصة لسكشن (${lecture.effectiveSection}) فقط ولا يمكنك دخول سكشن غير سكشنك."
             return
         }
         if (lecture.roomName.isBlank()) {
@@ -3242,7 +3373,9 @@ class UniCoreViewModel(
         footerPoweredBy: String? = null,
         footerDirectedBy: String? = null,
         creditsTypewriterEnabled: Boolean = true,
-        creditsPlacements: List<String> = listOf("ALL")
+        creditsPlacements: List<String> = listOf("ALL"),
+        jitsiDomain: String? = null,
+        jitsiFallbackDomain: String? = null
     ) {
         viewModelScope.launch {
             if (_userRole.value != UserRole.SUPER_ADMIN) {
@@ -3271,7 +3404,9 @@ class UniCoreViewModel(
                 footerPoweredBy = footerPoweredBy,
                 footerDirectedBy = footerDirectedBy,
                 creditsTypewriterEnabled = creditsTypewriterEnabled,
-                creditsPlacements = creditsPlacements
+                creditsPlacements = creditsPlacements,
+                jitsiDomain = jitsiDomain,
+                jitsiFallbackDomain = jitsiFallbackDomain
             )
             _statusBanner.value = result.fold(
                 onSuccess = { "Settings saved." },

@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  RefreshCw,
   School,
   Settings,
   Sparkles,
@@ -20,7 +21,9 @@ import {
 import { getFirebaseClients, signOutUnified } from './firebase/config';
 import {
   DEFAULT_SYSTEM_SETTINGS,
+  deleteAttendanceSessionAsSuperAdmin,
   ensureUserSessionProfile,
+  forceRefreshServerCache,
   getCachedPublicSystemSettings,
   getCachedUserRole,
   matchesNotificationScope,
@@ -28,6 +31,7 @@ import {
   normalizeUserRole,
   recordLectureAttendance,
   regenerateLectureRoom,
+  subscribeAcademicSections,
   subscribeAllAttendanceRecords,
   subscribeAssignments,
   subscribeAssignmentSubmissions,
@@ -60,6 +64,7 @@ import {
 import { currentRoundId } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
 import { safeUserErrorMessage } from './security/validators';
+import { sectionsMatch } from './utils/arabicNormalize';
 import { playUniCoreChime } from './utils/soundPlayer';
 import AuthView from './components/AuthView';
 import HomeDashboardView from './components/HomeDashboardView';
@@ -281,6 +286,7 @@ function AuthenticatedShell({
   }));
   const [courses, setCourses] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [academicSections, setAcademicSections] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [submissions, setSubmissions] = useState([]);
   const [scheduleItems, setScheduleItems] = useState([]);
@@ -300,6 +306,7 @@ function AuthenticatedShell({
     }
   });
   const [isDriveRefreshing, setIsDriveRefreshing] = useState(false);
+  const [isForceRefreshing, setIsForceRefreshing] = useState(false);
   const [downloadedDriveIds, setDownloadedDriveIds] = useState(() => new Set());
   const [downloadingOfflineIds, setDownloadingOfflineIds] = useState(() => new Set());
   const [isBatchDownloadingOffline, setIsBatchDownloadingOffline] = useState(false);
@@ -321,6 +328,7 @@ function AuthenticatedShell({
   const prevPomodoroBoundsRef = useRef({ focusSec: 25 * 60, breakSec: 5 * 60 });
   const lastRoundRef = useRef(currentRoundId(Date.now()));
   const seenNotifsRef = useRef({ initialized: false, ids: new Set() });
+  const lastFoldersSigRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -389,6 +397,7 @@ function AuthenticatedShell({
     const unsubs = [
       subscribeCourses(db, isAdmin, studentYear, setCourses, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync courses.'))),
       subscribeDepartments(db, setDepartments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync departments.'))),
+      subscribeAcademicSections(db, setAcademicSections, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync academic sections.'))),
       subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync assignments.'))),
       subscribeAssignmentSubmissions(db, uid, isAdmin, setSubmissions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync submissions.'))),
       subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync schedule.'))),
@@ -439,7 +448,7 @@ function AuthenticatedShell({
     );
   }, [db, activeHostSessionId]);
 
-  const refreshDriveNow = async (foldersToSync = driveFolders) => {
+  const refreshDriveNow = async (foldersToSync = driveFolders, forceRefresh = false) => {
     if (!window.unicoreDesktop?.syncDriveFolders) return;
     if (!foldersToSync.length) {
       setDriveFiles([]);
@@ -448,7 +457,10 @@ function AuthenticatedShell({
     }
     setIsDriveRefreshing(true);
     try {
-      const res = await window.unicoreDesktop.syncDriveFolders(foldersToSync);
+      const res = await window.unicoreDesktop.syncDriveFolders({
+        folders: foldersToSync,
+        forceRefresh
+      });
       if (Array.isArray(res?.downloadedIds)) {
         setDownloadedDriveIds(new Set(res.downloadedIds));
       }
@@ -468,10 +480,39 @@ function AuthenticatedShell({
     }
   };
 
+  const driveFoldersSignature = useMemo(
+    () =>
+      driveFolders
+        .map((f) => `${f.folderId || f.id}:${f.title || ''}:${f.updatedAt?.seconds || 0}`)
+        .sort()
+        .join('|'),
+    [driveFolders]
+  );
+
   useEffect(() => {
     if (!driveFoldersLoaded) return;
-    refreshDriveNow(driveFolders);
-  }, [driveFolders, driveFoldersLoaded]);
+    if (lastFoldersSigRef.current === driveFoldersSignature) return;
+    lastFoldersSigRef.current = driveFoldersSignature;
+    refreshDriveNow(driveFolders, false);
+  }, [driveFoldersSignature, driveFoldersLoaded]);
+
+  const handleForceRefreshCache = async () => {
+    if (isForceRefreshing) return;
+    setIsForceRefreshing(true);
+    try {
+      const refreshedSettings = await forceRefreshServerCache(db);
+      if (refreshedSettings) {
+        setSystemSettings(refreshedSettings);
+      }
+      lastFoldersSigRef.current = null;
+      await refreshDriveNow(driveFolders, true);
+      onShowToast(strings.forceRefreshSuccessToast);
+    } catch (err) {
+      onShowToast(safeUserErrorMessage(err, 'Could not refresh cache.'));
+    } finally {
+      setIsForceRefreshing(false);
+    }
+  };
 
   const markDriveDownloaded = (fileId) => {
     if (!fileId) return;
@@ -806,6 +847,14 @@ function AuthenticatedShell({
 
   const handleJoinLecture = (lecture) => {
     if (!lecture) return;
+    const lecSection = lecture.sectionName || lecture.section || 'ALL';
+    if (
+      userRole === 'STUDENT' &&
+      !sectionsMatch(userProfile?.sectionKey || userProfile?.sectionName, lecSection)
+    ) {
+      onShowToast(strings.sectionMismatchLectureError);
+      return;
+    }
     recordLectureAttendance(db, auth, lecture).catch(() => {});
     setActiveLecture(lecture);
   };
@@ -1048,6 +1097,19 @@ function AuthenticatedShell({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  role="menuitem"
+                  disabled={isForceRefreshing}
+                  onClick={() => {
+                    setShowTopMenu(false);
+                    handleForceRefreshCache();
+                  }}
+                >
+                  <RefreshCw size={16} style={{ color: 'var(--gold)' }} />
+                  <span>{strings.forceRefreshAction}</span>
+                </button>
               </div>
             ) : null}
           </div>
@@ -1118,7 +1180,7 @@ function AuthenticatedShell({
                 downloadedDriveIds={downloadedDriveIds}
                 downloadingOfflineIds={downloadingOfflineIds}
                 isBatchDownloadingOffline={isBatchDownloadingOffline}
-                onRefreshDrive={() => refreshDriveNow(driveFolders)}
+                onRefreshDrive={() => refreshDriveNow(driveFolders, true)}
                 onSaveDriveOffline={handleSaveDriveOffline}
                 onRemoveDriveOffline={handleRemoveDriveOffline}
                 onDownloadAllOffline={handleDownloadAllOffline}
@@ -1152,6 +1214,7 @@ function AuthenticatedShell({
                 userProfile={userProfile}
                 systemSettings={systemSettings}
                 departments={departments}
+                academicSections={academicSections}
                 courses={courses}
                 scheduleItems={scheduleItems}
                 assignments={assignments}
@@ -1175,6 +1238,17 @@ function AuthenticatedShell({
                 }}
                 onOpenAttendanceSession={(session) => {
                   if (session?.id) setActiveHostSessionId(session.id);
+                }}
+                onDeleteAttendanceSession={async (session) => {
+                  try {
+                    await deleteAttendanceSessionAsSuperAdmin(db, auth, session);
+                    if (activeHostSessionId === session.id) {
+                      setActiveHostSessionId(null);
+                    }
+                    onShowToast(strings.sessionDeletedToast);
+                  } catch (err) {
+                    onShowToast(safeUserErrorMessage(err, 'Could not delete attendance session.'));
+                  }
                 }}
                 onShowToast={onShowToast}
               />
@@ -1268,7 +1342,10 @@ function AuthenticatedShell({
                 onSetSoundEnabled={(soundEnabled) => setPrefs((p) => ({ ...p, soundEnabled }))}
                 onTestSound={() => playUniCoreChime()}
                 onOpenPlacementModal={() => setShowPlacementModal(true)}
+                onForceRefreshCache={handleForceRefreshCache}
+                isRefreshingCache={isForceRefreshing}
                 departments={departments}
+                academicSections={academicSections}
                 courses={courses}
                 usersDirectory={usersDirectory}
                 studentRoster={studentRoster}
@@ -1323,6 +1400,7 @@ function AuthenticatedShell({
           db={db}
           auth={auth}
           departments={departments}
+          academicSections={academicSections}
           userProfile={userProfile}
           canDismiss={!needsMandatoryPlacement}
           onClose={() => setShowPlacementModal(false)}
@@ -1373,6 +1451,7 @@ function AuthenticatedShell({
           lecture={activeLecture}
           userProfile={userProfile}
           userRole={userRole}
+          systemSettings={systemSettings}
           strings={strings}
           canRestartRoom={userRole !== 'STUDENT'}
           onRestartRoom={async (lec) => {

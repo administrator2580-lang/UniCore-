@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,16 +38,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.StudentRosterEntry
 import com.example.data.model.UserProfile
 import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.AmberSpark
+import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.SleekDarkCard
 import com.example.util.ArabicNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -56,6 +62,7 @@ import kotlinx.coroutines.launch
 fun OnboardingPlacementDialog(
     userProfile: UserProfile?,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     isBlockingFirstTime: Boolean,
     isSaving: Boolean = false,
     errorMessage: String? = null,
@@ -75,6 +82,9 @@ fun OnboardingPlacementDialog(
     val isAr = strings.language == AppLanguage.ARABIC
     val scope = rememberCoroutineScope()
 
+    var showInstructionsStep by remember(userProfile?.userId, isBlockingFirstTime) {
+        mutableStateOf(isBlockingFirstTime)
+    }
     var studentCode by remember(userProfile?.userId) {
         mutableStateOf(userProfile?.studentCode.orEmpty())
     }
@@ -187,8 +197,23 @@ fun OnboardingPlacementDialog(
     val availableYears = remember(selectedDept) {
         selectedDept?.years?.takeIf { it.isNotEmpty() } ?: defaultYears
     }
-    val quickSections = remember {
-        listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4", "Section A", "Section B")
+    val quickSections = remember(academicSections, selectedDeptId, selectedYear) {
+        val dynamic = academicSections
+            .filter { sec ->
+                val deptMatches = sec.departmentId.isNullOrBlank() || selectedDeptId.isNullOrBlank() || sec.departmentId == selectedDeptId
+                val yearMatches = sec.academicYear.isNullOrBlank() ||
+                    sec.academicYear.equals("ALL", ignoreCase = true) ||
+                    selectedYear.isBlank() ||
+                    sec.academicYear.equals(selectedYear.trim(), ignoreCase = true)
+                deptMatches && yearMatches
+            }
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        dynamic.ifEmpty {
+            listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4", "Section A", "Section B")
+        }
     }
 
     val effectiveDeptName = (selectedDept?.name ?: customDepartmentName).trim()
@@ -203,36 +228,75 @@ fun OnboardingPlacementDialog(
         ),
         icon = {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.medium
+                color = if (showInstructionsStep) SleekDarkCard else MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                border = if (showInstructionsStep) BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f)) else null
             ) {
                 Icon(
-                    imageVector = Icons.Default.School,
-                    contentDescription = strings.placementTitle,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    imageVector = if (showInstructionsStep) Icons.Default.Info else Icons.Default.School,
+                    contentDescription = if (showInstructionsStep) strings.studentGuidelinesCardTitle else strings.placementTitle,
+                    tint = if (showInstructionsStep) AmberSpark else MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(10.dp).size(26.dp)
                 )
             }
         },
         title = {
             Text(
-                text = strings.placementTitle,
+                text = if (showInstructionsStep) strings.studentGuidelinesCardTitle else strings.placementTitle,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
+            if (showInstructionsStep) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("placement_instructions_step"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = SleekDarkCard,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = strings.studentGuidelinesBody,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = strings.placementSubtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.placementSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showInstructionsStep = true },
+                        modifier = Modifier.testTag("placement_view_instructions_button")
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(strings.campusInstructionsTab)
+                    }
+                }
 
                 if (!displayError.isNullOrBlank()) {
                     Surface(
@@ -524,74 +588,84 @@ fun OnboardingPlacementDialog(
                         .testTag("placement_section_input")
                 )
             }
+            }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val trimmedName = fullName.trim()
-                    val trimmedYear = selectedYear.trim()
-                    val trimmedSection = sectionName.trim()
-                    when {
-                        normCode.length < 2 -> {
-                            localError = if (isAr) {
-                                "أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل)."
-                            } else {
-                                "Enter a valid student code (at least 2 characters)."
-                            }
-                        }
-                        trimmedName.length < 3 -> {
-                            localError = if (isAr) {
-                                "يرجى إدخال الاسم الكامل المطابق لكشف الكلية (3 أحرف على الأقل)."
-                            } else {
-                                "Enter your full name as registered in the roster (at least 3 characters)."
-                            }
-                        }
-                        effectiveDeptName.length < 2 -> {
-                            localError = if (isAr) {
-                                "يرجى اختيار أو كتابة القسم العلمي."
-                            } else {
-                                "Please choose or enter your department."
-                            }
-                        }
-                        trimmedYear.isEmpty() -> {
-                            localError = if (isAr) {
-                                "يرجى اختيار أو كتابة الفرقة الدراسية."
-                            } else {
-                                "Please choose or enter your academic year."
-                            }
-                        }
-                        trimmedSection.isEmpty() -> {
-                            localError = if (isAr) {
-                                "يرجى اختيار أو كتابة رقم السكشن."
-                            } else {
-                                "Please choose or enter your section."
-                            }
-                        }
-                        else -> {
-                            clearAllErrors()
-                            onSavePlacement(
-                                normCode,
-                                trimmedName,
-                                selectedDept?.id,
-                                effectiveDeptName,
-                                trimmedYear,
-                                trimmedSection
-                            )
-                        }
-                    }
-                },
-                enabled = !isSaving,
-                modifier = Modifier.testTag("confirm_placement_button")
-            ) {
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(Modifier.width(8.dp))
+            if (showInstructionsStep) {
+                Button(
+                    onClick = { showInstructionsStep = false },
+                    modifier = Modifier.testTag("placement_instructions_continue_button")
+                ) {
+                    Text(strings.understandAndContinuePlacement)
                 }
-                Text(strings.savePlacementAction)
+            } else {
+                Button(
+                    onClick = {
+                        val trimmedName = fullName.trim()
+                        val trimmedYear = selectedYear.trim()
+                        val trimmedSection = sectionName.trim()
+                        when {
+                            normCode.length < 2 -> {
+                                localError = if (isAr) {
+                                    "أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل)."
+                                } else {
+                                    "Enter a valid student code (at least 2 characters)."
+                                }
+                            }
+                            trimmedName.length < 3 -> {
+                                localError = if (isAr) {
+                                    "يرجى إدخال الاسم الكامل المطابق لكشف الكلية (3 أحرف على الأقل)."
+                                } else {
+                                    "Enter your full name as registered in the roster (at least 3 characters)."
+                                }
+                            }
+                            effectiveDeptName.length < 2 -> {
+                                localError = if (isAr) {
+                                    "يرجى اختيار أو كتابة القسم العلمي."
+                                } else {
+                                    "Please choose or enter your department."
+                                }
+                            }
+                            trimmedYear.isEmpty() -> {
+                                localError = if (isAr) {
+                                    "يرجى اختيار أو كتابة الفرقة الدراسية."
+                                } else {
+                                    "Please choose or enter your academic year."
+                                }
+                            }
+                            trimmedSection.isEmpty() -> {
+                                localError = if (isAr) {
+                                    "يرجى اختيار أو كتابة رقم السكشن."
+                                } else {
+                                    "Please choose or enter your section."
+                                }
+                            }
+                            else -> {
+                                clearAllErrors()
+                                onSavePlacement(
+                                    normCode,
+                                    trimmedName,
+                                    selectedDept?.id,
+                                    effectiveDeptName,
+                                    trimmedYear,
+                                    trimmedSection
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier.testTag("confirm_placement_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(strings.savePlacementAction)
+                }
             }
         },
         dismissButton = {

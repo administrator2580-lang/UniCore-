@@ -1,8 +1,11 @@
 package com.example.data.repository
 
+import android.content.Context
 import com.example.data.OperationType
+import com.example.data.cache.UniCoreCacheManager
 import com.example.data.handleFirestoreError
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.AdminRecord
 import com.example.data.model.AuditLog
 import com.example.data.model.AuditSeverity
@@ -46,7 +49,8 @@ import java.util.UUID
 
 class UniCoreGovernanceRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val appContext: Context? = null
 ) {
     private val emailRegex = Regex("^[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")
 
@@ -58,12 +62,17 @@ class UniCoreGovernanceRepository(
     fun observeSystemSettings(): Flow<SystemSettings> = flow {
         val uid = requireUserId()
         val path = "system_settings/global"
+        appContext?.let { ctx ->
+            UniCoreCacheManager.loadSystemSettingsSnapshot(ctx)?.let { emit(it) }
+        }
         emitAll(
             db.collection("system_settings").document("global")
                 .snapshots()
                 .map { snap ->
-                    snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val settings = snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         ?: SystemSettings()
+                    appContext?.let { ctx -> UniCoreCacheManager.saveSystemSettingsSnapshot(ctx, settings) }
+                    settings
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.GET, path, uid)
@@ -227,6 +236,23 @@ class UniCoreGovernanceRepository(
                 .map { snap ->
                     snap.toObjects(AcademicDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAcademicSections(): Flow<List<AcademicSection>> = flow {
+        val uid = requireUserId()
+        val path = "academic_sections"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AcademicSection::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
                 }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
@@ -930,6 +956,91 @@ class UniCoreGovernanceRepository(
         }
     }
 
+    suspend fun upsertAcademicSection(
+        existingSectionId: String?,
+        rawName: String,
+        departmentId: String? = null,
+        departmentName: String? = null,
+        academicYear: String? = null,
+        orderIndex: Long = 0L
+    ): Result<Unit> {
+        val cleanName = when (val r = InputValidator.validateBoundedText(rawName, "Section name", 1, 40)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val sectionKey = ArabicNormalizer.normalizeSectionKey(cleanName)
+        if (sectionKey == "ALL") {
+            return Result.failure(UserValidationException("لا يمكن تسمية السكشن بـ ALL أو الكل."))
+        }
+        val safeId = existingSectionId?.trim()?.takeIf { it.isNotBlank() }?.let {
+            when (val r = InputValidator.validateId(it)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+        } ?: "sec_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val docPath = "academic_sections/$safeId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("academic_sections").document(safeId)
+            val safeYear = academicYear?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: "ALL"
+            val payload = mutableMapOf<String, Any>(
+                "name" to cleanName,
+                "sectionKey" to sectionKey,
+                "academicYear" to safeYear,
+                "orderIndex" to orderIndex.coerceIn(0L, 1000L),
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId.trim().take(128)
+            if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
+            if (existingSectionId.isNullOrBlank()) {
+                payload["createdBy"] = uid
+                payload["createdAt"] = FieldValue.serverTimestamp()
+                ref.set(payload).await()
+            } else {
+                if (departmentId.isNullOrBlank()) payload["departmentId"] = FieldValue.delete()
+                if (departmentName.isNullOrBlank()) payload["departmentName"] = FieldValue.delete()
+                ref.update(payload).await()
+            }
+            logAuditEvent(
+                action = "SECTION_UPDATED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "${if (existingSectionId.isNullOrBlank()) "Added" else "Updated"} section '$cleanName' ($sectionKey)."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (existingSectionId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAcademicSection(sectionId: String): Result<Unit> {
+        val cleanId = when (val r = InputValidator.validateId(sectionId)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val docPath = "academic_sections/$cleanId"
+        return try {
+            requireUserId()
+            db.collection("academic_sections").document(cleanId).delete().await()
+            logAuditEvent(
+                action = "SECTION_UPDATED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Super Admin deleted academic section."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun linkDriveFolder(
         rawTitle: String,
         rawUrl: String,
@@ -1521,8 +1632,18 @@ class UniCoreGovernanceRepository(
         footerPoweredBy: String? = null,
         footerDirectedBy: String? = null,
         creditsTypewriterEnabled: Boolean = true,
-        creditsPlacements: List<String> = listOf("ALL")
+        creditsPlacements: List<String> = listOf("ALL"),
+        jitsiDomain: String? = null,
+        jitsiFallbackDomain: String? = null
     ): Result<Unit> {
+        val cleanJitsiPrimary = when (val r = InputValidator.validateJitsiDomain(jitsiDomain ?: "meet.jit.si", allowEmpty = false)) {
+            is InputValidator.ValidationResult.Valid -> r.value ?: "meet.jit.si"
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val cleanJitsiFallback = when (val r = InputValidator.validateJitsiDomain(jitsiFallbackDomain, allowEmpty = true)) {
+            is InputValidator.ValidationResult.Valid -> r.value ?: "meet.ffmuc.net"
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
         val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
             is InputValidator.ValidationResult.Valid -> r.value
             is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
@@ -1575,6 +1696,8 @@ class UniCoreGovernanceRepository(
                 "progressAttendanceWeight" to safeAttWeight,
                 "creditsTypewriterEnabled" to creditsTypewriterEnabled,
                 "creditsPlacements" to cleanPlacements,
+                "jitsiDomain" to cleanJitsiPrimary,
+                "jitsiFallbackDomain" to cleanJitsiFallback,
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1591,7 +1714,7 @@ class UniCoreGovernanceRepository(
                 action = if (cleanTutorialUrl != null) "TUTORIAL_UPDATED" else "SETTINGS_CHANGED",
                 severity = AuditSeverity.HIGH,
                 targetPath = docPath,
-                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, attWeight=${safeAttWeight}%"
+                details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, jitsi=$cleanJitsiPrimary"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1826,6 +1949,7 @@ class UniCoreGovernanceRepository(
                 "departmentName" to cleanDept,
                 "academicYear" to cleanYear,
                 "sectionName" to cleanSec,
+                "sectionKey" to ArabicNormalizer.normalizeSectionKey(cleanSec),
                 "placementCompleted" to true,
                 "updatedAt" to FieldValue.serverTimestamp()
             )

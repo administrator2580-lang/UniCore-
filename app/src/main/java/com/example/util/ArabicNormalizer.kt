@@ -63,6 +63,40 @@ object ArabicNormalizer {
         return NON_CODE_CHARS.replace(digitsNormalized, "").take(40)
     }
 
+    private val SECTION_PREFIX_REGEX = Regex(
+        "^(?:سيكشن|سكشن|فصل|مجموعه|مجموعة|section|sec|group|grp)[\\s\\-_#:]*([a-z0-9\\u0621-\\u064A]+)$",
+        RegexOption.IGNORE_CASE
+    )
+    private val NON_SECTION_CHARS = Regex("[^a-z0-9\\u0621-\\u064A_-]")
+
+    fun normalizeSectionKey(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return "ALL"
+        val normalized = normalizeArabicName(trimmed)
+        if (normalized in setOf("all", "الكل", "كل", "عام", "جميع السكاشن", "كل السكاشن")) {
+            return "ALL"
+        }
+        val prefixMatch = SECTION_PREFIX_REGEX.matchEntire(normalized)
+        if (prefixMatch != null) {
+            val token = NON_SECTION_CHARS.replace(prefixMatch.groupValues[1], "")
+            if (token.isNotBlank()) return "sec_$token".take(40)
+        }
+        val cleaned = NON_SECTION_CHARS.replace(normalized.replace(' ', '_'), "")
+            .trim('_')
+        if (cleaned.all { it.isDigit() } && cleaned.isNotEmpty()) {
+            return "sec_$cleaned".take(40)
+        }
+        return cleaned.ifBlank { "ALL" }.take(40)
+    }
+
+    fun sectionsMatch(studentSection: String?, itemSection: String?): Boolean {
+        val itemKey = normalizeSectionKey(itemSection)
+        if (itemKey == "ALL") return true
+        val studentKey = normalizeSectionKey(studentSection)
+        if (studentKey == "ALL") return false
+        return studentKey == itemKey
+    }
+
     fun sha256Hex(raw: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,12 +75,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AttendanceRecord
@@ -100,6 +104,9 @@ import com.example.data.preferences.UserPreferences
 import com.example.security.InputValidator
 import com.example.ui.components.LivePulsePill
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.AmberSpark
+import com.example.ui.theme.GoldGlow
+import com.example.ui.theme.SleekDarkCard
 import com.example.ui.viewmodel.PomodoroUiState
 import com.example.ui.viewmodel.UiState
 import java.text.SimpleDateFormat
@@ -116,6 +123,7 @@ fun CampusHubScreen(
     userProfile: UserProfile?,
     systemSettings: SystemSettings,
     departmentsState: UiState<List<AcademicDepartment>>,
+    academicSectionsState: UiState<List<AcademicSection>> = UiState.Success(emptyList()),
     coursesState: UiState<List<Course>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
     assignmentsState: UiState<List<AssignmentItem>>,
@@ -170,6 +178,7 @@ fun CampusHubScreen(
         scheduleItemId: String?
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onOpenAttendanceSession: (String) -> Unit = {},
+    onDeleteAttendanceSession: (String) -> Unit = {},
     onOpenStudentQrScanner: () -> Unit = {},
     onCreateInstruction: (
         title: String,
@@ -193,6 +202,7 @@ fun CampusHubScreen(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
+    val academicSections = (academicSectionsState as? UiState.Success)?.data.orEmpty()
     val rawCourses = (coursesState as? UiState.Success)?.data.orEmpty()
     val scopedCourses = remember(rawCourses, userRole, userProfile) {
         if (userRole == UserRole.DOCTOR) {
@@ -342,6 +352,7 @@ fun CampusHubScreen(
                     )
                 },
                 onOpenAttendanceSession = onOpenAttendanceSession,
+                onDeleteAttendanceSession = onDeleteAttendanceSession,
                 onOpenStudentQrScanner = onOpenStudentQrScanner,
                 onUpdateStatus = onUpdateLectureStatus,
                 onRestartRoom = onRegenerateLectureRoom,
@@ -375,6 +386,7 @@ fun CampusHubScreen(
     if (showCreateSchedule) {
         CreateScheduleDialog(
             departments = scopedDepartments,
+            academicSections = academicSections,
             onDismiss = { showCreateSchedule = false },
             onConfirm = { title, type, day, start, end, loc, inst, dept, year, sec, video ->
                 onCreateScheduleItem(
@@ -390,13 +402,38 @@ fun CampusHubScreen(
         CreateLectureDialog(
             courses = scopedCourses,
             departments = scopedDepartments,
+            academicSections = academicSections,
             onDismiss = { showCreateLecture = false },
-            onConfirm = { title, courseName, courseId, scheduledMs, durMins, dept, year, sec, goLiveNow ->
-                onCreateLecture(
-                    title, courseName, courseId,
-                    dept?.id, dept?.name, year, sec,
-                    scheduledMs, durMins, goLiveNow
-                )
+            onConfirm = { title, courseName, courseId, scheduledMs, durMins, dept, year, sectionsList, goLiveNow ->
+                if (sectionsList.size > 1) {
+                    sectionsList.forEach { sec ->
+                        onCreateLecture(
+                            "$title — $sec",
+                            courseName,
+                            courseId,
+                            dept?.id,
+                            dept?.name,
+                            year,
+                            sec,
+                            scheduledMs,
+                            durMins,
+                            goLiveNow
+                        )
+                    }
+                } else {
+                    onCreateLecture(
+                        title,
+                        courseName,
+                        courseId,
+                        dept?.id,
+                        dept?.name,
+                        year,
+                        sectionsList.firstOrNull(),
+                        scheduledMs,
+                        durMins,
+                        goLiveNow
+                    )
+                }
                 showCreateLecture = false
             }
         )
@@ -422,6 +459,7 @@ fun CampusHubScreen(
         StartAttendanceSessionDialog(
             courses = scopedCourses,
             departments = scopedDepartments,
+            academicSections = academicSections,
             onDismiss = { showStartQrDialog = false },
             onConfirm = { courseId, courseName, dept, year, section ->
                 onStartAttendanceSession(
@@ -906,6 +944,7 @@ private fun LiveLecturesSectionView(
     onStartQuickAttendance: () -> Unit,
     onStartLectureAttendance: (Lecture) -> Unit,
     onOpenAttendanceSession: (String) -> Unit,
+    onDeleteAttendanceSession: (String) -> Unit,
     onOpenStudentQrScanner: () -> Unit,
     onUpdateStatus: (Lecture, LectureStatus) -> Unit,
     onRestartRoom: (Lecture) -> Unit,
@@ -916,6 +955,7 @@ private fun LiveLecturesSectionView(
     val isAr = strings.language == AppLanguage.ARABIC
     val sessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
     val allRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
+    var deleteSessionTarget by remember { mutableStateOf<AttendanceSession?>(null) }
     val scopedSessions = remember(sessions, userProfile, userRole, currentUserId) {
         sessions.filter { sess ->
             if (userRole == UserRole.DOCTOR && sess.hostUid == currentUserId) true
@@ -929,6 +969,48 @@ private fun LiveLecturesSectionView(
                 itemCourseId = sess.courseId
             )
         }
+    }
+
+    deleteSessionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteSessionTarget = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(strings.deleteSessionConfirmTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = listOfNotNull(target.courseName, target.sectionName, target.sessionDateKey)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(strings.deleteSessionConfirmBody)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAttendanceSession(target.id)
+                        deleteSessionTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_qr_session")
+                ) {
+                    Text(strings.deleteSessionAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteSessionTarget = null }) {
+                    Text(strings.cancelAction)
+                }
+            }
+        )
     }
 
     LazyColumn(
@@ -987,7 +1069,7 @@ private fun LiveLecturesSectionView(
                     fontWeight = FontWeight.Bold
                 )
             }
-            items(scopedSessions.take(8), key = { "qr_sess_${it.id}" }) { sess ->
+            items(scopedSessions.take(12), key = { "qr_sess_${it.id}" }) { sess ->
                 val isSessionActive = sess.status == "active"
                 val liveCount = allRecords.count { it.sessionId == sess.id }.coerceAtLeast(sess.attendanceCount.toInt())
                 val studentCheckedIn = allRecords.any { it.sessionId == sess.id && it.userId == currentUserId }
@@ -1018,13 +1100,31 @@ private fun LiveLecturesSectionView(
                             )
                         }
                         if (canManage) {
-                            OutlinedButton(
-                                onClick = { onOpenAttendanceSession(sess.id) },
-                                modifier = Modifier.testTag("open_qr_session_${sess.id}")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text(if (isSessionActive) (if (isAr) "عرض QR" else "Show QR") else (if (isAr) "التقرير" else "Report"))
+                                OutlinedButton(
+                                    onClick = { onOpenAttendanceSession(sess.id) },
+                                    modifier = Modifier.testTag("open_qr_session_${sess.id}")
+                                ) {
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(if (isSessionActive) (if (isAr) "عرض QR" else "Show QR") else (if (isAr) "التقرير" else "Report"))
+                                }
+                                if (userRole == UserRole.SUPER_ADMIN) {
+                                    IconButton(
+                                        onClick = { deleteSessionTarget = sess },
+                                        modifier = Modifier.testTag("delete_qr_session_${sess.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = strings.deleteSessionAction,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         } else {
                             Surface(
@@ -1277,6 +1377,44 @@ private fun InstructionsSectionView(
                         Spacer(Modifier.size(4.dp))
                         Text(strings.addInstructionAction)
                     }
+                }
+            }
+        }
+
+        item(key = "pinned_student_guidelines") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pinned_student_guidelines_card"),
+                colors = CardDefaults.cardColors(containerColor = SleekDarkCard),
+                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = AmberSpark,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.studentGuidelinesCardTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberSpark
+                        )
+                    }
+                    Text(
+                        text = strings.studentGuidelinesBody,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.94f)
+                    )
                 }
             }
         }
@@ -1715,6 +1853,7 @@ fun ForFunSectionView(
 @Composable
 private fun CreateScheduleDialog(
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         title: String,
@@ -1748,6 +1887,19 @@ private fun CreateScheduleDialog(
     var sectionName by remember { mutableStateOf("") }
     var videoUrl by remember { mutableStateOf("") }
     val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
+    val quickSections = remember(academicSections, chosenDeptId, chosenYear) {
+        academicSections
+            .filter { sec ->
+                val d = sec.departmentId.isNullOrBlank() || chosenDeptId.isNullOrBlank() || sec.departmentId == chosenDeptId
+                val y = sec.academicYear.isNullOrBlank() || sec.academicYear.equals("ALL", true) || chosenYear.isNullOrBlank() || sec.academicYear.equals(chosenYear, true)
+                d && y
+            }
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1784,6 +1936,20 @@ private fun CreateScheduleDialog(
                     onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
                     onSelectYear = { chosenYear = it }
                 )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = sectionName.isBlank(),
+                        onClick = { sectionName = "" },
+                        label = { Text(strings.allSectionsOption) }
+                    )
+                    quickSections.forEach { sec ->
+                        FilterChip(
+                            selected = sectionName == sec,
+                            onClick = { sectionName = sec },
+                            label = { Text(sec) }
+                        )
+                    }
+                }
                 OutlinedTextField(value = sectionName, onValueChange = { sectionName = it }, label = { Text(strings.sectionLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = videoUrl, onValueChange = { videoUrl = it }, label = { Text(strings.videoUrlLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
@@ -1811,6 +1977,7 @@ private fun CreateScheduleDialog(
 private fun CreateLectureDialog(
     courses: List<Course>,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         title: String,
@@ -1820,11 +1987,12 @@ private fun CreateLectureDialog(
         durationMins: Int,
         dept: AcademicDepartment?,
         year: String?,
-        section: String?,
+        sections: List<String>,
         goLiveNow: Boolean
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
     val initialCourse = courses.firstOrNull()
     var title by remember { mutableStateOf("") }
     var courseName by remember { mutableStateOf(initialCourse?.title.orEmpty()) }
@@ -1837,7 +2005,21 @@ private fun CreateLectureDialog(
         mutableStateOf(initialCourse?.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) })
     }
     var sectionName by remember { mutableStateOf(initialCourse?.sectionName.orEmpty()) }
+    var createSeparateRoomPerSection by remember { mutableStateOf(false) }
     val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
+    val quickSections = remember(academicSections, chosenDeptId, chosenYear) {
+        academicSections
+            .filter { sec ->
+                val d = sec.departmentId.isNullOrBlank() || chosenDeptId.isNullOrBlank() || sec.departmentId == chosenDeptId
+                val y = sec.academicYear.isNullOrBlank() || sec.academicYear.equals("ALL", true) || chosenYear.isNullOrBlank() || sec.academicYear.equals(chosenYear, true)
+                d && y
+            }
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1909,13 +2091,47 @@ private fun CreateLectureDialog(
                     onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
                     onSelectYear = { chosenYear = it }
                 )
-                OutlinedTextField(
-                    value = sectionName,
-                    onValueChange = { sectionName = it },
-                    label = { Text(strings.sectionLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (quickSections.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isAr) "إنشاء غرفة مستقلة لكل سكشن (${quickSections.size})" else "Separate room per section (${quickSections.size})",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = createSeparateRoomPerSection,
+                            onCheckedChange = { createSeparateRoomPerSection = it },
+                            modifier = Modifier.testTag("lecture_per_section_rooms_switch")
+                        )
+                    }
+                }
+                if (!createSeparateRoomPerSection) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = sectionName.isBlank(),
+                            onClick = { sectionName = "" },
+                            label = { Text(strings.allSectionsOption) }
+                        )
+                        quickSections.forEach { sec ->
+                            FilterChip(
+                                selected = sectionName == sec,
+                                onClick = { sectionName = sec },
+                                label = { Text(sec) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = sectionName,
+                        onValueChange = { sectionName = it },
+                        label = { Text(strings.sectionLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1923,6 +2139,11 @@ private fun CreateLectureDialog(
                 onClick = {
                     val hrs = if (goLiveNow) 0L else (startOffsetHours.toLongOrNull() ?: 1L).coerceIn(0L, 720L)
                     val dur = (durationMins.toIntOrNull() ?: 60).coerceIn(10, 360)
+                    val targetSections = if (createSeparateRoomPerSection) {
+                        quickSections
+                    } else {
+                        listOfNotNull(sectionName.trim().ifBlank { null })
+                    }
                     onConfirm(
                         title,
                         courseName.ifBlank { title },
@@ -1931,7 +2152,7 @@ private fun CreateLectureDialog(
                         dur,
                         chosenDept,
                         chosenYear,
-                        sectionName.trim().ifBlank { null },
+                        targetSections,
                         goLiveNow
                     )
                 },
@@ -2099,6 +2320,7 @@ private fun ImportScheduleDialog(
 private fun StartAttendanceSessionDialog(
     courses: List<Course>,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         courseId: String?,
@@ -2116,6 +2338,19 @@ private fun StartAttendanceSessionDialog(
     var chosenYear by remember { mutableStateOf(initialCourse?.academicYear?.takeUnless { it.equals("ALL", ignoreCase = true) }) }
     var sectionName by remember { mutableStateOf(initialCourse?.sectionName.orEmpty()) }
     val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
+    val quickSections = remember(academicSections, chosenDeptId, chosenYear) {
+        academicSections
+            .filter { sec ->
+                val d = sec.departmentId.isNullOrBlank() || chosenDeptId.isNullOrBlank() || sec.departmentId == chosenDeptId
+                val y = sec.academicYear.isNullOrBlank() || sec.academicYear.equals("ALL", true) || chosenYear.isNullOrBlank() || sec.academicYear.equals(chosenYear, true)
+                d && y
+            }
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2157,6 +2392,20 @@ private fun StartAttendanceSessionDialog(
                     onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
                     onSelectYear = { chosenYear = it }
                 )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = sectionName.isBlank(),
+                        onClick = { sectionName = "" },
+                        label = { Text(strings.allSectionsOption) }
+                    )
+                    quickSections.forEach { sec ->
+                        FilterChip(
+                            selected = sectionName == sec,
+                            onClick = { sectionName = sec },
+                            label = { Text(sec) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = sectionName,
                     onValueChange = { sectionName = it },

@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.Course
 import com.example.data.model.InviteStatus
 import com.example.data.model.RoleInvite
@@ -77,6 +78,7 @@ fun AccountsManagementCard(
     usersState: UiState<List<UserProfile>>,
     invitesState: UiState<List<RoleInvite>>,
     departments: List<AcademicDepartment> = emptyList(),
+    academicSections: List<AcademicSection> = emptyList(),
     courses: List<Course> = emptyList(),
     onInviteAccount: (String, String, UserRole, List<String>, List<String>, List<String>) -> Unit,
     onRevokeInvite: (String) -> Unit,
@@ -566,6 +568,7 @@ fun AccountsManagementCard(
         EditStudentPlacementDialog(
             targetUser = placementTarget,
             departments = departments,
+            academicSections = academicSections,
             onDismiss = { studentPlacementTargetUser = null },
             onConfirm = { deptId, deptName, year, section, code ->
                 onUpdateStudentPlacement(placementTarget, deptId, deptName, year, section, code)
@@ -982,6 +985,7 @@ private fun formatScopeSummary(
 fun StudentRosterManagementCard(
     rosterState: UiState<List<StudentRosterEntry>>,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onUpsertRosterEntry: (String, String, String?, String?, String?, String?) -> Unit,
     onImportRosterUri: (Uri) -> Unit,
     onDownloadRosterTemplate: () -> Unit,
@@ -1200,6 +1204,7 @@ fun StudentRosterManagementCard(
         UpsertRosterDialog(
             initialEntry = editingEntry,
             departments = departments,
+            academicSections = academicSections,
             onDismiss = {
                 showAddDialog = false
                 editingEntry = null
@@ -1218,6 +1223,7 @@ fun StudentRosterManagementCard(
 private fun EditStudentPlacementDialog(
     targetUser: UserProfile,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (String?, String, String, String, String?) -> Unit
 ) {
@@ -1235,6 +1241,14 @@ private fun EditStudentPlacementDialog(
         departments.firstOrNull { it.id == selectedDeptId }?.years
             ?.takeIf { it.isNotEmpty() }
             ?: listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+    }
+    val quickSections = remember(academicSections) {
+        academicSections
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
     }
 
     AlertDialog(
@@ -1293,6 +1307,18 @@ private fun EditStudentPlacementDialog(
                         )
                     }
                 }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    quickSections.forEach { sec ->
+                        FilterChip(
+                            selected = sectionName == sec,
+                            onClick = { sectionName = sec },
+                            label = { Text(sec) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = sectionName,
                     onValueChange = { sectionName = it },
@@ -1330,6 +1356,7 @@ private fun EditStudentPlacementDialog(
 private fun UpsertRosterDialog(
     initialEntry: StudentRosterEntry?,
     departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (String, String, String?, String?, String?, String?) -> Unit
 ) {
@@ -1346,6 +1373,14 @@ private fun UpsertRosterDialog(
         departments.firstOrNull { it.id == selectedDeptId }?.years
             ?.takeIf { it.isNotEmpty() }
             ?: listOf("الفرقة الأولى", "الفرقة الثانية", "الفرقة الثالثة", "الفرقة الرابعة")
+    }
+    val quickSections = remember(academicSections) {
+        academicSections
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
     }
 
     AlertDialog(
@@ -1409,6 +1444,18 @@ private fun UpsertRosterDialog(
                             selected = academicYear == yr,
                             onClick = { academicYear = yr },
                             label = { Text(yr) }
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    quickSections.forEach { sec ->
+                        FilterChip(
+                            selected = sectionName == sec,
+                            onClick = { sectionName = sec },
+                            label = { Text(sec) }
                         )
                     }
                 }
