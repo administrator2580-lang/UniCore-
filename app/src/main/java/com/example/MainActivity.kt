@@ -548,6 +548,8 @@ private fun UniCoreAuthenticatedShell(
     val aiUiState by viewModel.aiUiState.collectAsStateWithLifecycle()
     val availableAiSources by viewModel.availableAiSources.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val placementSaving by viewModel.placementSaving.collectAsStateWithLifecycle()
+    val placementError by viewModel.placementError.collectAsStateWithLifecycle()
     val inAppPreviewFile by viewModel.inAppPreviewFile.collectAsStateWithLifecycle()
     val selectedChatRoomId by viewModel.selectedChatRoomId.collectAsStateWithLifecycle()
     val chatMessagesState by viewModel.chatMessagesState.collectAsStateWithLifecycle()
@@ -744,7 +746,10 @@ private fun UniCoreAuthenticatedShell(
                         .orEmpty()
                         .ifBlank { strings.appName }
                 }
-                val canEditPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
+                val canEditPlacement = userRole != UserRole.STUDENT ||
+                    userProfile?.placementCompleted != true ||
+                    userProfile?.academicYear.isNullOrBlank() ||
+                    userProfile?.sectionName.isNullOrBlank()
                 val fullPlacementLine = remember(placementLine, userProfile?.studentCode) {
                     listOfNotNull(
                         placementLine.takeIf { it.isNotBlank() },
@@ -1395,20 +1400,37 @@ private fun UniCoreAuthenticatedShell(
         }
     }
 
-    val canOpenPlacement = userRole != UserRole.STUDENT || userProfile?.placementCompleted != true
+    val canOpenPlacement = userRole != UserRole.STUDENT ||
+        userProfile?.placementCompleted != true ||
+        userProfile?.academicYear.isNullOrBlank() ||
+        userProfile?.sectionName.isNullOrBlank()
     if ((needsFirstTimePlacement || showPlacementEditor) && canOpenPlacement) {
         val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
         OnboardingPlacementDialog(
             userProfile = userProfile,
             departments = departments,
             isBlockingFirstTime = needsFirstTimePlacement && !showPlacementEditor,
+            isSaving = placementSaving,
+            errorMessage = placementError,
+            onClearError = viewModel::clearPlacementError,
             onLookupRoster = viewModel::lookupStudentRoster,
-            onDismiss = { showPlacementEditor = false },
+            onDismiss = {
+                viewModel.clearPlacementError()
+                showPlacementEditor = false
+            },
             onSavePlacement = { studentCode, fullName, deptId, deptName, year, section ->
-                viewModel.saveAcademicPlacement(studentCode, fullName, deptId, deptName, year, section)
-                if (!needsFirstTimePlacement) {
-                    showPlacementEditor = false
-                }
+                viewModel.saveAcademicPlacement(
+                    studentCode = studentCode,
+                    enteredFullName = fullName,
+                    departmentId = deptId,
+                    departmentName = deptName,
+                    academicYear = year,
+                    sectionName = section,
+                    onSuccess = {
+                        showPlacementEditor = false
+                        selectedTab = UniCoreTab.HOME
+                    }
+                )
             }
         )
     }

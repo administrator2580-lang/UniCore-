@@ -55,6 +55,14 @@ class SecurityAuditTest {
 
         val validation = com.example.security.UserValidationException("Title must be at least 3 characters.")
         assertEquals("Title must be at least 3 characters.", InputValidator.safeUserErrorMessage(validation))
+
+        val aborted = RuntimeException("ABORTED: Transaction conflict on users/u1")
+        assertTrue(InputValidator.safeUserErrorMessage(aborted).contains("Conflict", ignoreCase = true))
+
+        val notFound = RuntimeException("NOT_FOUND: No document to update: users/u1")
+        val safeNotFound = InputValidator.safeUserErrorMessage(notFound)
+        assertTrue(safeNotFound.contains("not found", ignoreCase = true))
+        assertFalse(safeNotFound.contains("users/u1"))
     }
 
     @Test

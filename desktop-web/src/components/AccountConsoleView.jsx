@@ -287,7 +287,12 @@ export default function AccountConsoleView({
               </div>
             </div>
           </div>
-          {!(userRole === 'STUDENT' && userProfile?.placementCompleted) ? (
+          {!(
+            userRole === 'STUDENT' &&
+            userProfile?.placementCompleted &&
+            userProfile?.academicYear &&
+            userProfile?.sectionName
+          ) ? (
             <button type="button" className="btn btn-tonal" onClick={onOpenPlacementModal}>
               {strings.editPlacementAction}
             </button>

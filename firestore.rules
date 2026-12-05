@@ -255,11 +255,11 @@ service cloud.firestore {
         (!('accountDisabled' in data) || data.accountDisabled is bool) &&
         (!('banUntilMillis' in data) || (data.banUntilMillis is int && data.banUntilMillis >= 0)) &&
         (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 200)) &&
-        (!('studentCode' in data) || (data.studentCode is string && data.studentCode.size() >= 2 && data.studentCode.size() <= 40)) &&
-        (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
-        (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 80)) &&
-        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40)) &&
-        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 40)) &&
+        (!('studentCode' in data) || data.studentCode == null || data.studentCode == '' || (data.studentCode is string && data.studentCode.size() >= 2 && data.studentCode.size() <= 40)) &&
+        (!('departmentId' in data) || data.departmentId == null || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&
         (!('placementCompleted' in data) || data.placementCompleted is bool) &&
         (!('favoriteCourseIds' in data) || isValidStringList(data.favoriteCourseIds, 100)) &&
         (!('completedAssignmentIds' in data) || isValidStringList(data.completedAssignmentIds, 200)) &&
@@ -803,15 +803,18 @@ service cloud.firestore {
     }
 
     function isValidUserUpdateBase() {
-      return incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
+      return (!('userId' in existing()) || incoming().userId == existing().userId) &&
+        (!('createdAt' in existing()) || (
+          incoming().createdAt == existing().createdAt &&
+          !('createdAt' in incoming().diff(existing()).affectedKeys())
+        )) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
+          'userId', 'displayName', 'role', 'aiCallsToday', 'writesToday', 'quotaDayKey',
           'accountDisabled', 'banUntilMillis', 'banReason', 'studentCode',
           'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted',
           'favoriteCourseIds', 'completedAssignmentIds', 'watchedLectureIds', 'lastActiveAtMillis',
           'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
-          'classroomConnected', 'updatedAt'
+          'classroomConnected', 'createdAt', 'updatedAt'
         ]);
     }
 
@@ -851,13 +854,17 @@ service cloud.firestore {
       allow update: if isOwner(userId) &&
         isValidId(userId) &&
         isOwnerActive() &&
-        incoming().role == existing().role &&
+        incoming().userId == userId &&
+        incoming().role == existing().get('role', 'STUDENT') &&
         !incoming().diff(existing()).affectedKeys().hasAny([
-          'role', 'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
+          'assignedDepartmentIds', 'assignedYears', 'assignedCourseIds',
           'accountDisabled', 'banUntilMillis', 'banReason'
-        ]) && (
-          !(existing().role in ['STUDENT', 'student']) ||
+        ]) &&
+        (!('role' in existing()) || !('role' in incoming().diff(existing()).affectedKeys())) && (
+          !(existing().get('role', 'STUDENT') in ['STUDENT', 'student']) ||
           existing().get('placementCompleted', false) != true ||
+          existing().get('academicYear', '') == '' ||
+          existing().get('sectionName', '') == '' ||
           !incoming().diff(existing()).affectedKeys().hasAny([
             'departmentId', 'departmentName', 'academicYear', 'sectionName', 'placementCompleted', 'studentCode'
           ])
@@ -1789,7 +1796,7 @@ service cloud.firestore {
       return data.studentCode is string && isValidStudentCodeId(data.studentCode) &&
         data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
         data.normalizedName is string && data.normalizedName.size() >= 2 && data.normalizedName.size() <= 100 &&
-        (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
+        (!('departmentId' in data) || data.departmentId == null || data.departmentId == '' || isValidId(data.departmentId)) &&
         (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
         (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&

@@ -354,11 +354,17 @@ export function safeUserErrorMessage(err, fallback = 'Operation could not be com
   if (msg.includes('app check') || msg.includes('app-check') || msg.includes('appcheck') || msg.includes('401')) {
     return 'App verification check failed. Please refresh or try again later.';
   }
+  if (code.includes('aborted') || msg.includes('aborted')) {
+    return 'Conflict while saving. Please try again.';
+  }
   if (code.includes('resource-exhausted') || msg.includes('quota') || msg.includes('429')) {
     return 'Daily usage limit reached. Please try again later.';
   }
-  if (code.includes('not-found') || msg.includes('404')) {
-    return 'Requested resource was not found.';
+  if (code.includes('not-found') || msg.includes('no document to update')) {
+    return 'Requested record was not found. Please retry or contact support.';
+  }
+  if (msg.includes('404')) {
+    return 'Service temporarily unavailable. Please try again later.';
   }
   if (msg.includes('safety') || msg.includes('blocked')) {
     return 'Content was blocked by safety filters.';
@@ -366,7 +372,12 @@ export function safeUserErrorMessage(err, fallback = 'Operation could not be com
   if (code.includes('deadline-exceeded') || msg.includes('timeout') || msg.includes('timed out')) {
     return 'Request timed out. Please try again.';
   }
-  if (code.includes('unavailable') || msg.includes('network') || code.includes('failed-precondition')) {
+  if (
+    code.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    code.includes('failed-precondition')
+  ) {
     return 'Service temporarily unavailable. Check your connection and try again.';
   }
   return fallback;

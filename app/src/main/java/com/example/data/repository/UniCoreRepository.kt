@@ -1239,7 +1239,7 @@ class UniCoreRepository(
         academicYear: String,
         sectionName: String,
         governance: UniCoreGovernanceRepository
-    ): Result<Unit> {
+    ): Result<UserProfile> {
         val cleanCode = ArabicNormalizer.normalizeStudentCode(studentCode)
         if (cleanCode.length < 2 || cleanCode.length > 40) {
             return Result.failure(UserValidationException("أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل)."))
@@ -1265,6 +1265,8 @@ class UniCoreRepository(
         }
         val cleanDisplayName = InputValidator.sanitizeText(rawNameForVerify).take(60)
             .takeIf { it.length >= 2 } ?: "Student"
+        val cleanDeptId = departmentId?.trim()?.takeIf { it.isNotBlank() && InputValidator.validateId(it) is InputValidator.ValidationResult.Valid } ?: ""
+        val today = ZeroCostQuotaManager.currentUtcDayKey()
 
         val docPath = "users/$uid"
         return try {
@@ -1272,13 +1274,16 @@ class UniCoreRepository(
             val userRef = db.collection("users").document(uid)
             val nowMs = System.currentTimeMillis()
 
-            db.runTransaction { tx ->
+            val savedProfile = db.runTransaction { tx ->
                 val rosterSnap = tx.get(rosterRef)
+                val userSnap = tx.get(userRef)
+
                 if (!rosterSnap.exists()) {
                     throw UserValidationException("كود الطالب ($cleanCode) غير مسجل في كشف الكلية. تواصل مع السوبر أدمن.")
                 }
                 val rosterNormName = rosterSnap.getString("normalizedName")
                     ?.let { ArabicNormalizer.normalizeArabicName(it) }
+                    ?.takeIf { it.isNotBlank() }
                     ?: ArabicNormalizer.normalizeArabicName(rosterSnap.getString("studentName").orEmpty())
                 if (rosterNormName.isBlank() || rosterNormName != normEnteredName) {
                     throw UserValidationException("الاسم المدخل لا يطابق الاسم المسجل لهذا الكود في كشف الكلية.")
@@ -1296,27 +1301,86 @@ class UniCoreRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
-                val userUpdates = mutableMapOf<String, Any>(
-                    "studentCode" to cleanCode,
-                    "displayName" to cleanDisplayName,
-                    "departmentName" to cleanDept,
-                    "academicYear" to cleanYear,
-                    "sectionName" to cleanSection,
-                    "placementCompleted" to true,
-                    "departmentId" to (departmentId?.takeIf { it.isNotBlank() } ?: ""),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                tx.update(userRef, userUpdates)
-                null
+
+                if (!userSnap.exists()) {
+                    val createPayload = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "displayName" to cleanDisplayName,
+                        "role" to UserRole.STUDENT.name,
+                        "aiCallsToday" to 0L,
+                        "writesToday" to 0L,
+                        "quotaDayKey" to today,
+                        "studentCode" to cleanCode,
+                        "departmentId" to cleanDeptId,
+                        "departmentName" to cleanDept,
+                        "academicYear" to cleanYear,
+                        "sectionName" to cleanSection,
+                        "placementCompleted" to true,
+                        "lastActiveAtMillis" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    tx.set(userRef, createPayload)
+                    UserProfile(
+                        id = uid,
+                        userId = uid,
+                        displayName = cleanDisplayName,
+                        role = UserRole.STUDENT.name,
+                        quotaDayKey = today,
+                        departmentId = cleanDeptId,
+                        departmentName = cleanDept,
+                        academicYear = cleanYear,
+                        sectionName = cleanSection,
+                        studentCode = cleanCode,
+                        placementCompleted = true,
+                        lastActiveAtMillis = nowMs
+                    )
+                } else {
+                    val existingData = userSnap.data.orEmpty()
+                    val userUpdates = mutableMapOf<String, Any>(
+                        "studentCode" to cleanCode,
+                        "displayName" to cleanDisplayName,
+                        "departmentId" to cleanDeptId,
+                        "departmentName" to cleanDept,
+                        "academicYear" to cleanYear,
+                        "sectionName" to cleanSection,
+                        "placementCompleted" to true,
+                        "lastActiveAtMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (existingData["userId"] !is String) userUpdates["userId"] = uid
+                    if (existingData["role"] !is String) userUpdates["role"] = UserRole.STUDENT.name
+                    if (existingData["aiCallsToday"] !is Number) userUpdates["aiCallsToday"] = 0L
+                    if (existingData["writesToday"] !is Number) userUpdates["writesToday"] = 0L
+                    if (existingData["quotaDayKey"] !is String) userUpdates["quotaDayKey"] = today
+                    if (existingData["createdAt"] == null) userUpdates["createdAt"] = FieldValue.serverTimestamp()
+                    tx.update(userRef, userUpdates)
+
+                    val baseProfile = userSnap.toObject(UserProfile::class.java) ?: UserProfile(userId = uid)
+                    baseProfile.copy(
+                        id = uid,
+                        userId = uid,
+                        displayName = cleanDisplayName,
+                        departmentId = cleanDeptId,
+                        departmentName = cleanDept,
+                        academicYear = cleanYear,
+                        sectionName = cleanSection,
+                        studentCode = cleanCode,
+                        placementCompleted = true,
+                        lastActiveAtMillis = nowMs
+                    )
+                }
             }.await()
 
-            governance.logAuditEvent(
-                action = "USER_SECTION_UPDATED",
-                severity = AuditSeverity.INFO,
-                targetPath = docPath,
-                details = "Verified code $cleanCode & saved placement: $cleanDept / $cleanYear / $cleanSection"
-            )
-            Result.success(Unit)
+            runCatching {
+                governance.logAuditEvent(
+                    action = "USER_SECTION_UPDATED",
+                    severity = AuditSeverity.INFO,
+                    targetPath = docPath,
+                    details = "Verified code $cleanCode & saved placement: $cleanDept / $cleanYear / $cleanSection"
+                )
+            }
+            Result.success(savedProfile)
         } catch (e: CancellationException) {
             throw e
         } catch (e: UserValidationException) {

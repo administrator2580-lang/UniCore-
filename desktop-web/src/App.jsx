@@ -1314,7 +1314,10 @@ function AuthenticatedShell({
       </nav>
 
       {((needsMandatoryPlacement || showPlacementModal) &&
-        (userRole !== 'STUDENT' || !userProfile?.placementCompleted)) ? (
+        (userRole !== 'STUDENT' ||
+          !userProfile?.placementCompleted ||
+          !userProfile?.academicYear ||
+          !userProfile?.sectionName)) ? (
         <PlacementModal
           strings={strings}
           db={db}
@@ -1323,6 +1326,14 @@ function AuthenticatedShell({
           userProfile={userProfile}
           canDismiss={!needsMandatoryPlacement}
           onClose={() => setShowPlacementModal(false)}
+          onSaved={(savedPatch) => {
+            setUserProfile((prev) => ({
+              ...(prev || { userId: uid, role: userRole }),
+              ...savedPatch
+            }));
+            setShowPlacementModal(false);
+            setTab('HOME');
+          }}
           onShowToast={onShowToast}
         />
       ) : null}

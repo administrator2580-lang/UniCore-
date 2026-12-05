@@ -3190,8 +3190,134 @@ test("32. Dynamic 15s QR Attendance sessions, token expiry/replay guard, single-
   );
 });
 
+test("33. Student direct placement create, incomplete legacy placement completion, and strict role-elevation guard", async () => {
+  await seedRolesAndBaseData();
+  const NEW_STUDENT = "student_new_placement";
+  const LEGACY_STUDENT = "student_legacy_incomplete";
+  const newDb = testEnv.authenticatedContext(NEW_STUDENT).firestore();
+  const legacyDb = testEnv.authenticatedContext(LEGACY_STUDENT).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
 
+  // Brand-new student CANNOT self-create with elevated role or for another UID
+  await assertFails(
+    newDb.collection("users").doc(NEW_STUDENT).set({
+      userId: NEW_STUDENT,
+      displayName: "New Student",
+      role: "SUPER_ADMIN",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      studentCode: "2026100",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      placementCompleted: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    newDb.collection("users").doc("other_uid_123").set({
+      userId: "other_uid_123",
+      displayName: "Other User",
+      role: "STUDENT",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
 
+  // Brand-new student CAN directly create users/{uid} with complete placement fields
+  await assertSucceeds(
+    newDb.collection("users").doc(NEW_STUDENT).set({
+      userId: NEW_STUDENT,
+      displayName: "New Student",
+      role: "STUDENT",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      studentCode: "2026100",
+      departmentId: "",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      placementCompleted: true,
+      lastActiveAtMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
 
+  // Once created with complete placement, student CANNOT change role or section/code
+  await assertFails(
+    newDb.collection("users").doc(NEW_STUDENT).update({
+      role: "ADMIN",
+      updatedAt: pastDate(10),
+    })
+  );
+  await assertFails(
+    newDb.collection("users").doc(NEW_STUDENT).update({
+      sectionName: "سكشن 2",
+      updatedAt: pastDate(10),
+    })
+  );
 
+  // Legacy incomplete student profile (placementCompleted=true but missing academicYear/sectionName/studentCode & createdAt)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(LEGACY_STUDENT).set({
+      userId: LEGACY_STUDENT,
+      displayName: "Legacy Student",
+      role: "STUDENT",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      placementCompleted: true,
+      updatedAt: pastDate(5000),
+    });
+  });
 
+  // Legacy student CANNOT elevate role while completing placement
+  await assertFails(
+    legacyDb.collection("users").doc(LEGACY_STUDENT).update({
+      role: "DOCTOR",
+      studentCode: "2026101",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سكشن 3",
+      placementCompleted: true,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Legacy student CAN complete placement once (including backfilling createdAt)
+  await assertSucceeds(
+    legacyDb.collection("users").doc(LEGACY_STUDENT).update({
+      studentCode: "2026101",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الثانية",
+      sectionName: "سكشن 3",
+      placementCompleted: true,
+      createdAt: pastDate(10),
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // After completion, legacy student CANNOT alter placement again or touch Alice's doc
+  await assertFails(
+    legacyDb.collection("users").doc(LEGACY_STUDENT).update({
+      sectionName: "سكشن 4",
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(LEGACY_STUDENT).update({
+      displayName: "Hacked",
+      updatedAt: pastDate(5),
+    })
+  );
+});

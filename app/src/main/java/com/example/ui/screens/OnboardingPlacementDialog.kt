@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,8 +45,10 @@ import com.example.data.model.AcademicDepartment
 import com.example.data.model.StudentRosterEntry
 import com.example.data.model.UserProfile
 import com.example.data.preferences.AppLanguage
+import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.util.ArabicNormalizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -53,6 +57,9 @@ fun OnboardingPlacementDialog(
     userProfile: UserProfile?,
     departments: List<AcademicDepartment>,
     isBlockingFirstTime: Boolean,
+    isSaving: Boolean = false,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     onLookupRoster: suspend (String) -> Result<StudentRosterEntry?> = { Result.success(null) },
     onDismiss: () -> Unit,
     onSavePlacement: (
@@ -68,33 +75,48 @@ fun OnboardingPlacementDialog(
     val isAr = strings.language == AppLanguage.ARABIC
     val scope = rememberCoroutineScope()
 
-    var studentCode by remember(userProfile?.studentCode) {
+    var studentCode by remember(userProfile?.userId) {
         mutableStateOf(userProfile?.studentCode.orEmpty())
     }
-    var fullName by remember(userProfile?.displayName) {
+    var fullName by remember(userProfile?.userId) {
         mutableStateOf(userProfile?.displayName.orEmpty())
     }
-    var selectedDeptId by remember(userProfile?.departmentId, departments) {
+    var selectedDeptId by remember(userProfile?.userId) {
         mutableStateOf(
             userProfile?.departmentId?.takeIf { it.isNotBlank() }
                 ?: departments.firstOrNull()?.id
         )
     }
-    var customDepartmentName by remember(userProfile?.departmentName) {
+    var customDepartmentName by remember(userProfile?.userId) {
         mutableStateOf(
             userProfile?.departmentName?.takeIf { it.isNotBlank() }
                 ?: departments.firstOrNull()?.name
                 ?: ""
         )
     }
-    var selectedYear by remember(userProfile?.academicYear) {
+    var selectedYear by remember(userProfile?.userId) {
         mutableStateOf(userProfile?.academicYear.orEmpty())
     }
-    var sectionName by remember(userProfile?.sectionName) {
+    var sectionName by remember(userProfile?.userId) {
         mutableStateOf(userProfile?.sectionName.orEmpty())
     }
     var rosterPreview by remember { mutableStateOf<StudentRosterEntry?>(null) }
     var isLookingUp by remember { mutableStateOf(false) }
+    var lookupError by remember { mutableStateOf<String?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(departments) {
+        if (selectedDeptId.isNullOrBlank() && customDepartmentName.isBlank() && departments.isNotEmpty()) {
+            selectedDeptId = departments.first().id
+            customDepartmentName = departments.first().name
+        }
+    }
+
+    fun clearAllErrors() {
+        localError = null
+        lookupError = null
+        onClearError()
+    }
 
     fun applyRosterDefaults(entry: StudentRosterEntry?) {
         rosterPreview = entry
@@ -126,13 +148,34 @@ fun OnboardingPlacementDialog(
         val norm = ArabicNormalizer.normalizeStudentCode(studentCode)
         if (norm.length < 3) {
             rosterPreview = null
+            lookupError = null
             return@LaunchedEffect
         }
         delay(450L)
         isLookingUp = true
-        val res = onLookupRoster(norm)
-        isLookingUp = false
-        applyRosterDefaults(res.getOrNull())
+        try {
+            val res = onLookupRoster(norm)
+            if (res.isSuccess) {
+                lookupError = null
+                applyRosterDefaults(res.getOrNull())
+            } else {
+                rosterPreview = null
+                lookupError = InputValidator.safeUserErrorMessage(
+                    res.exceptionOrNull(),
+                    if (isAr) "تعذر التحقق من الكود في كشف الطلاب." else "Could not check student roster."
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            rosterPreview = null
+            lookupError = InputValidator.safeUserErrorMessage(
+                e,
+                if (isAr) "تعذر التحقق من الكود في كشف الطلاب." else "Could not check student roster."
+            )
+        } finally {
+            isLookingUp = false
+        }
     }
 
     val selectedDept = remember(departments, selectedDeptId) {
@@ -150,17 +193,13 @@ fun OnboardingPlacementDialog(
 
     val effectiveDeptName = (selectedDept?.name ?: customDepartmentName).trim()
     val normCode = ArabicNormalizer.normalizeStudentCode(studentCode)
-    val canSave = normCode.length >= 2 &&
-        fullName.trim().length >= 3 &&
-        effectiveDeptName.length >= 2 &&
-        selectedYear.trim().isNotEmpty() &&
-        sectionName.trim().isNotEmpty()
+    val displayError = localError ?: errorMessage
 
     AlertDialog(
-        onDismissRequest = { if (!isBlockingFirstTime) onDismiss() },
+        onDismissRequest = { if (!isBlockingFirstTime && !isSaving) onDismiss() },
         properties = DialogProperties(
-            dismissOnBackPress = !isBlockingFirstTime,
-            dismissOnClickOutside = !isBlockingFirstTime
+            dismissOnBackPress = !isBlockingFirstTime && !isSaving,
+            dismissOnClickOutside = !isBlockingFirstTime && !isSaving
         ),
         icon = {
             Surface(
@@ -195,6 +234,36 @@ fun OnboardingPlacementDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (!displayError.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("placement_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = displayError,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -202,7 +271,11 @@ fun OnboardingPlacementDialog(
                 ) {
                     OutlinedTextField(
                         value = studentCode,
-                        onValueChange = { studentCode = it },
+                        onValueChange = {
+                            studentCode = it
+                            clearAllErrors()
+                        },
+                        enabled = !isSaving,
                         label = { Text(strings.studentCodeLabel) },
                         placeholder = { Text(strings.studentCodePlaceholder) },
                         leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
@@ -213,14 +286,42 @@ fun OnboardingPlacementDialog(
                     )
                     OutlinedButton(
                         onClick = {
+                            clearAllErrors()
                             scope.launch {
                                 isLookingUp = true
-                                val res = onLookupRoster(studentCode)
-                                isLookingUp = false
-                                applyRosterDefaults(res.getOrNull())
+                                try {
+                                    val res = onLookupRoster(studentCode)
+                                    if (res.isSuccess) {
+                                        val entry = res.getOrNull()
+                                        applyRosterDefaults(entry)
+                                        if (entry == null) {
+                                            lookupError = if (isAr) {
+                                                "لم يتم العثور على هذا الكود في كشف الطلاب."
+                                            } else {
+                                                "Student code not found in roster."
+                                            }
+                                        }
+                                    } else {
+                                        rosterPreview = null
+                                        lookupError = InputValidator.safeUserErrorMessage(
+                                            res.exceptionOrNull(),
+                                            if (isAr) "تعذر التحقق من الكود." else "Roster lookup failed."
+                                        )
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    rosterPreview = null
+                                    lookupError = InputValidator.safeUserErrorMessage(
+                                        e,
+                                        if (isAr) "تعذر التحقق من الكود." else "Roster lookup failed."
+                                    )
+                                } finally {
+                                    isLookingUp = false
+                                }
                             }
                         },
-                        enabled = normCode.length >= 2 && !isLookingUp,
+                        enabled = normCode.length >= 2 && !isLookingUp && !isSaving,
                         modifier = Modifier.testTag("lookup_roster_button")
                     ) {
                         if (isLookingUp) {
@@ -229,6 +330,14 @@ fun OnboardingPlacementDialog(
                             Text(strings.verifyRosterAction)
                         }
                     }
+                }
+
+                if (!lookupError.isNullOrBlank()) {
+                    Text(
+                        text = lookupError!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
 
                 rosterPreview?.let { entry ->
@@ -278,7 +387,11 @@ fun OnboardingPlacementDialog(
 
                 OutlinedTextField(
                     value = fullName,
-                    onValueChange = { fullName = it },
+                    onValueChange = {
+                        fullName = it
+                        clearAllErrors()
+                    },
+                    enabled = !isSaving,
                     label = { Text(strings.fullNameConfirmLabel) },
                     singleLine = true,
                     modifier = Modifier
@@ -299,12 +412,14 @@ fun OnboardingPlacementDialog(
                         departments.forEach { dept ->
                             FilterChip(
                                 selected = selectedDeptId == dept.id,
+                                enabled = !isSaving,
                                 onClick = {
                                     selectedDeptId = dept.id
                                     customDepartmentName = dept.name
                                     if (selectedYear !in dept.years) {
                                         selectedYear = dept.years.firstOrNull().orEmpty()
                                     }
+                                    clearAllErrors()
                                 },
                                 label = { Text(dept.name) },
                                 modifier = Modifier.testTag("placement_dept_${dept.id}")
@@ -312,7 +427,11 @@ fun OnboardingPlacementDialog(
                         }
                         FilterChip(
                             selected = selectedDeptId == null,
-                            onClick = { selectedDeptId = null },
+                            enabled = !isSaving,
+                            onClick = {
+                                selectedDeptId = null
+                                clearAllErrors()
+                            },
                             label = { Text(strings.unassignedDept) }
                         )
                     }
@@ -321,7 +440,11 @@ fun OnboardingPlacementDialog(
                 if (departments.isEmpty() || selectedDeptId == null) {
                     OutlinedTextField(
                         value = customDepartmentName,
-                        onValueChange = { customDepartmentName = it },
+                        onValueChange = {
+                            customDepartmentName = it
+                            clearAllErrors()
+                        },
+                        enabled = !isSaving,
                         label = { Text(strings.placementDepartmentHint) },
                         singleLine = true,
                         modifier = Modifier
@@ -342,7 +465,11 @@ fun OnboardingPlacementDialog(
                     availableYears.forEach { yearLabel ->
                         FilterChip(
                             selected = selectedYear == yearLabel,
-                            onClick = { selectedYear = yearLabel },
+                            enabled = !isSaving,
+                            onClick = {
+                                selectedYear = yearLabel
+                                clearAllErrors()
+                            },
                             label = { Text(yearLabel) },
                             modifier = Modifier.testTag("placement_year_$yearLabel")
                         )
@@ -350,7 +477,11 @@ fun OnboardingPlacementDialog(
                 }
                 OutlinedTextField(
                     value = selectedYear,
-                    onValueChange = { selectedYear = it },
+                    onValueChange = {
+                        selectedYear = it
+                        clearAllErrors()
+                    },
+                    enabled = !isSaving,
                     label = { Text(strings.placementYearHint) },
                     singleLine = true,
                     modifier = Modifier
@@ -370,14 +501,22 @@ fun OnboardingPlacementDialog(
                     quickSections.forEach { sec ->
                         FilterChip(
                             selected = sectionName == sec,
-                            onClick = { sectionName = sec },
+                            enabled = !isSaving,
+                            onClick = {
+                                sectionName = sec
+                                clearAllErrors()
+                            },
                             label = { Text(sec) }
                         )
                     }
                 }
                 OutlinedTextField(
                     value = sectionName,
-                    onValueChange = { sectionName = it },
+                    onValueChange = {
+                        sectionName = it
+                        clearAllErrors()
+                    },
+                    enabled = !isSaving,
                     label = { Text(strings.placementSectionHint) },
                     singleLine = true,
                     modifier = Modifier
@@ -389,19 +528,69 @@ fun OnboardingPlacementDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSavePlacement(
-                        normCode,
-                        fullName.trim(),
-                        selectedDept?.id,
-                        effectiveDeptName,
-                        selectedYear.trim(),
-                        sectionName.trim()
-                    )
-                    if (!isBlockingFirstTime) onDismiss()
+                    val trimmedName = fullName.trim()
+                    val trimmedYear = selectedYear.trim()
+                    val trimmedSection = sectionName.trim()
+                    when {
+                        normCode.length < 2 -> {
+                            localError = if (isAr) {
+                                "أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل)."
+                            } else {
+                                "Enter a valid student code (at least 2 characters)."
+                            }
+                        }
+                        trimmedName.length < 3 -> {
+                            localError = if (isAr) {
+                                "يرجى إدخال الاسم الكامل المطابق لكشف الكلية (3 أحرف على الأقل)."
+                            } else {
+                                "Enter your full name as registered in the roster (at least 3 characters)."
+                            }
+                        }
+                        effectiveDeptName.length < 2 -> {
+                            localError = if (isAr) {
+                                "يرجى اختيار أو كتابة القسم العلمي."
+                            } else {
+                                "Please choose or enter your department."
+                            }
+                        }
+                        trimmedYear.isEmpty() -> {
+                            localError = if (isAr) {
+                                "يرجى اختيار أو كتابة الفرقة الدراسية."
+                            } else {
+                                "Please choose or enter your academic year."
+                            }
+                        }
+                        trimmedSection.isEmpty() -> {
+                            localError = if (isAr) {
+                                "يرجى اختيار أو كتابة رقم السكشن."
+                            } else {
+                                "Please choose or enter your section."
+                            }
+                        }
+                        else -> {
+                            clearAllErrors()
+                            onSavePlacement(
+                                normCode,
+                                trimmedName,
+                                selectedDept?.id,
+                                effectiveDeptName,
+                                trimmedYear,
+                                trimmedSection
+                            )
+                        }
+                    }
                 },
-                enabled = canSave,
+                enabled = !isSaving,
                 modifier = Modifier.testTag("confirm_placement_button")
             ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(strings.savePlacementAction)
             }
         },
@@ -409,6 +598,7 @@ fun OnboardingPlacementDialog(
             if (!isBlockingFirstTime) {
                 TextButton(
                     onClick = onDismiss,
+                    enabled = !isSaving,
                     modifier = Modifier.testTag("cancel_placement_button")
                 ) {
                     Text(strings.cancelAction)
@@ -417,4 +607,3 @@ fun OnboardingPlacementDialog(
         }
     )
 }
-

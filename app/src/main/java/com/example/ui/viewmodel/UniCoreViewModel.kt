@@ -143,6 +143,14 @@ class UniCoreViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _placementSaving = MutableStateFlow(false)
+    val placementSaving: StateFlow<Boolean> = _placementSaving.asStateFlow()
+
+    private val _placementError = MutableStateFlow<String?>(null)
+    val placementError: StateFlow<String?> = _placementError.asStateFlow()
+
+    private val _localPlacementOverride = MutableStateFlow<UserProfile?>(null)
+
     private val _driveFilesState = MutableStateFlow<UiState<List<DriveSyncedFile>>>(UiState.Success(emptyList()))
     val driveFilesState: StateFlow<UiState<List<DriveSyncedFile>>> = _driveFilesState.asStateFlow()
 
@@ -209,16 +217,36 @@ class UniCoreViewModel(
         }
     }
 
-    val userProfile: StateFlow<UserProfile?> = _sessionReady
-        .flatMapLatest { ready ->
+    val userProfile: StateFlow<UserProfile?> = combine(
+        _sessionReady.flatMapLatest { ready ->
             if (!ready) flowOf(null)
             else repository.observeUserProfile(currentUserId)
                 .catch { error ->
                     unwrapFirestoreOrRethrow(error, "observeUserProfile")
                     emit(null)
                 }
+        },
+        _localPlacementOverride
+    ) { remote, localOverride ->
+        when {
+            remote == null -> localOverride
+            localOverride != null &&
+                remote.userId == localOverride.userId &&
+                (!remote.placementCompleted ||
+                    remote.academicYear.isNullOrBlank() ||
+                    remote.sectionName.isNullOrBlank()) -> remote.copy(
+                displayName = localOverride.displayName.ifBlank { remote.displayName },
+                departmentId = localOverride.departmentId,
+                departmentName = localOverride.departmentName,
+                academicYear = localOverride.academicYear,
+                sectionName = localOverride.sectionName,
+                studentCode = localOverride.studentCode ?: remote.studentCode,
+                placementCompleted = true,
+                lastActiveAtMillis = maxOf(remote.lastActiveAtMillis, localOverride.lastActiveAtMillis)
+            )
+            else -> remote
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
     val systemSettings: StateFlow<SystemSettings> = _sessionReady
         .flatMapLatest { ready ->
@@ -2093,32 +2121,69 @@ class UniCoreViewModel(
         return repository.fetchStudentRosterPreview(rawStudentCode)
     }
 
+    fun clearPlacementError() {
+        _placementError.value = null
+    }
+
     fun saveAcademicPlacement(
         studentCode: String,
         enteredFullName: String? = null,
         departmentId: String?,
         departmentName: String,
         academicYear: String,
-        sectionName: String
+        sectionName: String,
+        onSuccess: () -> Unit = {}
     ) {
+        if (_placementSaving.value) return
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT && userProfile.value?.placementCompleted == true) {
-                _statusBanner.value = "البيانات الأكاديمية مقفلة بعد الاختيار الأول. تواصل مع السوبر أدمن للتعديل."
+            val profile = userProfile.value
+            val isPlacementComplete = profile != null &&
+                profile.placementCompleted &&
+                !profile.academicYear.isNullOrBlank() &&
+                !profile.sectionName.isNullOrBlank()
+            if (_userRole.value == UserRole.STUDENT && isPlacementComplete) {
+                val lockedMsg = "البيانات الأكاديمية مقفلة بعد الاختيار الأول. تواصل مع السوبر أدمن للتعديل."
+                _placementError.value = lockedMsg
+                _statusBanner.value = lockedMsg
                 return@launch
             }
-            val res = repository.saveUserAcademicPlacement(
-                studentCode = studentCode,
-                enteredFullName = enteredFullName,
-                departmentId = departmentId,
-                departmentName = departmentName,
-                academicYear = academicYear,
-                sectionName = sectionName,
-                governance = governance
-            )
-            _statusBanner.value = res.fold(
-                onSuccess = { "$departmentName • $academicYear • $sectionName ($studentCode)" },
-                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر التحقق من الكود وحفظ البيانات.") }
-            )
+            _placementSaving.value = true
+            _placementError.value = null
+            try {
+                val res = repository.saveUserAcademicPlacement(
+                    studentCode = studentCode,
+                    enteredFullName = enteredFullName,
+                    departmentId = departmentId,
+                    departmentName = departmentName,
+                    academicYear = academicYear,
+                    sectionName = sectionName,
+                    governance = governance
+                )
+                res.onSuccess { savedProfile ->
+                    _localPlacementOverride.value = savedProfile
+                    _placementError.value = null
+                    _statusBanner.value = "$departmentName • $academicYear • $sectionName (${savedProfile.studentCode ?: studentCode})"
+                    onSuccess()
+                }.onFailure { err ->
+                    val safeMsg = InputValidator.safeUserErrorMessage(
+                        err,
+                        "تعذر التحقق من الكود وحفظ البيانات. تأكد من الاتصال وصلاحيات الحساب."
+                    )
+                    _placementError.value = safeMsg
+                    _statusBanner.value = safeMsg
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val safeMsg = InputValidator.safeUserErrorMessage(
+                    e,
+                    "تعذر التحقق من الكود وحفظ البيانات. حاول مرة أخرى."
+                )
+                _placementError.value = safeMsg
+                _statusBanner.value = safeMsg
+            } finally {
+                _placementSaving.value = false
+            }
         }
     }
 

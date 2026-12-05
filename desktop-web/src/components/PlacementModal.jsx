@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, GraduationCap, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, GraduationCap, X } from 'lucide-react';
 import { fetchStudentRosterPreview, saveUserAcademicPlacement } from '../data/firestoreService';
 import { safeUserErrorMessage } from '../security/validators';
 
@@ -14,8 +14,10 @@ export default function PlacementModal({
   userProfile,
   canDismiss = true,
   onClose,
+  onSaved,
   onShowToast
 }) {
+  const isAr = /[\u0600-\u06FF]/.test(strings.savePlacementAction || '');
   const [studentCode, setStudentCode] = useState(userProfile?.studentCode || '');
   const [enteredFullName, setEnteredFullName] = useState(
     userProfile?.displayName || auth.currentUser?.displayName || ''
@@ -25,11 +27,20 @@ export default function PlacementModal({
   const [academicYear, setAcademicYear] = useState(userProfile?.academicYear || '');
   const [sectionName, setSectionName] = useState(userProfile?.sectionName || '');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [lookupError, setLookupError] = useState('');
+
+  useEffect(() => {
+    if (!selectedDeptId && departments.length > 0) {
+      setSelectedDeptId(departments[0].id);
+    }
+  }, [departments, selectedDeptId]);
 
   useEffect(() => {
     const clean = studentCode.trim();
     if (clean.length < 2) {
       setRosterMatch(null);
+      setLookupError('');
       return undefined;
     }
     let cancelled = false;
@@ -37,6 +48,7 @@ export default function PlacementModal({
       fetchStudentRosterPreview(db, clean)
         .then((entry) => {
           if (cancelled) return;
+          setLookupError('');
           setRosterMatch(entry);
           if (entry) {
             if (entry.departmentId) setSelectedDeptId(entry.departmentId);
@@ -50,15 +62,23 @@ export default function PlacementModal({
             if (entry.sectionName) setSectionName(entry.sectionName);
           }
         })
-        .catch(() => {
-          if (!cancelled) setRosterMatch(null);
+        .catch((err) => {
+          if (!cancelled) {
+            setRosterMatch(null);
+            setLookupError(
+              safeUserErrorMessage(
+                err,
+                isAr ? 'تعذر التحقق من الكود في كشف الطلاب.' : 'Could not check student roster.'
+              )
+            );
+          }
         });
     }, 350);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [studentCode, db, departments]);
+  }, [studentCode, db, departments, isAr]);
 
   const selectedDept = useMemo(
     () => departments.find((d) => d.id === selectedDeptId) || null,
@@ -72,31 +92,73 @@ export default function PlacementModal({
 
   const handleSave = async (e) => {
     e.preventDefault();
-    const chosenYear = (academicYear || yearOptions[0] || '').trim();
-    const chosenSection = (sectionName || DEFAULT_SECTIONS[0]).trim();
-    if (!studentCode.trim() || !enteredFullName.trim() || !chosenYear || !chosenSection) return;
+    if (saving) return;
+
+    const cleanCode = studentCode.trim();
+    const cleanName = enteredFullName.trim();
+    const chosenYear = academicYear.trim();
+    const chosenSection = sectionName.trim();
+
+    if (cleanCode.length < 2) {
+      setErrorMsg(
+        isAr
+          ? 'أدخل كود الطالب الجامعي الصحيح (رقمان على الأقل).'
+          : 'Enter a valid student code (at least 2 characters).'
+      );
+      return;
+    }
+    if (cleanName.length < 2) {
+      setErrorMsg(
+        isAr
+          ? 'يرجى إدخال الاسم الكامل المطابق لكشف الكلية.'
+          : 'Please enter your full name matching the student roster.'
+      );
+      return;
+    }
+    if (!chosenYear) {
+      setErrorMsg(
+        isAr ? 'يرجى اختيار أو كتابة الفرقة الدراسية.' : 'Please select or enter your academic year.'
+      );
+      return;
+    }
+    if (!chosenSection) {
+      setErrorMsg(
+        isAr ? 'يرجى اختيار أو كتابة رقم السكشن.' : 'Please select or enter your section.'
+      );
+      return;
+    }
+
+    setErrorMsg('');
     setSaving(true);
     try {
-      await saveUserAcademicPlacement(db, auth, {
-        studentCode: studentCode.trim(),
-        enteredFullName: enteredFullName.trim(),
+      const savedPatch = await saveUserAcademicPlacement(db, auth, {
+        studentCode: cleanCode,
+        enteredFullName: cleanName,
         departmentId: selectedDept?.id || null,
         departmentName: selectedDept?.name || rosterMatch?.departmentName || strings.unassignedDept,
         academicYear: chosenYear,
         sectionName: chosenSection
       });
+      onSaved?.(savedPatch);
       onShowToast(strings.savePlacementAction);
       onClose?.();
     } catch (err) {
-      onShowToast(safeUserErrorMessage(err, 'Could not save academic placement.'));
+      const safeMsg = safeUserErrorMessage(
+        err,
+        isAr
+          ? 'تعذر التحقق من الكود وحفظ البيانات. تأكد من البيانات والاتصال ثم حاول مجدداً.'
+          : 'Could not save academic placement. Please check your details and try again.'
+      );
+      setErrorMsg(safeMsg);
+      onShowToast(safeMsg);
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => (canDismiss ? onClose?.() : null)}>
-      <form className="modal-panel" onClick={(e) => e.stopPropagation()} onSubmit={handleSave}>
+    <div className="modal-backdrop" onClick={() => (canDismiss && !saving ? onClose?.() : null)}>
+      <form className="modal-panel" onClick={(e) => e.stopPropagation()} onSubmit={handleSave} noValidate>
         <div className="row-between">
           <div className="row-gap">
             <div className="pill pill-primary" style={{ padding: '8px', borderRadius: '10px' }}>
@@ -105,7 +167,7 @@ export default function PlacementModal({
             <h3 style={{ margin: 0 }}>{strings.academicPlacementTitle}</h3>
           </div>
           {canDismiss ? (
-            <button type="button" className="icon-btn" onClick={onClose}>
+            <button type="button" className="icon-btn" disabled={saving} onClick={onClose}>
               <X size={18} />
             </button>
           ) : null}
@@ -115,15 +177,38 @@ export default function PlacementModal({
           {strings.studentCodeRosterHelp}
         </p>
 
+        {errorMsg ? (
+          <div
+            className="pill pill-error"
+            role="alert"
+            style={{
+              borderRadius: '10px',
+              padding: '10px 12px',
+              width: '100%',
+              justifyContent: 'flex-start',
+              lineHeight: 1.45
+            }}
+          >
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+            <span>{errorMsg}</span>
+          </div>
+        ) : null}
+
         <div className="field-group">
           <label className="field-label">{strings.studentCodeLabel}</label>
           <input
             className="m3-input"
             placeholder="2023001"
             value={studentCode}
-            onChange={(e) => setStudentCode(e.target.value)}
-            required
+            disabled={saving}
+            onChange={(e) => {
+              setStudentCode(e.target.value);
+              setErrorMsg('');
+            }}
           />
+          {lookupError ? (
+            <span style={{ color: 'var(--error)', fontSize: '0.82rem' }}>{lookupError}</span>
+          ) : null}
           {rosterMatch ? (
             <div className="pill pill-secondary" style={{ width: 'fit-content' }}>
               <CheckCircle2 size={14} />
@@ -138,8 +223,11 @@ export default function PlacementModal({
             className="m3-input"
             placeholder={strings.inviteNameLabel}
             value={enteredFullName}
-            onChange={(e) => setEnteredFullName(e.target.value)}
-            required
+            disabled={saving}
+            onChange={(e) => {
+              setEnteredFullName(e.target.value);
+              setErrorMsg('');
+            }}
           />
         </div>
 
@@ -151,12 +239,14 @@ export default function PlacementModal({
                 <button
                   key={d.id}
                   type="button"
+                  disabled={saving}
                   className={`m3-chip ${selectedDeptId === d.id ? 'selected' : ''}`}
                   onClick={() => {
                     setSelectedDeptId(d.id);
                     if (d.years?.length && !d.years.includes(academicYear)) {
                       setAcademicYear(d.years[0]);
                     }
+                    setErrorMsg('');
                   }}
                 >
                   {d.name}
@@ -173,8 +263,12 @@ export default function PlacementModal({
               <button
                 key={yr}
                 type="button"
+                disabled={saving}
                 className={`m3-chip ${academicYear === yr ? 'selected' : ''}`}
-                onClick={() => setAcademicYear(yr)}
+                onClick={() => {
+                  setAcademicYear(yr);
+                  setErrorMsg('');
+                }}
               >
                 {yr}
               </button>
@@ -184,8 +278,11 @@ export default function PlacementModal({
             className="m3-input"
             placeholder={strings.selectYearLabel}
             value={academicYear}
-            onChange={(e) => setAcademicYear(e.target.value)}
-            required
+            disabled={saving}
+            onChange={(e) => {
+              setAcademicYear(e.target.value);
+              setErrorMsg('');
+            }}
           />
         </div>
 
@@ -196,8 +293,12 @@ export default function PlacementModal({
               <button
                 key={sec}
                 type="button"
+                disabled={saving}
                 className={`m3-chip ${sectionName === sec ? 'selected' : ''}`}
-                onClick={() => setSectionName(sec)}
+                onClick={() => {
+                  setSectionName(sec);
+                  setErrorMsg('');
+                }}
               >
                 {sec}
               </button>
@@ -207,14 +308,17 @@ export default function PlacementModal({
             className="m3-input"
             placeholder={strings.sectionHint}
             value={sectionName}
-            onChange={(e) => setSectionName(e.target.value)}
-            required
+            disabled={saving}
+            onChange={(e) => {
+              setSectionName(e.target.value);
+              setErrorMsg('');
+            }}
           />
         </div>
 
         <div className="row-between" style={{ justifyContent: 'flex-end' }}>
           {canDismiss ? (
-            <button type="button" className="btn btn-text" onClick={onClose}>
+            <button type="button" className="btn btn-text" disabled={saving} onClick={onClose}>
               {strings.cancelAction}
             </button>
           ) : (
@@ -223,13 +327,7 @@ export default function PlacementModal({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={
-              saving ||
-              studentCode.trim().length < 2 ||
-              enteredFullName.trim().length < 2 ||
-              !academicYear.trim() ||
-              !sectionName.trim()
-            }
+            disabled={saving}
           >
             {saving ? <span className="spinner" /> : strings.savePlacementAction}
           </button>

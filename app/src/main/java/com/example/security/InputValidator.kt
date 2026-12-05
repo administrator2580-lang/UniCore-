@@ -157,10 +157,15 @@ object InputValidator {
                 "Access denied: insufficient permissions for this action."
             msg.contains("UNAUTHENTICATED", ignoreCase = true) ->
                 "Please sign in again to continue."
+            msg.contains("ABORTED", ignoreCase = true) ->
+                "Conflict while saving. Please try again."
             msg.contains("Quota", ignoreCase = true) ||
                 msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
                 msg.contains("429") ->
                 "Free-tier daily limit or rate limit reached. Please retry shortly."
+            msg.contains("NOT_FOUND", ignoreCase = false) ||
+                msg.contains("No document to update", ignoreCase = true) ->
+                "Requested record was not found. Please retry or contact support."
             msg.contains("404") ||
                 msg.contains("not found", ignoreCase = true) ||
                 msg.contains("API has not been used", ignoreCase = true) ->
@@ -170,7 +175,7 @@ object InputValidator {
                 "Response was filtered for safety. Try rephrasing your study question."
             msg.contains("timed out", ignoreCase = true) ||
                 msg.contains("timeout", ignoreCase = true) ->
-                "Connection timed out. Check internet speed or try a shorter prompt."
+                "Connection timed out. Check internet speed or try again."
             msg.contains("network", ignoreCase = true) ||
                 msg.contains("Unable to resolve host", ignoreCase = true) ||
                 msg.contains("unavailable", ignoreCase = true) ->

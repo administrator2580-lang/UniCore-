@@ -2370,12 +2370,16 @@ export async function saveUserAcademicPlacement(
   }
   const cleanDisplayName = sanitizeText(rawName).slice(0, 60) || 'Student';
 
+  const cleanDeptId = departmentId && isValidId(departmentId) ? departmentId : '';
+  const today = currentUtcDayKey();
   const rosterRef = doc(db, 'student_roster', cleanCode);
   const userRef = doc(db, 'users', uid);
   const nowMs = Date.now();
 
-  await runTransaction(db, async (tx) => {
+  const savedPatch = await runTransaction(db, async (tx) => {
     const rosterSnap = await tx.get(rosterRef);
+    const userSnap = await tx.get(userRef);
+
     if (!rosterSnap.exists()) {
       throw new UserValidationError(`كود الطالب (${cleanCode}) غير مسجل في كشف الكلية. تواصل مع السوبر أدمن.`);
     }
@@ -2395,16 +2399,57 @@ export async function saveUserAcademicPlacement(
       updatedAt: serverTimestamp()
     });
 
-    tx.update(userRef, {
+    if (!userSnap.exists()) {
+      tx.set(userRef, {
+        userId: uid,
+        displayName: cleanDisplayName,
+        role: 'STUDENT',
+        aiCallsToday: 0,
+        writesToday: 0,
+        quotaDayKey: today,
+        studentCode: cleanCode,
+        departmentId: cleanDeptId,
+        departmentName: cleanDeptName,
+        academicYear: yRes.value,
+        sectionName: sRes.value,
+        placementCompleted: true,
+        lastActiveAtMillis: nowMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      const existingData = userSnap.data() || {};
+      const userUpdates = {
+        studentCode: cleanCode,
+        displayName: cleanDisplayName,
+        departmentId: cleanDeptId,
+        departmentName: cleanDeptName,
+        academicYear: yRes.value,
+        sectionName: sRes.value,
+        placementCompleted: true,
+        lastActiveAtMillis: nowMs,
+        updatedAt: serverTimestamp()
+      };
+      if (typeof existingData.userId !== 'string') userUpdates.userId = uid;
+      if (typeof existingData.role !== 'string') userUpdates.role = 'STUDENT';
+      if (typeof existingData.aiCallsToday !== 'number') userUpdates.aiCallsToday = 0;
+      if (typeof existingData.writesToday !== 'number') userUpdates.writesToday = 0;
+      if (typeof existingData.quotaDayKey !== 'string') userUpdates.quotaDayKey = today;
+      if (!existingData.createdAt) userUpdates.createdAt = serverTimestamp();
+      tx.update(userRef, userUpdates);
+    }
+
+    return {
+      userId: uid,
       studentCode: cleanCode,
       displayName: cleanDisplayName,
-      departmentId: departmentId && isValidId(departmentId) ? departmentId : '',
+      departmentId: cleanDeptId,
       departmentName: cleanDeptName,
       academicYear: yRes.value,
       sectionName: sRes.value,
       placementCompleted: true,
-      updatedAt: serverTimestamp()
-    });
+      lastActiveAtMillis: nowMs
+    };
   });
 
   await logAuditEvent(
@@ -2414,7 +2459,9 @@ export async function saveUserAcademicPlacement(
     'INFO',
     `users/${uid}`,
     `Verified code ${cleanCode} & saved placement: ${cleanDeptName} / ${yRes.value} / ${sRes.value}`
-  );
+  ).catch(() => {});
+
+  return savedPatch;
 }
 
 export function subscribeStudentRoster(db, onData, onError) {
