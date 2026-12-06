@@ -420,6 +420,15 @@ object XlsxHelper {
         targetFile.parentFile?.mkdirs()
         val safeSheet = sheetName.replace(Regex("[\\\\/*?:\\[\\]]"), " ").trim().take(28).ifBlank { "Sheet1" }
 
+        fun neutralizeFormula(raw: String): String {
+            val trimmed = raw.trimStart()
+            return if (trimmed.isNotEmpty() && trimmed[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+                "'$raw"
+            } else {
+                raw
+            }
+        }
+
         fun escXml(raw: String): String = raw
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -449,7 +458,8 @@ object XlsxHelper {
                 append("""<row r="$rowNum">""")
                 cols.forEachIndexed { cIdx, value ->
                     val ref = "${colName(cIdx)}$rowNum"
-                    append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">${escXml(value)}</t></is></c>""")
+                    val safeVal = if (rIdx == 0) value else neutralizeFormula(value)
+                    append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">${escXml(safeVal)}</t></is></c>""")
                 }
                 append("</row>")
             }

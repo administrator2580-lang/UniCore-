@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  Activity,
   Ban,
   Bell,
   CalendarDays,
@@ -29,6 +30,7 @@ import {
   matchesNotificationScope,
   matchesStudentScope,
   normalizeUserRole,
+  probeServerClockOffset,
   recordLectureAttendance,
   regenerateLectureRoom,
   subscribeAcademicSections,
@@ -61,9 +63,16 @@ import {
   endAttendanceSession,
   submitQrAttendanceCheckIn,
   syncMyLeaderboardEntry,
+  updateSystemSettingsAsSuperAdmin,
   upsertManualAttendanceRecord,
   fetchUserEmailForReport
 } from './data/firestoreService';
+import {
+  resetQuotaStats,
+  setTestModeEnabled,
+  subscribeQuotaStats
+} from './data/sessionQuotaTracker';
+import { DRIVE_INDEX_TTL_MS, readTtlJson, writeTtlJson } from './data/webCacheService';
 import { currentRoundId, loadFunState } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
 import { safeUserErrorMessage } from './security/validators';
@@ -83,6 +92,7 @@ import { HostAttendanceQrModal, StudentQrScannerModal } from './components/Atten
 import ChatView from './components/ChatView';
 import NotificationsDrawer from './components/NotificationsDrawer';
 import StudentsDirectoryView from './components/StudentsDirectoryView';
+import { SuperAdminDiagnosticsPanel, SuperAdminTestModeHud } from './components/SuperAdminDiagnosticsPanel';
 import CreditsBanner from './components/CreditsBanner';
 import { UniCoreEmblem } from './components/UniCoreLogo';
 
@@ -300,6 +310,8 @@ function AuthenticatedShell({
   const [driveFolders, setDriveFolders] = useState([]);
   const [driveFoldersLoaded, setDriveFoldersLoaded] = useState(false);
   const [driveFiles, setDriveFiles] = useState(() => {
+    const fresh = readTtlJson('unicore_drive_index_v1', DRIVE_INDEX_TTL_MS);
+    if (Array.isArray(fresh)) return fresh;
     try {
       const raw = localStorage.getItem('unicore_drive_index_v1');
       const parsed = raw ? JSON.parse(raw) : [];
@@ -328,6 +340,15 @@ function AuthenticatedShell({
   const [auditLogs, setAuditLogs] = useState([]);
   const [challengeQuestions, setChallengeQuestions] = useState([]);
   const [leaderboardEntries, setLeaderboardEntries] = useState([]);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [quotaStats, setQuotaStats] = useState({
+    sessionReads: 0,
+    sessionWrites: 0,
+    cacheHits: 0,
+    skippedHeartbeatWrites: 0,
+    activeListeners: 0,
+    testModeEnabled: false
+  });
 
   const [pomodoroState, setPomodoroState] = useState(() => loadPomodoroState(25 * 60, 5 * 60));
   const prevPomodoroBoundsRef = useRef({ focusSec: 25 * 60, breakSec: 5 * 60 });
@@ -356,6 +377,7 @@ function AuthenticatedShell({
 
   useEffect(() => {
     let active = true;
+    probeServerClockOffset().catch(() => {});
     ensureUserSessionProfile(db, auth)
       .then((role) => {
         if (active) setUserRole(role);
@@ -365,6 +387,8 @@ function AuthenticatedShell({
       active = false;
     };
   }, [db, auth, uid]);
+
+  useEffect(() => subscribeQuotaStats(setQuotaStats), []);
 
   useEffect(() => {
     const unsubProfile = subscribeUserProfile(
@@ -422,29 +446,72 @@ function AuthenticatedShell({
       ),
       subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))),
       subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))),
-      subscribeChallengeQuestions(db, isAdmin, studentYear, setChallengeQuestions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync challenge questions.'))),
-      subscribeLeaderboardEntries(db, setLeaderboardEntries, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync leaderboard.'))),
       subscribeAttendanceSessions(db, isAdmin, studentYear, setAttendanceSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync QR attendance sessions.'))),
       subscribeAllAttendanceRecords(db, uid, isAdmin, setAttendanceRecords, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync attendance records.'))),
-      subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.'))),
-      subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync support messages.')))
+      subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.')))
     ];
-    if (isAdmin) {
-      unsubs.push(subscribeUsersDirectory(db, setUsersDirectory, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync users directory.'))));
-      unsubs.push(subscribeRoleInvites(db, setRoleInvites, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync role invites.'))));
-    } else {
-      setUsersDirectory([]);
-      setRoleInvites([]);
-    }
-    if (userRole === 'SUPER_ADMIN') {
-      unsubs.push(subscribeAuditLogs(db, setAuditLogs, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync audit logs.'))));
-      unsubs.push(subscribeStudentRoster(db, setStudentRoster, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync student roster.'))));
-    } else {
-      setAuditLogs([]);
-      setStudentRoster([]);
-    }
     return () => unsubs.forEach((u) => u && u());
   }, [db, uid, userRole, isAdmin, isBlockedNonSuper, studentYear]);
+
+  // Off-tab gated listeners: Challenges (question bank + leaderboard)
+  useEffect(() => {
+    if (isBlockedNonSuper || tab !== 'CHALLENGES') return undefined;
+    const u1 = subscribeChallengeQuestions(db, isAdmin, studentYear, setChallengeQuestions, (e) =>
+      onShowToast(safeUserErrorMessage(e, 'Unable to sync challenge questions.'))
+    );
+    const u2 = subscribeLeaderboardEntries(db, uid, isAdmin, studentYear, setLeaderboardEntries, (e) =>
+      onShowToast(safeUserErrorMessage(e, 'Unable to sync leaderboard.'))
+    );
+    return () => {
+      u1?.();
+      u2?.();
+    };
+  }, [db, uid, isAdmin, isBlockedNonSuper, studentYear, tab]);
+
+  // Off-tab gated listeners: Account / Admin / Students consoles
+  useEffect(() => {
+    if (isBlockedNonSuper) return undefined;
+    const unsubs = [];
+    if (tab === 'ACCOUNT') {
+      unsubs.push(
+        subscribeSupportMessages(db, uid, userRole, setSupportMessages, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync support messages.'))
+        )
+      );
+      if (isAdmin) {
+        unsubs.push(
+          subscribeRoleInvites(db, setRoleInvites, (e) =>
+            onShowToast(safeUserErrorMessage(e, 'Unable to sync role invites.'))
+          )
+        );
+      } else {
+        setRoleInvites([]);
+      }
+      if (userRole === 'SUPER_ADMIN') {
+        unsubs.push(
+          subscribeAuditLogs(db, setAuditLogs, (e) =>
+            onShowToast(safeUserErrorMessage(e, 'Unable to sync audit logs.'))
+          ),
+          subscribeStudentRoster(db, setStudentRoster, (e) =>
+            onShowToast(safeUserErrorMessage(e, 'Unable to sync student roster.'))
+          )
+        );
+      } else {
+        setAuditLogs([]);
+        setStudentRoster([]);
+      }
+    }
+    if (isAdmin && (tab === 'ACCOUNT' || tab === 'STUDENTS')) {
+      unsubs.push(
+        subscribeUsersDirectory(db, setUsersDirectory, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync users directory.'))
+        )
+      );
+    } else if (!isAdmin) {
+      setUsersDirectory([]);
+    }
+    return () => unsubs.forEach((u) => u && u());
+  }, [db, uid, userRole, isAdmin, isBlockedNonSuper, tab]);
 
   // One-time student XP backfill to public-safe leaderboard_entries
   useEffect(() => {
@@ -479,6 +546,13 @@ function AuthenticatedShell({
       try { localStorage.removeItem('unicore_drive_index_v1'); } catch {}
       return;
     }
+    if (!forceRefresh) {
+      const fresh = readTtlJson('unicore_drive_index_v1', DRIVE_INDEX_TTL_MS);
+      if (Array.isArray(fresh) && fresh.length > 0) {
+        setDriveFiles(fresh);
+        return;
+      }
+    }
     setIsDriveRefreshing(true);
     try {
       const res = await window.unicoreDesktop.syncDriveFolders({
@@ -490,10 +564,10 @@ function AuthenticatedShell({
       }
       if (res?.files?.length > 0) {
         setDriveFiles(res.files);
-        try { localStorage.setItem('unicore_drive_index_v1', JSON.stringify(res.files)); } catch {}
+        writeTtlJson('unicore_drive_index_v1', res.files);
       } else if (!res?.error) {
         setDriveFiles([]);
-        try { localStorage.setItem('unicore_drive_index_v1', '[]'); } catch {}
+        writeTtlJson('unicore_drive_index_v1', []);
       } else if (driveFiles.length === 0) {
         onShowToast('Unable to refresh study files.');
       }
@@ -524,6 +598,7 @@ function AuthenticatedShell({
     if (isForceRefreshing) return;
     setIsForceRefreshing(true);
     try {
+      await probeServerClockOffset().catch(() => {});
       const refreshedSettings = await forceRefreshServerCache(db);
       if (refreshedSettings) {
         setSystemSettings(refreshedSettings);
@@ -1154,6 +1229,20 @@ function AuthenticatedShell({
                   <RefreshCw size={16} style={{ color: 'var(--gold)' }} />
                   <span>{strings.forceRefreshAction}</span>
                 </button>
+                {userRole === 'SUPER_ADMIN' ? (
+                  <button
+                    type="button"
+                    className="topbar-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowTopMenu(false);
+                      setShowDiagnostics(true);
+                    }}
+                  >
+                    <Activity size={16} style={{ color: 'var(--gold)' }} />
+                    <span>{strings.openDiagnosticsAction}</span>
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1394,6 +1483,7 @@ function AuthenticatedShell({
                 onOpenPlacementModal={() => setShowPlacementModal(true)}
                 onForceRefreshCache={handleForceRefreshCache}
                 isRefreshingCache={isForceRefreshing}
+                onOpenDiagnostics={() => setShowDiagnostics(true)}
                 departments={departments}
                 academicSections={academicSections}
                 courses={courses}
@@ -1566,6 +1656,55 @@ function AuthenticatedShell({
             }
           }}
           onClose={() => setShowStudentQrModal(false)}
+        />
+      ) : null}
+
+      {userRole === 'SUPER_ADMIN' && quotaStats.testModeEnabled && !activeLecture && !isTakingQuiz ? (
+        <SuperAdminTestModeHud
+          stats={quotaStats}
+          onOpenDiagnostics={() => setShowDiagnostics(true)}
+          onReset={() => resetQuotaStats()}
+          onDisable={() => setTestModeEnabled(false)}
+        />
+      ) : null}
+
+      {userRole === 'SUPER_ADMIN' && showDiagnostics ? (
+        <SuperAdminDiagnosticsPanel
+          strings={strings}
+          language={prefs.language}
+          db={db}
+          auth={auth}
+          systemSettings={systemSettings}
+          onApplyBestJitsiServer={async (recommendedPrimary, recommendedFallback) => {
+            try {
+              await updateSystemSettingsAsSuperAdmin(db, auth, {
+                dailyAiLimit: systemSettings?.dailyAiLimitPerUser ?? 20,
+                dailyWriteLimit: systemSettings?.dailyWriteLimitPerUser ?? 100,
+                aiEnabled: systemSettings?.aiEnabled ?? true,
+                zeroCostLockActive: systemSettings?.zeroCostLockActive ?? false,
+                tutorialVideoTitle: systemSettings?.tutorialVideoTitle ?? '',
+                tutorialVideoUrl: systemSettings?.tutorialVideoUrl ?? '',
+                scheduleImportUrl: systemSettings?.scheduleImportUrl ?? '',
+                pomodoroFocusMinutes: systemSettings?.pomodoroFocusMinutes ?? 25,
+                pomodoroBreakMinutes: systemSettings?.pomodoroBreakMinutes ?? 5,
+                showAttendanceInProgress: systemSettings?.showAttendanceInProgress !== false,
+                progressAttendanceWeight: systemSettings?.progressAttendanceWeight ?? 25,
+                jitsiDomain: recommendedPrimary,
+                jitsiFallbackDomain: recommendedFallback,
+                footerDevelopedBy: systemSettings?.footerDevelopedBy ?? '',
+                footerPoweredBy: systemSettings?.footerPoweredBy ?? '',
+                footerDirectedBy: systemSettings?.footerDirectedBy ?? '',
+                creditsTypewriterEnabled: systemSettings?.creditsTypewriterEnabled !== false,
+                creditsPlacements: Array.isArray(systemSettings?.creditsPlacements)
+                  ? systemSettings.creditsPlacements
+                  : ['ALL']
+              });
+              onShowToast(`${strings.applyBestServerAction}: ${recommendedPrimary}`);
+            } catch (err) {
+              onShowToast(safeUserErrorMessage(err, 'Could not apply Jitsi server settings.'));
+            }
+          }}
+          onClose={() => setShowDiagnostics(false)}
         />
       ) : null}
     </div>

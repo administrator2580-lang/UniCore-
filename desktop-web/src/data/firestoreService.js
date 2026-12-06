@@ -52,11 +52,73 @@ import {
   invalidateCourseCache,
   invalidateQuizCache,
   putCachedCourseBytes,
-  putCachedQuizImage
+  putCachedQuizImage,
+  readTtlJson,
+  SETTINGS_CACHE_TTL_MS,
+  writeTtlJson
 } from './webCacheService';
+import {
+  estimatedServerNowMillis,
+  recordCacheHit,
+  recordRead,
+  recordSkippedHeartbeat,
+  recordSnapshotReads,
+  recordWrite,
+  trackListenerOpen,
+  updateServerClockOffset
+} from './sessionQuotaTracker';
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'fvathyvhmed@gmail.com';
 const EMAIL_REGEX = /^[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+const HEARTBEAT_COOLDOWN_MS = 30 * 60 * 1000;
+
+function trackedSnapshot(collectionName, queryOrRef, onSnap, onError) {
+  const closeTrack = trackListenerOpen();
+  const unsub = onSnapshot(
+    queryOrRef,
+    (snap) => {
+      if (snap && typeof snap.size === 'number') {
+        recordSnapshotReads(collectionName, snap);
+      } else if (snap) {
+        recordRead(collectionName, snap.exists?.() ? 1 : 0, Boolean(snap.metadata?.fromCache));
+      }
+      onSnap(snap);
+    },
+    onError
+  );
+  return () => {
+    closeTrack();
+    unsub();
+  };
+}
+
+export async function probeServerClockOffset() {
+  const tryUrl = async (url) => {
+    const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    const dateHdr = res.headers?.get?.('Date');
+    if (!dateHdr) return null;
+    const serverMs = Date.parse(dateHdr);
+    if (!Number.isFinite(serverMs) || serverMs <= 0) return null;
+    const offset = serverMs - Date.now();
+    updateServerClockOffset(offset);
+    return offset;
+  };
+  try {
+    const offset = await tryUrl('https://www.googleapis.com/generate_204');
+    if (offset !== null) return offset;
+  } catch {
+    // Fallback to same-origin header
+  }
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      const fallback = await tryUrl(`${window.location.origin}/`);
+      if (fallback !== null) return fallback;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return 0;
+}
 
 export function normalizeUserRole(raw) {
   const upper = String(raw || '')
@@ -212,16 +274,28 @@ export function normalizeCreditsPlacements(raw) {
 }
 
 export function getCachedPublicSystemSettings() {
+  const ttlData = readTtlJson(PUBLIC_SETTINGS_CACHE_KEY, SETTINGS_CACHE_TTL_MS);
+  if (ttlData && typeof ttlData === 'object') {
+    return {
+      ...DEFAULT_SYSTEM_SETTINGS,
+      ...ttlData,
+      creditsTypewriterEnabled: ttlData.creditsTypewriterEnabled !== false,
+      creditsPlacements: normalizeCreditsPlacements(ttlData.creditsPlacements)
+    };
+  }
   try {
     const raw = localStorage.getItem(PUBLIC_SETTINGS_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_SYSTEM_SETTINGS,
-        ...parsed,
-        creditsTypewriterEnabled: parsed.creditsTypewriterEnabled !== false,
-        creditsPlacements: normalizeCreditsPlacements(parsed.creditsPlacements)
-      };
+      const unwrapped = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
+      if (unwrapped && typeof unwrapped === 'object') {
+        return {
+          ...DEFAULT_SYSTEM_SETTINGS,
+          ...unwrapped,
+          creditsTypewriterEnabled: unwrapped.creditsTypewriterEnabled !== false,
+          creditsPlacements: normalizeCreditsPlacements(unwrapped.creditsPlacements)
+        };
+      }
     }
   } catch {
     // Default below
@@ -230,37 +304,45 @@ export function getCachedPublicSystemSettings() {
 }
 
 function cachePublicSystemSettings(settings) {
-  try {
-    localStorage.setItem(PUBLIC_SETTINGS_CACHE_KEY, JSON.stringify({
-      dailyAiLimitPerUser: settings?.dailyAiLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyAiLimitPerUser,
-      dailyWriteLimitPerUser: settings?.dailyWriteLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyWriteLimitPerUser,
-      maxFileUploadBytes: settings?.maxFileUploadBytes ?? DEFAULT_SYSTEM_SETTINGS.maxFileUploadBytes,
-      aiEnabled: settings?.aiEnabled !== false,
-      zeroCostLockActive: Boolean(settings?.zeroCostLockActive),
-      pomodoroFocusMinutes: settings?.pomodoroFocusMinutes ?? 25,
-      pomodoroBreakMinutes: settings?.pomodoroBreakMinutes ?? 5,
-      scheduleImportUrl: settings?.scheduleImportUrl || '',
-      showAttendanceInProgress: settings?.showAttendanceInProgress !== false,
-      progressAttendanceWeight: settings?.progressAttendanceWeight ?? 25,
-      jitsiDomain: settings?.jitsiDomain || 'meet.jit.si',
-      jitsiFallbackDomain: settings?.jitsiFallbackDomain ?? 'meet.ffmuc.net',
-      footerDevelopedBy: settings?.footerDevelopedBy || '',
-      footerPoweredBy: settings?.footerPoweredBy || 'Powered by UniCore',
-      footerDirectedBy: settings?.footerDirectedBy || '',
-      creditsTypewriterEnabled: settings?.creditsTypewriterEnabled !== false,
-      creditsPlacements: normalizeCreditsPlacements(settings?.creditsPlacements)
-    }));
-  } catch {
-    // Non-fatal
-  }
+  writeTtlJson(PUBLIC_SETTINGS_CACHE_KEY, {
+    dailyAiLimitPerUser: settings?.dailyAiLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyAiLimitPerUser,
+    dailyWriteLimitPerUser: settings?.dailyWriteLimitPerUser ?? DEFAULT_SYSTEM_SETTINGS.dailyWriteLimitPerUser,
+    maxFileUploadBytes: settings?.maxFileUploadBytes ?? DEFAULT_SYSTEM_SETTINGS.maxFileUploadBytes,
+    aiEnabled: settings?.aiEnabled !== false,
+    zeroCostLockActive: Boolean(settings?.zeroCostLockActive),
+    pomodoroFocusMinutes: settings?.pomodoroFocusMinutes ?? 25,
+    pomodoroBreakMinutes: settings?.pomodoroBreakMinutes ?? 5,
+    scheduleImportUrl: settings?.scheduleImportUrl || '',
+    showAttendanceInProgress: settings?.showAttendanceInProgress !== false,
+    progressAttendanceWeight: settings?.progressAttendanceWeight ?? 25,
+    jitsiDomain: settings?.jitsiDomain || 'meet.jit.si',
+    jitsiFallbackDomain: settings?.jitsiFallbackDomain ?? 'meet.ffmuc.net',
+    footerDevelopedBy: settings?.footerDevelopedBy || '',
+    footerPoweredBy: settings?.footerPoweredBy || 'Powered by UniCore',
+    footerDirectedBy: settings?.footerDirectedBy || '',
+    creditsTypewriterEnabled: settings?.creditsTypewriterEnabled !== false,
+    creditsPlacements: normalizeCreditsPlacements(settings?.creditsPlacements)
+  });
 }
 
 export async function fetchPublicSystemSettings(db, fromServer = false) {
+  if (!fromServer) {
+    const fresh = readTtlJson(PUBLIC_SETTINGS_CACHE_KEY, SETTINGS_CACHE_TTL_MS);
+    if (fresh && typeof fresh === 'object') {
+      return {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...fresh,
+        creditsTypewriterEnabled: fresh.creditsTypewriterEnabled !== false,
+        creditsPlacements: normalizeCreditsPlacements(fresh.creditsPlacements)
+      };
+    }
+  }
   const cached = getCachedPublicSystemSettings();
   if (!db) return cached;
   try {
     const ref = doc(db, 'system_settings', 'global');
     const snap = fromServer ? await getDocFromServer(ref) : await getDoc(ref);
+    recordRead('system_settings', snap.exists() ? 1 : 0, Boolean(snap.metadata?.fromCache));
     if (snap.exists()) {
       const data = snap.data() || {};
       const merged = {
@@ -396,7 +478,12 @@ export async function ensureUserSessionProfile(db, auth) {
       getDoc(doc(db, 'doctors', uid))
         .then((s) => (s.exists() ? s.data() : null))
         .catch(() => null),
-      getDoc(doc(db, 'users', uid)).catch(() => null)
+      getDoc(doc(db, 'users', uid))
+        .then((s) => {
+          recordRead('users', s.exists() ? 1 : 0, Boolean(s.metadata?.fromCache));
+          return s;
+        })
+        .catch(() => null)
     ]);
 
     const existingDocRole = normalizeUserRole(userSnap?.exists() ? userSnap.data()?.role : 'STUDENT');
@@ -414,6 +501,8 @@ export async function ensureUserSessionProfile(db, auth) {
         const superRef = doc(db, 'super_admins', uid);
         const settingsRef = doc(db, 'system_settings', 'global');
         const [superSnap, settingsSnap] = await Promise.all([getDoc(superRef), getDoc(settingsRef)]);
+        recordRead('super_admins', 1, Boolean(superSnap.metadata?.fromCache));
+        recordRead('system_settings', 1, Boolean(settingsSnap.metadata?.fromCache));
         await Promise.all([
           !superSnap.exists()
             ? setDoc(superRef, {
@@ -421,7 +510,7 @@ export async function ensureUserSessionProfile(db, auth) {
                 email: normalizedEmail || BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp()
-              })
+              }).then(() => recordWrite(1))
             : Promise.resolve(),
           !settingsSnap.exists()
             ? setDoc(settingsRef, {
@@ -433,7 +522,7 @@ export async function ensureUserSessionProfile(db, auth) {
                 updatedBy: uid,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp()
-              })
+              }).then(() => recordWrite(1))
             : Promise.resolve()
         ]);
         writeSessionMeta(uid, { superBootstrapped: true });
@@ -447,6 +536,7 @@ export async function ensureUserSessionProfile(db, auth) {
     let cleanName = sanitizeText(user.displayName || 'UniCore Learner').slice(0, 60);
     if (cleanName.length < 2) cleanName = 'Learner';
 
+    const nowMs = Date.now();
     if (userSnap && !userSnap.exists()) {
       const newProfile = {
         userId: uid,
@@ -455,26 +545,41 @@ export async function ensureUserSessionProfile(db, auth) {
         aiCallsToday: 0,
         writesToday: 0,
         quotaDayKey: today,
-        lastActiveAtMillis: Date.now(),
+        lastActiveAtMillis: nowMs,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       };
       await setDoc(userRef, newProfile);
+      recordWrite(1);
+      writeSessionMeta(uid, { lastActiveSyncMs: nowMs });
     } else if (userSnap && userSnap.exists()) {
       const data = userSnap.data() || {};
-      const updates = {
-        lastActiveAtMillis: Date.now(),
-        updatedAt: serverTimestamp()
-      };
-      if (data.quotaDayKey !== today) {
-        updates.aiCallsToday = 0;
-        updates.writesToday = 0;
-        updates.quotaDayKey = today;
+      const needsQuotaReset = data.quotaDayKey !== today;
+      const needsRolePromo = isBootstrappedSuperAdmin && existingDocRole !== 'SUPER_ADMIN';
+      const lastSyncMs = Number(sessionMeta.lastActiveSyncMs || 0);
+      const heartbeatDue = nowMs - lastSyncMs >= HEARTBEAT_COOLDOWN_MS || !data.lastActiveAtMillis;
+      if (needsQuotaReset || needsRolePromo || heartbeatDue) {
+        const updates = {
+          lastActiveAtMillis: nowMs,
+          updatedAt: serverTimestamp()
+        };
+        if (needsQuotaReset) {
+          updates.aiCallsToday = 0;
+          updates.writesToday = 0;
+          updates.quotaDayKey = today;
+        }
+        if (needsRolePromo) {
+          updates.role = 'SUPER_ADMIN';
+        }
+        await updateDoc(userRef, updates)
+          .then(() => {
+            recordWrite(1);
+            writeSessionMeta(uid, { lastActiveSyncMs: nowMs });
+          })
+          .catch(() => {});
+      } else {
+        recordSkippedHeartbeat();
       }
-      if (isBootstrappedSuperAdmin && existingDocRole !== 'SUPER_ADMIN') {
-        updates.role = 'SUPER_ADMIN';
-      }
-      await updateDoc(userRef, updates).catch(() => {});
     }
 
     // Isolated PII in /users/{uid}/private/pii (skip lookup if already cached)
@@ -526,12 +631,14 @@ export async function incrementDailyCounter(db, uid, isAi) {
     quotaDayKey: currentUtcDayKey(),
     updatedAt: serverTimestamp()
   });
+  recordWrite(1);
 }
 
 // --- Real-time Subscriptions ---
 
 export function subscribeUserProfile(db, uid, onData, onError) {
-  return onSnapshot(
+  return trackedSnapshot(
+    'users',
     doc(db, 'users', uid),
     (snap) => onData(snap.exists() ? { id: snap.id, ...snap.data() } : null),
     onError
@@ -539,7 +646,8 @@ export function subscribeUserProfile(db, uid, onData, onError) {
 }
 
 export function subscribeSystemSettings(db, onData) {
-  return onSnapshot(
+  return trackedSnapshot(
+    'system_settings',
     doc(db, 'system_settings', 'global'),
     (snap) => {
       const merged = snap.exists()
@@ -559,13 +667,15 @@ export function subscribeSystemSettings(db, onData) {
 
 export function subscribeCourses(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'courses')
+    ? query(collection(db, 'courses'), limit(150))
     : query(
         collection(db, 'courses'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(150)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'courses',
     q,
     (snap) => {
       const list = snap.docs
@@ -578,8 +688,9 @@ export function subscribeCourses(db, isAdmin, studentYear, onData, onError) {
 }
 
 export function subscribeDepartments(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'departments'),
+  return trackedSnapshot(
+    'departments',
+    query(collection(db, 'departments'), limit(50)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -592,9 +703,10 @@ export function subscribeDepartments(db, onData, onError) {
 
 export function subscribeDriveFolders(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'drive_folders')
-    : query(collection(db, 'drive_folders'), where('academicYear', 'in', allowedStudentYears(studentYear)));
-  return onSnapshot(
+    ? query(collection(db, 'drive_folders'), limit(100))
+    : query(collection(db, 'drive_folders'), where('academicYear', 'in', allowedStudentYears(studentYear)), limit(100));
+  return trackedSnapshot(
+    'drive_folders',
     q,
     (snap) => {
       const list = snap.docs
@@ -608,13 +720,15 @@ export function subscribeDriveFolders(db, isAdmin, studentYear, onData, onError)
 
 export function subscribeQuizzes(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'quizzes')
+    ? query(collection(db, 'quizzes'), limit(100))
     : query(
         collection(db, 'quizzes'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(100)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'quizzes',
     q,
     (snap) => {
       const list = snap.docs
@@ -628,9 +742,10 @@ export function subscribeQuizzes(db, isAdmin, studentYear, onData, onError) {
 
 export function subscribeQuizAttempts(db, uid, isAdmin, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'quiz_attempts')
-    : query(collection(db, 'quiz_attempts'), where('userId', '==', uid));
-  return onSnapshot(
+    ? query(collection(db, 'quiz_attempts'), limit(120))
+    : query(collection(db, 'quiz_attempts'), where('userId', '==', uid), limit(120));
+  return trackedSnapshot(
+    'quiz_attempts',
     q,
     (snap) => {
       const list = snap.docs
@@ -643,8 +758,9 @@ export function subscribeQuizAttempts(db, uid, isAdmin, onData, onError) {
 }
 
 export function subscribeVerifiedFiles(db, uid, onData, onError) {
-  return onSnapshot(
-    collection(db, 'users', uid, 'files'),
+  return trackedSnapshot(
+    'user_files',
+    query(collection(db, 'users', uid, 'files'), limit(100)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -657,8 +773,9 @@ export function subscribeVerifiedFiles(db, uid, onData, onError) {
 
 export function subscribeNotifications(db, uid, isAdmin, studentYear, onData, onError) {
   if (isAdmin) {
-    return onSnapshot(
-      collection(db, 'notifications'),
+    return trackedSnapshot(
+      'notifications',
+      query(collection(db, 'notifications'), limit(100)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -680,19 +797,22 @@ export function subscribeNotifications(db, uid, isAdmin, studentYear, onData, on
     onData(merged);
   };
 
-  const u1 = onSnapshot(
-    query(collection(db, 'notifications'), where('targetUid', '==', uid)),
+  const u1 = trackedSnapshot(
+    'notifications',
+    query(collection(db, 'notifications'), where('targetUid', '==', uid), limit(40)),
     (snap) => {
       personalList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitMerged();
     },
     onError
   );
-  const u2 = onSnapshot(
+  const u2 = trackedSnapshot(
+    'notifications',
     query(
       collection(db, 'notifications'),
       where('targetUid', '==', 'ALL'),
-      where('targetYear', 'in', allowedStudentYears(studentYear))
+      where('targetYear', 'in', allowedStudentYears(studentYear)),
+      limit(60)
     ),
     (snap) => {
       sharedList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -709,8 +829,9 @@ export function subscribeNotifications(db, uid, isAdmin, studentYear, onData, on
 
 export function subscribeSupportMessages(db, uid, role, onData, onError) {
   if (role === 'SUPER_ADMIN') {
-    return onSnapshot(
-      collection(db, 'support_messages'),
+    return trackedSnapshot(
+      'support_messages',
+      query(collection(db, 'support_messages'), limit(100)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -732,16 +853,18 @@ export function subscribeSupportMessages(db, uid, role, onData, onError) {
       );
       onData(merged);
     };
-    const u1 = onSnapshot(
-      query(collection(db, 'support_messages'), where('channel', '==', 'STUDENT_TO_ADMIN')),
+    const u1 = trackedSnapshot(
+      'support_messages',
+      query(collection(db, 'support_messages'), where('channel', '==', 'STUDENT_TO_ADMIN'), limit(80)),
       (snap) => {
         studentList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         emitMerged();
       },
       onError
     );
-    const u2 = onSnapshot(
-      query(collection(db, 'support_messages'), where('senderUid', '==', uid)),
+    const u2 = trackedSnapshot(
+      'support_messages',
+      query(collection(db, 'support_messages'), where('senderUid', '==', uid), limit(40)),
       (snap) => {
         ownList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         emitMerged();
@@ -754,8 +877,9 @@ export function subscribeSupportMessages(db, uid, role, onData, onError) {
     };
   }
 
-  return onSnapshot(
-    query(collection(db, 'support_messages'), where('senderUid', '==', uid)),
+  return trackedSnapshot(
+    'support_messages',
+    query(collection(db, 'support_messages'), where('senderUid', '==', uid), limit(60)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -767,8 +891,9 @@ export function subscribeSupportMessages(db, uid, role, onData, onError) {
 }
 
 export function subscribeUsersDirectory(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'users'),
+  return trackedSnapshot(
+    'users',
+    query(collection(db, 'users'), limit(150)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -780,8 +905,9 @@ export function subscribeUsersDirectory(db, onData, onError) {
 }
 
 export function subscribeRoleInvites(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'role_invites'),
+  return trackedSnapshot(
+    'role_invites',
+    query(collection(db, 'role_invites'), limit(100)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -794,7 +920,8 @@ export function subscribeRoleInvites(db, onData, onError) {
 
 export function subscribeAuditLogs(db, onData, onError) {
   const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(50));
-  return onSnapshot(
+  return trackedSnapshot(
+    'audit_logs',
     q,
     (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
     onError
@@ -1046,6 +1173,7 @@ export async function downloadCourseAttachmentBytes(db, course) {
   }
 
   const chunkSnap = await getDocs(collection(db, 'courses', course.id, 'chunks'));
+  recordRead('courses_chunks', chunkSnap.size || 1, Boolean(chunkSnap.metadata?.fromCache));
   const ordered = chunkSnap.docs
     .map((d) => ({
       idx: typeof d.data().chunkIndex === 'number' ? d.data().chunkIndex : Number(d.id),
@@ -1139,8 +1267,9 @@ export async function deleteDepartment(db, auth, deptId) {
 // --- Managed Academic Sections (SUPER_ADMIN CRUD) ---
 
 export function subscribeAcademicSections(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'academic_sections'),
+  return trackedSnapshot(
+    'academic_sections',
+    query(collection(db, 'academic_sections'), limit(80)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -1531,6 +1660,7 @@ export async function createQuizWithAnswerKey(
 export async function fetchQuizAnswerKeyForReview(db, quizId) {
   if (!isValidId(quizId)) throw new UserValidationError('Invalid quiz ID.');
   const snap = await getDoc(doc(db, 'quizzes', quizId, 'private', 'answer_key'));
+  recordRead('quiz_answer_key', snap.exists() ? 1 : 0, Boolean(snap.metadata?.fromCache));
   if (!snap.exists()) return null;
   const data = snap.data() || {};
   return {
@@ -1546,6 +1676,7 @@ export async function loadQuizImageDataUrl(db, quiz) {
   if (cached) return cached;
 
   const snap = await getDocs(collection(db, 'quizzes', quiz.id, 'assets'));
+  recordRead('quizzes_assets', snap.size || 1, Boolean(snap.metadata?.fromCache));
   const ordered = snap.docs
     .map((d) => ({ idx: Number(d.data().chunkIndex ?? d.id), data: d.data().data }))
     .filter((x) => !Number.isNaN(x.idx) && typeof x.data === 'string')
@@ -2336,10 +2467,12 @@ export function subscribeChatMessages(
     : query(
         collection(db, 'chat_rooms', roomId, 'messages'),
         where('academicYear', '==', cleanYear),
-        where('sectionName', '==', cleanSection)
+        where('sectionName', '==', cleanSection),
+        limit(80)
       );
 
-  return onSnapshot(
+  return trackedSnapshot(
+    'chat_messages',
     q,
     (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -2650,8 +2783,9 @@ export async function saveUserAcademicPlacement(
 }
 
 export function subscribeStudentRoster(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'student_roster'),
+  return trackedSnapshot(
+    'student_roster',
+    query(collection(db, 'student_roster'), limit(150)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -2885,8 +3019,9 @@ export async function markLectureWatched(db, auth, courseId, currentWatchedIds =
 
 export function subscribeAssignments(db, uid, isAdmin, studentYear, onData, onError) {
   if (isAdmin) {
-    return onSnapshot(
-      collection(db, 'assignments'),
+    return trackedSnapshot(
+      'assignments',
+      query(collection(db, 'assignments'), limit(120)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -2908,20 +3043,23 @@ export function subscribeAssignments(db, uid, isAdmin, studentYear, onData, onEr
     onData(merged);
   };
 
-  const u1 = onSnapshot(
-    query(collection(db, 'assignments'), where('ownerUid', '==', uid)),
+  const u1 = trackedSnapshot(
+    'assignments',
+    query(collection(db, 'assignments'), where('ownerUid', '==', uid), limit(40)),
     (snap) => {
       personalList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       emitMerged();
     },
     onError
   );
-  const u2 = onSnapshot(
+  const u2 = trackedSnapshot(
+    'assignments',
     query(
       collection(db, 'assignments'),
       where('ownerUid', '==', 'ALL'),
       where('published', '==', true),
-      where('academicYear', 'in', allowedStudentYears(studentYear))
+      where('academicYear', 'in', allowedStudentYears(studentYear)),
+      limit(80)
     ),
     (snap) => {
       sharedList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -3034,9 +3172,10 @@ export async function deleteAssignment(db, assignmentId) {
 
 export function subscribeAssignmentSubmissions(db, uid, isStaff, onData, onError) {
   const q = isStaff
-    ? collection(db, 'assignment_submissions')
-    : query(collection(db, 'assignment_submissions'), where('userId', '==', uid));
-  return onSnapshot(
+    ? query(collection(db, 'assignment_submissions'), limit(120))
+    : query(collection(db, 'assignment_submissions'), where('userId', '==', uid), limit(120));
+  return trackedSnapshot(
+    'assignment_submissions',
     q,
     (snap) => {
       const list = snap.docs
@@ -3160,17 +3299,19 @@ export async function gradeAssignmentSubmission(
 
 export function subscribeScheduleItems(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'schedule_items')
+    ? query(collection(db, 'schedule_items'), limit(150))
     : query(
         collection(db, 'schedule_items'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(150)
       );
   const dayNum = (v) => {
     const n = Number(v);
     return Number.isFinite(n) ? n : 0;
   };
-  return onSnapshot(
+  return trackedSnapshot(
+    'schedule_items',
     q,
     (snap) => {
       const list = snap.docs
@@ -3305,16 +3446,18 @@ export async function deleteScheduleItem(db, id) {
   await deleteDoc(doc(db, 'schedule_items', id));
 }
 
-// --- Smart Dynamic 15s QR Attendance ---
+// --- Smart Dynamic 20s QR Attendance (30s token TTL + 8s grace) ---
 
 export function subscribeAttendanceSessions(db, isStaff, studentYear, onData, onError) {
   const q = isStaff
-    ? collection(db, 'attendance_sessions')
+    ? query(collection(db, 'attendance_sessions'), limit(100))
     : query(
         collection(db, 'attendance_sessions'),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(100)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'attendance_sessions',
     q,
     (snap) => {
       const list = snap.docs
@@ -3331,8 +3474,9 @@ export function subscribeSessionAttendanceRecords(db, sessionId, onData, onError
     onData([]);
     return () => {};
   }
-  return onSnapshot(
-    collection(db, 'attendance_sessions', sessionId, 'records'),
+  return trackedSnapshot(
+    'attendance_records',
+    query(collection(db, 'attendance_sessions', sessionId, 'records'), limit(150)),
     (snap) => {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -3345,9 +3489,10 @@ export function subscribeSessionAttendanceRecords(db, sessionId, onData, onError
 
 export function subscribeAllAttendanceRecords(db, uid, isStaff, onData, onError) {
   const q = isStaff
-    ? collectionGroup(db, 'records')
-    : query(collectionGroup(db, 'records'), where('userId', '==', uid));
-  return onSnapshot(
+    ? query(collectionGroup(db, 'records'), limit(100))
+    : query(collectionGroup(db, 'records'), where('userId', '==', uid), limit(100));
+  return trackedSnapshot(
+    'attendance_records',
     q,
     (snap) => {
       const list = snap.docs
@@ -3399,10 +3544,10 @@ export async function startAttendanceSession(
   let hostName = sanitizeText(auth.currentUser?.displayName || 'Lecturer').slice(0, 60);
   if (hostName.length < 2) hostName = 'Lecturer';
   const hostEmail = await fetchUserEmailForReport(db, uid);
-  const nowMs = Date.now();
+  const nowMs = estimatedServerNowMillis();
   const dateKey = new Date(nowMs).toISOString().slice(0, 10);
   const activeToken = makeQrToken();
-  const tokenExpiresAtMillis = nowMs + 20_000;
+  const tokenExpiresAtMillis = nowMs + 30_000;
   const safeYear = sanitizeText(academicYear || '').slice(0, 40) || 'ALL';
   const safeSection = sanitizeText(sectionName || '').slice(0, 40) || 'ALL';
   const safeSectionKey = normalizeSectionKey(safeSection);
@@ -3433,6 +3578,7 @@ export async function startAttendanceSession(
   if (departmentName) payload.departmentName = sanitizeText(departmentName).slice(0, 80);
 
   await setDoc(docRef, payload);
+  recordWrite(1);
   await incrementDailyCounter(db, uid, false);
   await logAuditEvent(
     db,
@@ -3447,10 +3593,10 @@ export async function startAttendanceSession(
 
 export async function rotateAttendanceToken(db, session) {
   if (!session?.id) return null;
-  const nowMs = Date.now();
+  const nowMs = estimatedServerNowMillis();
   const newToken = makeQrToken();
   const newSeq = (Number(session.tokenSeq) || 1) + 1;
-  const newExpires = nowMs + 20_000;
+  const newExpires = nowMs + 30_000;
   await updateDoc(doc(db, 'attendance_sessions', session.id), {
     previousToken: session.activeToken || '',
     activeToken: newToken,
@@ -3458,6 +3604,7 @@ export async function rotateAttendanceToken(db, session) {
     tokenExpiresAtMillis: newExpires,
     updatedAt: serverTimestamp()
   });
+  recordWrite(1);
   return {
     ...session,
     previousToken: session.activeToken,
@@ -3486,14 +3633,29 @@ export async function endAttendanceSession(db, auth, session, attendanceCount, a
   );
 }
 
-function getOrCreateWebDeviceId() {
+async function getOrCreateWebDeviceId() {
   try {
-    let id = localStorage.getItem('unicore_web_device_id_v1');
-    if (!id) {
-      id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      localStorage.setItem('unicore_web_device_id_v1', id);
+    let baseId = localStorage.getItem('unicore_web_device_id_v1');
+    if (!baseId) {
+      baseId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem('unicore_web_device_id_v1', baseId);
     }
-    return id;
+    const tz = (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      } catch {
+        return '';
+      }
+    })();
+    const hwSignals = [
+      baseId,
+      typeof navigator !== 'undefined' ? navigator.userAgent || '' : '',
+      typeof navigator !== 'undefined' ? navigator.platform || '' : '',
+      typeof screen !== 'undefined' ? `${screen.width}x${screen.height}` : '',
+      tz,
+      typeof navigator !== 'undefined' ? String(navigator.hardwareConcurrency || '') : ''
+    ].join('|');
+    return await sha256HexString(hwSignals);
   } catch {
     return 'web_device_fallback';
   }
@@ -3511,6 +3673,7 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
 
   const sessionRef = doc(db, 'attendance_sessions', parsed.sessionId);
   const sessionSnap = await getDocFromServer(sessionRef);
+  recordRead('attendance_sessions', sessionSnap.exists() ? 1 : 0, Boolean(sessionSnap.metadata?.fromCache));
   if (!sessionSnap.exists()) {
     throw new UserValidationError('جلسة الحضور غير موجودة أو تم حذفها.');
   }
@@ -3523,21 +3686,24 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   if (!sectionsMatch(studentSec, sessionSec)) {
     throw new UserValidationError('غير مسموح: جلسة الحضور هذه مخصصة لسكشن آخر غير سكشنك المعتمد.');
   }
-  const nowMs = Date.now();
+  const nowMs = estimatedServerNowMillis();
   const tokenMatched =
     parsed.token === session.activeToken ||
     (session.previousToken && parsed.token === session.previousToken);
-  if (!tokenMatched || nowMs > Number(session.tokenExpiresAtMillis || 0) + 5000) {
+  if (!tokenMatched || nowMs > Number(session.tokenExpiresAtMillis || 0) + 8000) {
     throw new UserValidationError('انتهت صلاحية رمز QR المتجدد. امسح الرمز الحالي المعروض.');
   }
 
   const recordRef = doc(db, 'attendance_sessions', session.id, 'records', uid);
   const existingRecord = await getDocFromServer(recordRef).catch(() => getDoc(recordRef).catch(() => null));
+  if (existingRecord) {
+    recordRead('attendance_records', existingRecord.exists() ? 1 : 0, Boolean(existingRecord.metadata?.fromCache));
+  }
   if (existingRecord && existingRecord.exists()) {
     throw new UserValidationError('تم تسجيل حضورك بالفعل في هذه الجلسة.');
   }
 
-  const deviceIdRaw = getOrCreateWebDeviceId();
+  const deviceIdRaw = await getOrCreateWebDeviceId();
   const deviceHash = (await sha256HexString(`${deviceIdRaw}|${session.id}`)).slice(0, 64);
   const deviceRef = doc(db, 'attendance_sessions', session.id, 'devices', deviceHash);
 
@@ -3573,6 +3739,7 @@ export async function submitQrAttendanceCheckIn(db, auth, rawQrPayload, studentP
   }
   batch.set(recordRef, recordPayload);
   await batch.commit();
+  recordWrite(2);
   return recordPayload;
 }
 
@@ -3643,13 +3810,15 @@ export async function upsertManualAttendanceRecord(
 
 export function subscribeLectures(db, isStaff, studentYear, onData, onError) {
   const q = isStaff
-    ? collection(db, 'lectures')
+    ? query(collection(db, 'lectures'), limit(100))
     : query(
         collection(db, 'lectures'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(100)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'lectures',
     q,
     (snap) => {
       const rank = { live: 0, scheduled: 1, ended: 2 };
@@ -3864,9 +4033,10 @@ export async function recordLectureAttendance(db, auth, lecture) {
 
 export function subscribeLectureAttendances(db, uid, isStaff, onData, onError) {
   const q = isStaff
-    ? collectionGroup(db, 'attendance')
-    : query(collectionGroup(db, 'attendance'), where('userId', '==', uid));
-  return onSnapshot(
+    ? query(collectionGroup(db, 'attendance'), limit(100))
+    : query(collectionGroup(db, 'attendance'), where('userId', '==', uid), limit(100));
+  return trackedSnapshot(
+    'lecture_attendance',
     q,
     (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -3880,13 +4050,15 @@ export function subscribeLectureAttendances(db, uid, isStaff, onData, onError) {
 
 export function subscribeInstructions(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'instructions')
+    ? query(collection(db, 'instructions'), limit(80))
     : query(
         collection(db, 'instructions'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(80)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'instructions',
     q,
     (snap) => {
       const rank = { PINNED: 0, IMPORTANT: 1, NORMAL: 2 };
@@ -3968,9 +4140,11 @@ export function subscribeSectionMessages(db, isAdmin, studentYear, onData, onErr
     ? query(collection(db, 'section_messages'), orderBy('createdAt', 'desc'), limit(120))
     : query(
         collection(db, 'section_messages'),
-        where('academicYear', '==', cleanYear)
+        where('academicYear', '==', cleanYear),
+        limit(100)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'section_messages',
     q,
     (snap) => {
       const list = snap.docs
@@ -4047,13 +4221,15 @@ export async function deleteSectionMessage(db, id, auth = null) {
 
 export function subscribeChallengeQuestions(db, isAdmin, studentYear, onData, onError) {
   const q = isAdmin
-    ? collection(db, 'challenge_questions')
+    ? query(collection(db, 'challenge_questions'), limit(150))
     : query(
         collection(db, 'challenge_questions'),
         where('published', '==', true),
-        where('academicYear', 'in', allowedStudentYears(studentYear))
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(150)
       );
-  return onSnapshot(
+  return trackedSnapshot(
+    'challenge_questions',
     q,
     (snap) => {
       const list = snap.docs
@@ -4204,9 +4380,17 @@ export async function deleteChallengeQuestion(db, auth, questionId) {
 
 // --- XP & Streak Public-Safe Leaderboard ---
 
-export function subscribeLeaderboardEntries(db, onData, onError) {
-  return onSnapshot(
-    collection(db, 'leaderboard_entries'),
+export function subscribeLeaderboardEntries(db, uid, isStaff, studentYear, onData, onError) {
+  const cleanYear = sanitizeText(studentYear || '').slice(0, 40);
+  const col = collection(db, 'leaderboard_entries');
+  const q = isStaff
+    ? query(col, limit(150))
+    : cleanYear && cleanYear.toUpperCase() !== 'ALL'
+      ? query(col, where('academicYear', '==', cleanYear), limit(100))
+      : query(col, where('userId', '==', uid), limit(10));
+  return trackedSnapshot(
+    'leaderboard_entries',
+    q,
     (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       onData(list);
@@ -4223,23 +4407,29 @@ export async function syncMyLeaderboardEntry(
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid || !isValidId(uid)) return;
-  if (normalizeUserRole(userProfile?.role) !== 'STUDENT') return;
+  const role = normalizeUserRole(userProfile?.role);
+  if (role !== 'STUDENT' && role !== 'SUPER_ADMIN') return;
 
-  let displayName = sanitizeText(userProfile?.name || auth.currentUser?.displayName || 'Student').slice(0, 60);
+  let displayName = sanitizeText(userProfile?.displayName || userProfile?.name || auth.currentUser?.displayName || 'Student').slice(0, 60);
   if (displayName.length < 2) displayName = 'Student';
 
   const docRef = doc(db, 'leaderboard_entries', uid);
   const existingSnap = await getDoc(docRef);
+  recordRead('leaderboard_entries', 1, Boolean(existingSnap.metadata?.fromCache));
   const nowMillis = Date.now();
+  const isSuper = role === 'SUPER_ADMIN';
 
   if (!existingSnap.exists()) {
+    const reqXp = Math.max(0, Math.round(Number(totalXp) || 0));
+    const reqStreak = Math.max(0, Math.round(Number(streakCount) || 0));
+    const reqRounds = Math.max(0, Math.round(Number(roundsCompleted) || 0));
     const payload = {
       userId: uid,
       displayName,
-      role: 'STUDENT',
-      totalXp: Math.min(Math.max(0, Math.round(Number(totalXp) || 0)), 500),
-      streakCount: Math.min(Math.max(0, Math.round(Number(streakCount) || 0)), 10),
-      roundsCompleted: Math.min(Math.max(0, Math.round(Number(roundsCompleted) || 0)), 5),
+      role,
+      totalXp: isSuper ? Math.min(reqXp, 1_000_000) : Math.min(reqXp, 120),
+      streakCount: isSuper ? Math.min(reqStreak, 3650) : Math.min(reqStreak, 5),
+      roundsCompleted: isSuper ? Math.min(reqRounds, 10_000) : Math.min(reqRounds, 2),
       lastRoundId: Math.max(-1, Math.round(Number(lastRoundId) ?? -1)),
       updatedAtMillis: nowMillis,
       createdAt: serverTimestamp(),
@@ -4261,6 +4451,7 @@ export async function syncMyLeaderboardEntry(
       payload.sectionKey = sanitizeText(userProfile.sectionKey).slice(0, 40);
     }
     await setDoc(docRef, payload);
+    recordWrite(1);
   } else {
     const ex = existingSnap.data() || {};
     const prevXp = Math.max(0, Number(ex.totalXp) || 0);
@@ -4273,38 +4464,37 @@ export async function syncMyLeaderboardEntry(
     const reqRounds = Math.max(0, Math.round(Number(roundsCompleted) || 0));
     const reqLastRound = Math.max(-1, Math.round(Number(lastRoundId) ?? -1));
 
-    const safeXp = Math.max(prevXp, Math.min(reqXp, prevXp + 150));
-    const safeStreak = reqStreak === 0 ? 0 : Math.min(reqStreak, prevStreak + 1);
-    const safeRounds = Math.max(prevRounds, Math.min(reqRounds, prevRounds + 1));
+    const safeRounds = isSuper ? Math.min(reqRounds, 10_000) : Math.max(prevRounds, Math.min(reqRounds, prevRounds + 1));
     const safeLastRound = Math.max(prevLastRound, reqLastRound);
+    const maxDelta = safeRounds > prevRounds ? 75 : 35;
+    const safeXp = isSuper ? Math.min(reqXp, 1_000_000) : Math.max(prevXp, Math.min(reqXp, prevXp + maxDelta));
+    const safeStreak = isSuper ? Math.min(reqStreak, 3650) : reqStreak === 0 ? 0 : Math.min(reqStreak, prevStreak + 1);
 
-    const payload = {
-      userId: ex.userId || uid,
+    const patch = {
       displayName,
-      role: ex.role || 'STUDENT',
       totalXp: safeXp,
       streakCount: safeStreak,
       roundsCompleted: safeRounds,
       lastRoundId: safeLastRound,
-      updatedAtMillis: nowMillis,
-      createdAt: ex.createdAt || serverTimestamp(),
+      updatedAtMillis: Math.max(nowMillis, Number(ex.updatedAtMillis) || 0),
       updatedAt: serverTimestamp()
     };
     if (userProfile?.departmentId && isValidId(userProfile.departmentId)) {
-      payload.departmentId = userProfile.departmentId;
+      patch.departmentId = userProfile.departmentId;
     }
     if (userProfile?.departmentName && sanitizeText(userProfile.departmentName)) {
-      payload.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
+      patch.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
     }
     if (userProfile?.academicYear && sanitizeText(userProfile.academicYear)) {
-      payload.academicYear = sanitizeText(userProfile.academicYear).slice(0, 40);
+      patch.academicYear = sanitizeText(userProfile.academicYear).slice(0, 40);
     }
     if (userProfile?.sectionName && sanitizeText(userProfile.sectionName)) {
-      payload.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
+      patch.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
     }
     if (userProfile?.sectionKey && sanitizeText(userProfile.sectionKey)) {
-      payload.sectionKey = sanitizeText(userProfile.sectionKey).slice(0, 40);
+      patch.sectionKey = sanitizeText(userProfile.sectionKey).slice(0, 40);
     }
-    await setDoc(docRef, payload);
+    await updateDoc(docRef, patch);
+    recordWrite(1);
   }
 }

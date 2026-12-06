@@ -15,7 +15,7 @@ export function HostAttendanceQrModal({
   onResolveHostEmail,
   onClose
 }) {
-  const [secondsLeft, setSecondsLeft] = useState(15);
+  const [secondsLeft, setSecondsLeft] = useState(20);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [manualCode, setManualCode] = useState('');
   const [manualName, setManualName] = useState('');
@@ -41,12 +41,12 @@ export function HostAttendanceQrModal({
 
   useEffect(() => {
     if (!session?.id || !isLive) return undefined;
-    setSecondsLeft(15);
+    setSecondsLeft(20);
     const id = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           onRotateToken?.(session);
-          return 15;
+          return 20;
         }
         return prev - 1;
       });
@@ -109,7 +109,7 @@ export function HostAttendanceQrModal({
             <div className="m3-progress-track" style={{ width: '78%' }}>
               <div
                 className="m3-progress-fill"
-                style={{ width: `${(secondsLeft / 15) * 100}%`, background: 'var(--gold)' }}
+                style={{ width: `${(secondsLeft / 20) * 100}%`, background: 'var(--gold)' }}
               />
             </div>
             <div className="row-gap" style={{ fontSize: '0.82rem', color: 'var(--gold)', fontWeight: 700 }}>

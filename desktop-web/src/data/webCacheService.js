@@ -1,8 +1,14 @@
+import { recordCacheHit } from './sessionQuotaTracker';
+
 const DB_NAME = 'unicore_blob_cache_v1';
 const STORE_NAME = 'blobs';
 const DB_VERSION = 1;
 const MAX_MEMORY_ENTRIES = 20;
 const MAX_IDB_BYTES = 60 * 1024 * 1024; // 60 MB bounded web disk cache
+const COURSE_BLOB_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const QUIZ_IMAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const DRIVE_INDEX_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 const memoryCache = new Map();
 
@@ -100,17 +106,25 @@ async function pruneIndexedDbLru() {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
+      const now = Date.now();
       const entries = [];
       const req = store.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
         if (cursor) {
           const val = cursor.value || {};
-          entries.push({
-            key: val.key,
-            size: Number(val.sizeBytes) || 0,
-            lastAccess: Number(val.lastAccess) || 0
-          });
+          const age = now - (Number(val.savedAt) || Number(val.lastAccess) || now);
+          const ttl = String(val.key || '').startsWith('quiz:') ? QUIZ_IMAGE_TTL_MS : COURSE_BLOB_TTL_MS;
+          if (age > ttl) {
+            store.delete(val.key);
+            memoryCache.delete(val.key);
+          } else {
+            entries.push({
+              key: val.key,
+              size: Number(val.sizeBytes) || 0,
+              lastAccess: Number(val.lastAccess) || 0
+            });
+          }
           cursor.continue();
           return;
         }
@@ -137,16 +151,22 @@ export async function getCachedCourseBytes(courseId, sha256) {
   if (!courseId || !sha256) return null;
   const key = `course:${courseId}:${String(sha256).toLowerCase()}`;
   const mem = memoryCache.get(key);
-  if (mem instanceof Uint8Array && mem.byteLength > 0) {
+  if (mem?.bytes instanceof Uint8Array && mem.bytes.byteLength > 0 && Date.now() - mem.savedAt <= COURSE_BLOB_TTL_MS) {
     touchMemoryEntry(key, mem);
-    return mem;
+    recordCacheHit(1);
+    return mem.bytes;
   }
   const row = await idbGet(key);
   if (row?.bytes) {
+    const savedAt = Number(row.savedAt || row.lastAccess || 0);
+    if (savedAt > 0 && Date.now() - savedAt > COURSE_BLOB_TTL_MS) {
+      return null;
+    }
     const uint8 = row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes);
     if (uint8.byteLength > 0) {
-      touchMemoryEntry(key, uint8);
+      touchMemoryEntry(key, { bytes: uint8, savedAt: savedAt || Date.now() });
       idbPut({ ...row, lastAccess: Date.now() }).catch(() => {});
+      recordCacheHit(1);
       return uint8;
     }
   }
@@ -156,7 +176,8 @@ export async function getCachedCourseBytes(courseId, sha256) {
 export async function putCachedCourseBytes(courseId, sha256, bytes) {
   if (!courseId || !sha256 || !(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
   const key = `course:${courseId}:${String(sha256).toLowerCase()}`;
-  touchMemoryEntry(key, bytes);
+  const now = Date.now();
+  touchMemoryEntry(key, { bytes, savedAt: now });
   for (const existingKey of Array.from(memoryCache.keys())) {
     if (existingKey.startsWith(`course:${courseId}:`) && existingKey !== key) {
       memoryCache.delete(existingKey);
@@ -167,7 +188,8 @@ export async function putCachedCourseBytes(courseId, sha256, bytes) {
     key,
     bytes,
     sizeBytes: bytes.byteLength,
-    lastAccess: Date.now()
+    savedAt: now,
+    lastAccess: now
   });
   await pruneIndexedDbLru();
 }
@@ -185,13 +207,19 @@ export async function getCachedQuizImage(quizId, versionTag = 'v1') {
   if (!quizId) return null;
   const key = `quiz:${quizId}:${versionTag}`;
   const mem = memoryCache.get(key);
-  if (mem?.dataUrl) {
+  if (mem?.dataUrl && Date.now() - (mem.savedAt || 0) <= QUIZ_IMAGE_TTL_MS) {
     touchMemoryEntry(key, mem);
+    recordCacheHit(1);
     return mem.dataUrl;
   }
   const row = await idbGet(key);
   if (row?.dataUrl) {
-    touchMemoryEntry(key, { dataUrl: row.dataUrl });
+    const savedAt = Number(row.savedAt || row.lastAccess || 0);
+    if (savedAt > 0 && Date.now() - savedAt > QUIZ_IMAGE_TTL_MS) {
+      return null;
+    }
+    touchMemoryEntry(key, { dataUrl: row.dataUrl, savedAt: savedAt || Date.now() });
+    recordCacheHit(1);
     return row.dataUrl;
   }
   return null;
@@ -200,14 +228,16 @@ export async function getCachedQuizImage(quizId, versionTag = 'v1') {
 export async function putCachedQuizImage(quizId, versionTag, dataUrl) {
   if (!quizId || !dataUrl) return;
   const key = `quiz:${quizId}:${versionTag || 'v1'}`;
-  const payload = { dataUrl };
+  const now = Date.now();
+  const payload = { dataUrl, savedAt: now };
   touchMemoryEntry(key, payload);
   await idbDeletePrefix(`quiz:${quizId}:`, key);
   await idbPut({
     key,
     dataUrl,
     sizeBytes: dataUrl.length,
-    lastAccess: Date.now()
+    savedAt: now,
+    lastAccess: now
   });
   await pruneIndexedDbLru();
 }
@@ -221,10 +251,38 @@ export async function invalidateQuizCache(quizId) {
   await idbDeletePrefix(prefix, null);
 }
 
+export function readTtlJson(storageKey, ttlMs = SETTINGS_CACHE_TTL_MS) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'savedAt' in parsed && 'data' in parsed) {
+      if (Date.now() - Number(parsed.savedAt || 0) > ttlMs) {
+        localStorage.removeItem(storageKey);
+        return null;
+      }
+      recordCacheHit(1);
+      return parsed.data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTtlJson(storageKey, data) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function clearAllBlobCaches() {
   memoryCache.clear();
   try {
     localStorage.removeItem('unicore_drive_index_v1');
+    localStorage.removeItem('unicore_public_settings_v1');
   } catch {
     // Non-fatal
   }

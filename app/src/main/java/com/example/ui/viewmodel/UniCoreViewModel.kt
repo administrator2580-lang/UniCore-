@@ -57,11 +57,14 @@ import com.example.data.repository.StudyMaterialMatcher
 import com.example.data.repository.UniCoreGovernanceRepository
 import com.example.data.repository.UniCoreRepository
 import com.example.notifications.UniCoreNotificationManager
+import com.example.security.FirestoreQuotaTracker
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
+import com.example.security.JitsiQrDiagnosticReport
 import com.example.security.ProfanityFilter
 import com.example.security.RateLimiter
 import com.example.security.SecureFileValidator
+import com.example.security.SecurityProbeItem
 import com.example.security.ZeroCostQuotaManager
 import com.example.util.ArabicNormalizer
 import com.example.util.XlsxHelper
@@ -208,6 +211,20 @@ class UniCoreViewModel(
     private val _aiChallengeGenState = MutableStateFlow<AiChallengeGenState>(AiChallengeGenState.Idle)
     val aiChallengeGenState: StateFlow<AiChallengeGenState> = _aiChallengeGenState.asStateFlow()
 
+    val quotaTelemetryState: StateFlow<FirestoreQuotaTracker.SessionQuotaSnapshot> = FirestoreQuotaTracker.snapshot
+
+    private val _securityProbes = MutableStateFlow<List<SecurityProbeItem>>(emptyList())
+    val securityProbes: StateFlow<List<SecurityProbeItem>> = _securityProbes.asStateFlow()
+
+    private val _isProbingSecurity = MutableStateFlow(false)
+    val isProbingSecurity: StateFlow<Boolean> = _isProbingSecurity.asStateFlow()
+
+    private val _jitsiQrReport = MutableStateFlow<JitsiQrDiagnosticReport?>(null)
+    val jitsiQrReport: StateFlow<JitsiQrDiagnosticReport?> = _jitsiQrReport.asStateFlow()
+
+    private val _isProbingJitsi = MutableStateFlow(false)
+    val isProbingJitsi: StateFlow<Boolean> = _isProbingJitsi.asStateFlow()
+
     private var activeAiChallengeJob: Job? = null
     private var didAttemptLeaderboardBackfill = false
 
@@ -223,6 +240,7 @@ class UniCoreViewModel(
                 _driveFilesState.value = UiState.Success(cachedIndex)
             }
             _downloadedDriveFileIds.value = driveSyncRepository.getDownloadedFileIds(appContext)
+            repository.probeServerClockOffset()
         }
 
         viewModelScope.launch {
@@ -805,10 +823,12 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val leaderboardState: StateFlow<UiState<List<LeaderboardEntry>>> =
-        isActiveSessionFlow
-            .flatMapLatest { active ->
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isStaff, year) ->
                 if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeLeaderboardEntries().asUiState("leaderboard_entries")
+                else repository.observeLeaderboardEntries(isStaff, year).asUiState("leaderboard_entries")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -1320,6 +1340,7 @@ class UniCoreViewModel(
             try {
                 UniCoreCacheManager.clearTransientCaches(context)
                 lastSyncedFoldersSignature = null
+                repository.probeServerClockOffset()
                 val res = repository.forceRefreshServerCache(
                     isStaff = _userRole.value != UserRole.STUDENT,
                     studentYear = userProfile.value?.academicYear.orEmpty()
@@ -3678,6 +3699,77 @@ class UniCoreViewModel(
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update settings.") }
             )
         }
+    }
+
+    fun toggleTestMode(enabled: Boolean) {
+        if (_userRole.value != UserRole.SUPER_ADMIN) return
+        FirestoreQuotaTracker.setTestModeEnabled(enabled)
+    }
+
+    fun resetSessionQuotaStats() {
+        if (_userRole.value != UserRole.SUPER_ADMIN) return
+        FirestoreQuotaTracker.resetCounters()
+    }
+
+    fun runSecurityDiagnostics(context: Context = appContext) {
+        if (_userRole.value != UserRole.SUPER_ADMIN || _isProbingSecurity.value) return
+        viewModelScope.launch {
+            _isProbingSecurity.value = true
+            try {
+                _securityProbes.value = repository.runSuperAdminSecurityDiagnostics(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusBanner.value = InputValidator.safeUserErrorMessage(e, "Security diagnostics failed.")
+            } finally {
+                _isProbingSecurity.value = false
+            }
+        }
+    }
+
+    fun runJitsiAndQrDiagnostics() {
+        if (_userRole.value != UserRole.SUPER_ADMIN || _isProbingJitsi.value) return
+        viewModelScope.launch {
+            _isProbingJitsi.value = true
+            try {
+                val cur = systemSettings.value
+                _jitsiQrReport.value = repository.runJitsiAndQrDiagnostics(
+                    configuredPrimary = cur.jitsiDomain,
+                    configuredFallback = cur.jitsiFallbackDomain
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusBanner.value = InputValidator.safeUserErrorMessage(e, "Jitsi & QR diagnostics failed.")
+            } finally {
+                _isProbingJitsi.value = false
+            }
+        }
+    }
+
+    fun applyBestJitsiServer(primary: String, fallback: String) {
+        if (_userRole.value != UserRole.SUPER_ADMIN) return
+        val cur = systemSettings.value
+        updateSystemSettings(
+            dailyAiLimit = cur.dailyAiLimitPerUser,
+            dailyWriteLimit = cur.dailyWriteLimitPerUser,
+            aiEnabled = cur.aiEnabled,
+            zeroCostLockActive = cur.zeroCostLockActive,
+            tutorialVideoUrl = cur.tutorialVideoUrl,
+            tutorialVideoTitle = cur.tutorialVideoTitle,
+            scheduleImportUrl = cur.scheduleImportUrl,
+            pomodoroFocusMinutes = cur.pomodoroFocusMinutes,
+            pomodoroBreakMinutes = cur.pomodoroBreakMinutes,
+            showAttendanceInProgress = cur.showAttendanceInProgress,
+            progressAttendanceWeight = cur.progressAttendanceWeight,
+            footerDevelopedBy = cur.footerDevelopedBy,
+            footerPoweredBy = cur.footerPoweredBy,
+            footerDirectedBy = cur.footerDirectedBy,
+            creditsTypewriterEnabled = cur.creditsTypewriterEnabled,
+            creditsPlacements = cur.creditsPlacements,
+            jitsiDomain = primary,
+            jitsiFallbackDomain = fallback
+        )
     }
 
     private suspend fun checkWriteQuota(): Boolean {

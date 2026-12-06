@@ -2,12 +2,15 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -32,11 +35,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +81,15 @@ import com.example.ui.theme.AmberSpark
 import com.example.ui.theme.GoldGlow
 import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.SleekDarkCard
+import kotlinx.coroutines.delay
+
+private val FREE_COMMUNITY_JITSI_HOSTS = listOf(
+    "meet.ffmuc.net",
+    "jitsi.riot.im",
+    "framatalk.org",
+    "meet.mayfirst.org",
+    "meet.jit.si"
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -105,26 +119,34 @@ fun LiveLectureWebViewScreen(
         return cleaned.ifBlank { fallback }
     }
 
-    val primaryHost = remember(jitsiDomain) { normalizeHost(jitsiDomain, "meet.jit.si") }
-    val fallbackHost = remember(jitsiFallbackDomain) { normalizeHost(jitsiFallbackDomain, "meet.ffmuc.net") }
-    var activeHost by remember(primaryHost) { mutableStateOf(primaryHost) }
+    val hostPool = remember(jitsiDomain, jitsiFallbackDomain) {
+        buildList {
+            add(normalizeHost(jitsiDomain, "meet.ffmuc.net"))
+            add(normalizeHost(jitsiFallbackDomain, "meet.ffmuc.net"))
+            addAll(FREE_COMMUNITY_JITSI_HOSTS)
+        }.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+    }
+
+    var activeHostIndex by remember(hostPool) { mutableIntStateOf(0) }
+    val activeHost = hostPool.getOrElse(activeHostIndex) { "meet.ffmuc.net" }
 
     fun isAllowedJitsiHost(host: String): Boolean {
         val h = host.trim().lowercase()
         if (h.isBlank()) return false
-        return h == primaryHost ||
-            h.endsWith(".$primaryHost") ||
-            h == fallbackHost ||
-            h.endsWith(".$fallbackHost") ||
-            h == "meet.jit.si" ||
+        return hostPool.any { allowed -> h == allowed || h.endsWith(".$allowed") } ||
             h.endsWith(".jit.si") ||
-            h == "meet.ffmuc.net" ||
-            h.endsWith(".ffmuc.net")
+            h.endsWith(".ffmuc.net") ||
+            h.endsWith(".riot.im") ||
+            h.endsWith(".framatalk.org") ||
+            h.endsWith(".mayfirst.org")
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showNoticeBanner by remember { mutableStateOf(true) }
+    var pageLoaded by remember(activeHost, reloadNonce) { mutableStateOf(false) }
+    var autoFailoverCount by remember { mutableIntStateOf(0) }
+    var failoverMessage by remember { mutableStateOf<String?>(null) }
 
     fun hasMediaPermissions(): Boolean {
         val cam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -163,6 +185,31 @@ fun LiveLectureWebViewScreen(
             }
         }
         webViewRef = null
+    }
+
+    fun advanceToNextHost(automatic: Boolean) {
+        if (hostPool.size <= 1) return
+        val nextIdx = (activeHostIndex + 1) % hostPool.size
+        cleanupWebView()
+        activeHostIndex = nextIdx
+        reloadNonce += 1
+        val nextHost = hostPool[nextIdx]
+        failoverMessage = if (automatic) {
+            "${strings.autoFailoverNotice} $nextHost"
+        } else {
+            null
+        }
+    }
+
+    // 14-second auto-failover watchdog if a free server stalls before loading
+    LaunchedEffect(activeHost, reloadNonce, permissionsGranted, pageLoaded) {
+        if (!permissionsGranted || pageLoaded || hostPool.size <= 1) return@LaunchedEffect
+        if (autoFailoverCount >= hostPool.size - 1) return@LaunchedEffect
+        delay(14_000L)
+        if (!pageLoaded) {
+            autoFailoverCount += 1
+            advanceToNextHost(automatic = true)
+        }
     }
 
     fun cleanupAndLeave() {
@@ -260,7 +307,7 @@ fun LiveLectureWebViewScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${lecture.courseName} • $jitsiDisplayLabel • $activeHost",
+                                text = "${lecture.courseName} • $jitsiDisplayLabel • $activeHost (${activeHostIndex + 1}/${hostPool.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberSpark,
                                 maxLines = 1,
@@ -314,24 +361,43 @@ fun LiveLectureWebViewScreen(
                         )
                     }
 
-                    if (fallbackHost != primaryHost) {
+                    if (hostPool.size > 1) {
                         OutlinedButton(
                             onClick = {
-                                cleanupWebView()
-                                activeHost = if (activeHost == primaryHost) fallbackHost else primaryHost
-                                reloadNonce += 1
+                                autoFailoverCount = 0
+                                advanceToNextHost(automatic = false)
                             },
                             border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f)),
                             modifier = Modifier.testTag("switch_backup_jitsi_server_button")
                         ) {
-                            Icon(Icons.Default.Autorenew, contentDescription = null, tint = GoldGlow, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = GoldGlow, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = strings.switchBackupServerAction,
+                                text = "${strings.nextServerAction} (${activeHostIndex + 1}/${hostPool.size})",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://$activeHost/$safeRoom"))
+                                )
+                            }
+                        },
+                        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
+                        modifier = Modifier.testTag("open_live_in_browser_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = strings.openExternallyAction,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
                     }
 
                     if (isHost) {
@@ -357,7 +423,7 @@ fun LiveLectureWebViewScreen(
             }
         }
 
-        if (showNoticeBanner) {
+        if (showNoticeBanner || !failoverMessage.isNullOrBlank()) {
             Surface(
                 color = Color(0xFF1A1F38),
                 shape = RoundedCornerShape(12.dp),
@@ -375,16 +441,19 @@ fun LiveLectureWebViewScreen(
                 ) {
                     Icon(Icons.Default.Info, contentDescription = null, tint = AmberSpark, modifier = Modifier.size(18.dp))
                     Text(
-                        text = if (isHost) strings.jitsiWaitingHostNote else strings.jitsiWaitingStudentNote,
+                        text = failoverMessage ?: if (isHost) strings.jitsiWaitingHostNote else strings.jitsiWaitingStudentNote,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
-                        onClick = { showNoticeBanner = false },
+                        onClick = {
+                            showNoticeBanner = false
+                            failoverMessage = null
+                        },
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Close, contentDescription = strings.cancelAction, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -454,6 +523,44 @@ fun LiveLectureWebViewScreen(
                                 ): Boolean {
                                     val host = request?.url?.host?.lowercase().orEmpty()
                                     return !isAllowedJitsiHost(host)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!url.isNullOrBlank() && url != "about:blank") {
+                                        pageLoaded = true
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true &&
+                                        !pageLoaded &&
+                                        autoFailoverCount < hostPool.size - 1
+                                    ) {
+                                        autoFailoverCount += 1
+                                        view?.post { advanceToNextHost(automatic = true) }
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    if (request?.isForMainFrame == true &&
+                                        (errorResponse?.statusCode ?: 200) >= 500 &&
+                                        !pageLoaded &&
+                                        autoFailoverCount < hostPool.size - 1
+                                    ) {
+                                        autoFailoverCount += 1
+                                        view?.post { advanceToNextHost(automatic = true) }
+                                    }
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {

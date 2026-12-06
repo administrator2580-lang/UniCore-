@@ -3,6 +3,7 @@ package com.example.data.cache
 import android.content.Context
 import android.util.LruCache
 import com.example.data.model.SystemSettings
+import com.example.security.FirestoreQuotaTracker
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
@@ -18,8 +19,12 @@ object UniCoreCacheManager {
     private const val FIRESTORE_CACHE_SIZE_BYTES = 100L * 1024L * 1024L // 100 MB persistent local cache
     private const val COURSE_CACHE_MAX_BYTES = 80L * 1024L * 1024L // 80 MB LRU disk cap
     private const val QUIZ_IMAGE_CACHE_MAX_BYTES = 25L * 1024L * 1024L // 25 MB LRU disk cap
+    private const val SETTINGS_TTL_MILLIS = 15L * 60L * 1000L // 15 minutes
+    private const val QUIZ_IMAGE_TTL_MILLIS = 24L * 60L * 60L * 1000L // 24 hours
+    private const val FILE_CACHE_MAX_AGE_MILLIS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SETTINGS_PREFS = "unicore_settings_snapshot_v1"
     private const val KEY_SETTINGS_JSON = "global_settings_json"
+    private const val KEY_SETTINGS_SAVED_AT = "global_settings_saved_at"
 
     private val configuredInstances = ConcurrentHashMap.newKeySet<Int>()
 
@@ -89,7 +94,10 @@ object UniCoreCacheManager {
     ): ByteArray? {
         if (quizId.isBlank()) return null
         val cacheKey = "${quizId}_$versionTag"
-        quizMemoryCache.get(cacheKey)?.let { return it }
+        quizMemoryCache.get(cacheKey)?.let {
+            FirestoreQuotaTracker.recordCacheHit()
+            return it
+        }
 
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -97,9 +105,15 @@ object UniCoreCacheManager {
                 val file = File(dir, "quiz_${cacheKey}.img")
                 if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return@runCatching null
                 if (file.exists() && file.length() > 0L) {
+                    val age = System.currentTimeMillis() - file.lastModified()
+                    if (age > QUIZ_IMAGE_TTL_MILLIS) {
+                        file.delete()
+                        return@runCatching null
+                    }
                     file.setLastModified(System.currentTimeMillis())
                     val bytes = file.readBytes()
                     quizMemoryCache.put(cacheKey, bytes)
+                    FirestoreQuotaTracker.recordCacheHit()
                     bytes
                 } else {
                     null
@@ -187,15 +201,21 @@ object UniCoreCacheManager {
                 .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_SETTINGS_JSON, obj.toString())
+                .putLong(KEY_SETTINGS_SAVED_AT, System.currentTimeMillis())
                 .apply()
         }
     }
 
     fun loadSystemSettingsSnapshot(context: Context): SystemSettings? {
         return runCatching {
-            val raw = context.applicationContext
+            val prefs = context.applicationContext
                 .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_SETTINGS_JSON, null)
+            val savedAt = prefs.getLong(KEY_SETTINGS_SAVED_AT, 0L)
+            if (savedAt > 0L && (System.currentTimeMillis() - savedAt) > SETTINGS_TTL_MILLIS) {
+                prefs.edit().remove(KEY_SETTINGS_JSON).remove(KEY_SETTINGS_SAVED_AT).apply()
+                return null
+            }
+            val raw = prefs.getString(KEY_SETTINGS_JSON, null)
                 ?: return null
             val obj = JSONObject(raw)
             val placements = mutableListOf<String>()
@@ -205,6 +225,7 @@ object UniCoreCacheManager {
                     arr.optString(i)?.takeIf { it.isNotBlank() }?.let { placements.add(it) }
                 }
             }
+            FirestoreQuotaTracker.recordCacheHit()
             SystemSettings(
                 id = "global",
                 dailyAiLimitPerUser = obj.optLong("dailyAiLimitPerUser", 20L),
@@ -236,11 +257,20 @@ object UniCoreCacheManager {
         excludePrefix: String? = null
     ) {
         if (!dir.exists() || !dir.isDirectory) return
+        val now = System.currentTimeMillis()
         val candidates = dir.listFiles()
             ?.filter { f ->
                 f.isFile &&
                     !f.name.endsWith(".tmp") &&
                     (excludePrefix == null || !f.name.startsWith(excludePrefix))
+            }
+            ?.filter { f ->
+                if (now - f.lastModified() > FILE_CACHE_MAX_AGE_MILLIS) {
+                    f.delete()
+                    false
+                } else {
+                    true
+                }
             }
             ?.sortedBy { it.lastModified() }
             .orEmpty()

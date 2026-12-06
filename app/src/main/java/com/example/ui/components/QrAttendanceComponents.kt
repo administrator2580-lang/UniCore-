@@ -129,12 +129,12 @@ fun HostAttendanceQrDialog(
     val s = LocalAppStrings.current
     val isActive = session.status == "active"
     var secondsLeft by remember(session.id, session.tokenSeq, session.activeToken) {
-        mutableIntStateOf(15)
+        mutableIntStateOf(20)
     }
 
     LaunchedEffect(session.id, session.status, session.tokenSeq) {
         if (!isActive) return@LaunchedEffect
-        secondsLeft = 15
+        secondsLeft = 20
         while (secondsLeft > 0) {
             delay(1000L)
             secondsLeft--
@@ -237,7 +237,7 @@ fun HostAttendanceQrDialog(
                                 )
                             }
                             LinearProgressIndicator(
-                                progress = { (secondsLeft / 15f).coerceIn(0f, 1f) },
+                                progress = { (secondsLeft / 20f).coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth(0.75f)
                                     .height(6.dp)

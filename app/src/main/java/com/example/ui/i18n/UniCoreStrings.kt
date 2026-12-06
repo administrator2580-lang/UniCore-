@@ -628,6 +628,47 @@ Wishing you continued success 🎓✨"""
         } else {
             "Data refreshed from server and stale caches cleared."
         }
+
+    val openDiagnosticsAction: String
+        get() = if (language == AppLanguage.ARABIC) "فحص الجاهزية ووضع الاختبار (Test Mode)" else "Diagnostics & Test Mode"
+    val diagnosticsTitle: String
+        get() = if (language == AppLanguage.ARABIC) "فحص جاهزية التطبيق (1,000 مستخدم)" else "App Readiness & Diagnostics (1,000 Users)"
+    val diagnosticsSubtitle: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "فحص مجاني 100% لصلاحيات الأمان، عداد قراءات الجلسة، وسيرفرات البث المجانية والـ QR."
+        } else {
+            "100% free probes for Firestore security rules, session quota reads, free Jitsi hosts & QR clock."
+        }
+    val securityCheckTab: String
+        get() = if (language == AppLanguage.ARABIC) "فحص الأمان" else "Security Check"
+    val quotaMonitorTab: String
+        get() = if (language == AppLanguage.ARABIC) "عداد الجلسة" else "Session Counter"
+    val jitsiQrTab: String
+        get() = if (language == AppLanguage.ARABIC) "البث والـ QR" else "Jitsi & QR"
+    val runSecurityCheckBtn: String
+        get() = if (language == AppLanguage.ARABIC) "تشغيل فحص الصلاحيات والأمان" else "Run Security & Isolation Check"
+    val runJitsiQrProbeBtn: String
+        get() = if (language == AppLanguage.ARABIC) "فحص سيرفرات Jitsi والـ QR" else "Probe Jitsi Hosts & QR Clock"
+    val securitySecuredBadge: String
+        get() = if (language == AppLanguage.ARABIC) "مؤمّن" else "Secured"
+    val securityVulnBadge: String
+        get() = if (language == AppLanguage.ARABIC) "ثغرة مكتشفة" else "Vulnerability Detected"
+    val testModeHudToggle: String
+        get() = if (language == AppLanguage.ARABIC) "إظهار شريط عداد القراءات العائم (Test Mode)" else "Show Floating Session Counter (Test Mode)"
+    val resetCountersAction: String
+        get() = if (language == AppLanguage.ARABIC) "تصفير العداد" else "Reset Counters"
+    val applyBestServerAction: String
+        get() = if (language == AppLanguage.ARABIC) "اعتماد الأفضل للبث" else "Apply Best Server"
+    val nextServerAction: String
+        get() = if (language == AppLanguage.ARABIC) "السيرفر التالي" else "Next Server"
+    val autoFailoverNotice: String
+        get() = if (language == AppLanguage.ARABIC) "تأخر السيرفر الحالي، تم التحويل تلقائياً إلى:" else "Current server stalled — auto-switched to:"
+    val jitsiHostOpenBadge: String
+        get() = if (language == AppLanguage.ARABIC) "يعمل ومفتوح" else "Open & Ready"
+    val jitsiHostModeratorBadge: String
+        get() = if (language == AppLanguage.ARABIC) "يطلب مشرف (Moderator)" else "Moderator Login"
+    val jitsiHostDownBadge: String
+        get() = if (language == AppLanguage.ARABIC) "متوقف / بطيء" else "Down / Timeout"
 }
 
 @Immutable
@@ -1005,7 +1046,7 @@ object EnglishStrings : UniCoreStrings {
     override val scanAttendanceQrAction = "Scan Attendance QR"
     override val attendanceSessionTitle = "Smart QR Attendance"
     override val attendanceQrCodeDesc = "Dynamic Attendance QR Code"
-    override val qrAutoRotateNote = "Auto-rotates every 15s"
+    override val qrAutoRotateNote = "Auto-rotates every 20s"
     override val refreshQrAction = "Rotate Now"
     override val attendeesCountLabel = "Attendees"
     override val manualCheckInAction = "Manual Check-in"
@@ -1403,7 +1444,7 @@ object ArabicStrings : UniCoreStrings {
     override val scanAttendanceQrAction = "مسح كود الحضور"
     override val attendanceSessionTitle = "تسجيل الحضور الذكي (QR)"
     override val attendanceQrCodeDesc = "كود الحضور المتغير"
-    override val qrAutoRotateNote = "يتجدد تلقائياً كل ١٥ ثانية"
+    override val qrAutoRotateNote = "يتجدد تلقائياً كل ٢٠ ثانية"
     override val refreshQrAction = "تجديد الكود الآن"
     override val attendeesCountLabel = "عدد الحضور"
     override val manualCheckInAction = "تسجيل يدوي"

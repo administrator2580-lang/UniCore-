@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Ban,
   BellRing,
   CheckCircle2,
@@ -99,6 +100,7 @@ export default function AccountConsoleView({
   onOpenPlacementModal,
   onForceRefreshCache = null,
   isRefreshingCache = false,
+  onOpenDiagnostics = null,
   departments = [],
   academicSections = [],
   courses = [],
@@ -940,6 +942,25 @@ export default function AccountConsoleView({
               ))}
             </div>
           )}
+        </div>
+      ) : null}
+
+      {/* Super Admin Diagnostics & 1,000-User Readiness (SUPER_ADMIN ONLY) */}
+      {userRole === 'SUPER_ADMIN' && onOpenDiagnostics ? (
+        <div className="m3-card" style={{ borderColor: 'color-mix(in srgb, var(--gold) 45%, transparent)' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div className="row-gap">
+              <Activity size={20} style={{ color: 'var(--gold)' }} />
+              <div>
+                <h3 style={{ margin: 0 }}>{strings.diagnosticsTitle}</h3>
+                <div className="muted" style={{ fontSize: '0.82rem' }}>{strings.diagnosticsSubtitle}</div>
+              </div>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={() => onOpenDiagnostics()}>
+              <Activity size={15} />
+              <span>{strings.openDiagnosticsAction}</span>
+            </button>
+          </div>
         </div>
       ) : null}
 

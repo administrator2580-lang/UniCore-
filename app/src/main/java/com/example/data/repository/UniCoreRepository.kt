@@ -37,6 +37,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
 import com.example.data.model.archiveMonthPair
+import com.example.security.FirestoreQuotaTracker
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
@@ -49,10 +50,13 @@ import com.example.util.XlsxHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import android.util.Base64
@@ -66,13 +70,19 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class UniCoreRepository(
     private val db: FirebaseFirestore,
@@ -89,6 +99,7 @@ class UniCoreRepository(
         const val MAX_INLINE_COURSE_FILE_BYTES = 2_097_152L // 2 MB Spark-plan chunk limit
         private const val CHUNK_RAW_BYTES = 512 * 1024 // 512 KB raw -> ~683 KB Base64 (< 750 KB rule)
         private const val FAST_SESSION_PREFS = "unicore_fast_session"
+        private const val HEARTBEAT_COOLDOWN_MS = 30 * 60 * 1000L // 30 minutes
 
         fun getCachedUserRole(context: Context, uid: String): UserRole? {
             if (uid.isBlank()) return null
@@ -97,6 +108,44 @@ class UniCoreRepository(
                 .getString("role_$uid", null)
                 ?: return null
             return UserRole.entries.firstOrNull { it.name == raw }
+        }
+    }
+
+    private val lastHeartbeatWriteMs = ConcurrentHashMap<String, Long>()
+
+    private fun countBillableChanges(snap: QuerySnapshot): Int =
+        snap.documentChanges.count {
+            it.type == DocumentChange.Type.ADDED || it.type == DocumentChange.Type.MODIFIED
+        }
+
+    suspend fun probeServerClockOffset(): Result<Long> = withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL("https://www.googleapis.com/generate_204").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                useCaches = false
+            }
+            try {
+                conn.connect()
+                val dateHeader = conn.getHeaderField("Date")
+                if (!dateHeader.isNullOrBlank()) {
+                    val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                    val serverMs = fmt.parse(dateHeader)?.time
+                    if (serverMs != null && serverMs > 0L) {
+                        val offset = serverMs - System.currentTimeMillis()
+                        FirestoreQuotaTracker.updateServerClockOffset(offset)
+                        return@withContext Result.success(offset)
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            Result.success(FirestoreQuotaTracker.snapshot.value.serverClockOffsetMs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -156,6 +205,9 @@ class UniCoreRepository(
             val hasAdminDoc = snapshot.hasAdminDoc
             val hasDoctorDoc = snapshot.hasDoctorDoc
             val userSnap = snapshot.userSnap
+            if (userSnap != null) {
+                FirestoreQuotaTracker.recordRead("users", 1L, userSnap.metadata.isFromCache)
+            }
 
             val existingDocRole = UserRole.fromRaw(userSnap?.getString("role"))
             val resolvedRole = when {
@@ -177,6 +229,7 @@ class UniCoreRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         ).await()
+                        FirestoreQuotaTracker.recordWrite(1L)
                     }
                     val settingsRef = db.collection("system_settings").document("global")
                     if (!settingsRef.get().await().exists()) {
@@ -192,6 +245,7 @@ class UniCoreRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         ).await()
+                        FirestoreQuotaTracker.recordWrite(1L)
                     }
                     prefs?.edit()?.putBoolean("super_bootstrapped_$uid", true)?.apply()
                 }
@@ -204,6 +258,7 @@ class UniCoreRepository(
                 .ifBlank { "UniCore Learner" }
                 .let { if (it.length < 2) "Learner" else it }
 
+            val nowMs = System.currentTimeMillis()
             if (userSnap != null && !userSnap.exists()) {
                 val initialRole = if (isBootstrappedSuperAdmin) UserRole.SUPER_ADMIN.name else UserRole.STUDENT.name
                 val createPayload = mutableMapOf<String, Any>(
@@ -213,26 +268,46 @@ class UniCoreRepository(
                     "aiCallsToday" to 0L,
                     "writesToday" to 0L,
                     "quotaDayKey" to today,
-                    "lastActiveAtMillis" to System.currentTimeMillis(),
+                    "lastActiveAtMillis" to nowMs,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 userRef.set(createPayload).await()
+                FirestoreQuotaTracker.recordWrite(1L)
+                lastHeartbeatWriteMs[uid] = nowMs
+                prefs?.edit()?.putLong("last_active_sync_$uid", nowMs)?.apply()
             } else if (userSnap != null && userSnap.exists()) {
                 val existingDay = userSnap.getString("quotaDayKey") ?: ""
-                val updates = mutableMapOf<String, Any>(
-                    "lastActiveAtMillis" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+                val needsQuotaReset = existingDay != today
+                val needsRolePromo = isBootstrappedSuperAdmin && existingDocRole != UserRole.SUPER_ADMIN
+                val lastSyncedMs = maxOf(
+                    lastHeartbeatWriteMs[uid] ?: 0L,
+                    prefs?.getLong("last_active_sync_$uid", 0L) ?: 0L
                 )
-                if (existingDay != today) {
-                    updates["aiCallsToday"] = 0L
-                    updates["writesToday"] = 0L
-                    updates["quotaDayKey"] = today
+                val heartbeatDue = (nowMs - lastSyncedMs) >= HEARTBEAT_COOLDOWN_MS ||
+                    !userSnap.contains("lastActiveAtMillis")
+                if (needsQuotaReset || needsRolePromo || heartbeatDue) {
+                    val updates = mutableMapOf<String, Any>(
+                        "lastActiveAtMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (needsQuotaReset) {
+                        updates["aiCallsToday"] = 0L
+                        updates["writesToday"] = 0L
+                        updates["quotaDayKey"] = today
+                    }
+                    if (needsRolePromo) {
+                        updates["role"] = UserRole.SUPER_ADMIN.name
+                    }
+                    runCatching {
+                        userRef.update(updates).await()
+                        FirestoreQuotaTracker.recordWrite(1L)
+                        lastHeartbeatWriteMs[uid] = nowMs
+                        prefs?.edit()?.putLong("last_active_sync_$uid", nowMs)?.apply()
+                    }
+                } else {
+                    FirestoreQuotaTracker.recordSkippedHeartbeat()
                 }
-                if (isBootstrappedSuperAdmin && existingDocRole != UserRole.SUPER_ADMIN) {
-                    updates["role"] = UserRole.SUPER_ADMIN.name
-                }
-                runCatching { userRef.update(updates).await() }
             }
 
             // Store PII isolated in /users/{uid}/private/pii (skip lookup if already cached locally)
@@ -299,7 +374,12 @@ class UniCoreRepository(
         emitAll(
             db.collection("users").document(userId)
                 .snapshots()
-                .map { snap -> snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                .map { snap ->
+                    FirestoreQuotaTracker.recordRead("users", if (snap.exists()) 1L else 0L, snap.metadata.isFromCache)
+                    snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.GET, path, uid)
                     throw error
@@ -317,17 +397,22 @@ class UniCoreRepository(
         val path = "courses"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
+            isAdmin -> db.collection(path).limit(150)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(150)
             else -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(150)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(Course::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -343,17 +428,22 @@ class UniCoreRepository(
         val path = "quizzes"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
+            isAdmin -> db.collection(path).limit(100)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(100)
             else -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(Quiz::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -368,13 +458,16 @@ class UniCoreRepository(
         val uid = requireUserId()
         val path = "quiz_attempts"
         val query = if (isAdmin) {
-            db.collection(path)
+            db.collection(path).limit(120)
         } else {
-            db.collection(path).whereEqualTo("userId", uid)
+            db.collection(path).whereEqualTo("userId", uid).limit(120)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(QuizAttempt::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.updatedAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -391,8 +484,12 @@ class UniCoreRepository(
         val path = "users/$userId/files"
         emitAll(
             db.collection("users").document(userId).collection("files")
+                .limit(100)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot("user_files", snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(VerifiedFileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -651,6 +748,7 @@ class UniCoreRepository(
                 }
                 if (existingSha.equals(course.attachmentSha256, ignoreCase = true)) {
                     runCatching { targetFile.setLastModified(System.currentTimeMillis()) }
+                    FirestoreQuotaTracker.recordCacheHit(1L)
                     return Result.success(targetFile)
                 }
                 targetFile.delete()
@@ -661,6 +759,11 @@ class UniCoreRepository(
                 .collection("chunks")
                 .get()
                 .await()
+            FirestoreQuotaTracker.recordRead(
+                "courses_chunks",
+                chunkSnapshots.size().toLong(),
+                chunkSnapshots.metadata.isFromCache
+            )
 
             val orderedChunks = chunkSnapshots.documents
                 .mapNotNull { doc ->
@@ -914,10 +1017,12 @@ class UniCoreRepository(
             if (context != null) {
                 val cached = UniCoreCacheManager.getCachedQuizImage(context, quiz.id, versionTag)
                 if (cached != null && cached.isNotEmpty()) {
+                    FirestoreQuotaTracker.recordCacheHit(1L)
                     return Result.success(cached)
                 }
             }
             val snap = db.collection("quizzes").document(quiz.id).collection("assets").get().await()
+            FirestoreQuotaTracker.recordRead("quizzes_assets", snap.size().toLong(), snap.metadata.isFromCache)
             val ordered = snap.documents
                 .mapNotNull { doc ->
                     val idx = doc.getLong("chunkIndex") ?: doc.id.toLongOrNull() ?: return@mapNotNull null
@@ -1522,13 +1627,21 @@ class UniCoreRepository(
     }
 
     private suspend fun touchStudentLastActive(uid: String): Result<Unit> {
+        val nowMs = System.currentTimeMillis()
+        val prevMs = lastHeartbeatWriteMs[uid] ?: 0L
+        if (nowMs - prevMs < HEARTBEAT_COOLDOWN_MS) {
+            FirestoreQuotaTracker.recordSkippedHeartbeat()
+            return Result.success(Unit)
+        }
         return try {
             db.collection("users").document(uid).update(
                 mapOf(
-                    "lastActiveAtMillis" to System.currentTimeMillis(),
+                    "lastActiveAtMillis" to nowMs,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            lastHeartbeatWriteMs[uid] = nowMs
+            FirestoreQuotaTracker.recordWrite(1L)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1544,19 +1657,24 @@ class UniCoreRepository(
         val path = "assignments"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
+            isAdmin -> db.collection(path).limit(120)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("ownerUid", "ALL")
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(120)
             else -> db.collection(path)
                 .whereEqualTo("ownerUid", "ALL")
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(120)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AssignmentItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .filter { isAdmin || it.published }
                         .sortedBy { if (it.dueAtMillis > 0L) it.dueAtMillis else Long.MAX_VALUE }
@@ -1572,13 +1690,16 @@ class UniCoreRepository(
         val uid = requireUserId()
         val path = "assignment_submissions"
         val query = if (isStaff) {
-            db.collection(path)
+            db.collection(path).limit(120)
         } else {
-            db.collection(path).whereEqualTo("userId", uid)
+            db.collection(path).whereEqualTo("userId", uid).limit(120)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AssignmentSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.updatedAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -1831,17 +1952,22 @@ class UniCoreRepository(
         val path = "schedule_items"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
+            isAdmin -> db.collection(path).limit(150)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(150)
             else -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(150)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(ScheduleItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(compareBy<ScheduleItem> { it.dayOfWeek }.thenBy { it.startTimeText })
                 }
@@ -2062,20 +2188,23 @@ class UniCoreRepository(
         }
     }
 
-    // --- Smart Dynamic 15s One-Time QR Attendance ---
+    // --- Smart Dynamic 20s One-Time QR Attendance (30s token TTL + 8s grace) ---
 
     fun observeAttendanceSessions(isStaff: Boolean, studentYear: String = ""): Flow<List<AttendanceSession>> = flow {
         val uid = requireUserId()
         val path = "attendance_sessions"
         val cleanYear = studentYear.trim()
         val query = when {
-            isStaff -> db.collection(path)
-            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear))
-            else -> db.collection(path).whereEqualTo("academicYear", "ALL")
+            isStaff -> db.collection(path).limit(100)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear)).limit(100)
+            else -> db.collection(path).whereEqualTo("academicYear", "ALL").limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AttendanceSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.startedAtMillis }
                 }
@@ -2095,8 +2224,12 @@ class UniCoreRepository(
         val path = "attendance_sessions/$sessionId/records"
         emitAll(
             db.collection("attendance_sessions").document(sessionId).collection("records")
+                .limit(150)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot("attendance_records", snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.checkInMillis }
                 }
@@ -2111,13 +2244,16 @@ class UniCoreRepository(
         val uid = requireUserId()
         val path = "records"
         val query = if (isStaff) {
-            db.collectionGroup(path)
+            db.collectionGroup(path).limit(100)
         } else {
-            db.collectionGroup(path).whereEqualTo("userId", uid)
+            db.collectionGroup(path).whereEqualTo("userId", uid).limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot("attendance_records", snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.checkInMillis }
                 }
@@ -2157,10 +2293,10 @@ class UniCoreRepository(
                 .take(60).ifBlank { "Lecturer" }.let { if (it.length < 2) "Lecturer" else it }
             val safeYear = sanitizeYearOrAll(academicYear)
             val safeSection = sectionName?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: "ALL"
-            val nowMs = System.currentTimeMillis()
+            val nowMs = FirestoreQuotaTracker.estimatedServerNowMillis()
             val dateKey = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(nowMs))
             val token = generateQrToken()
-            val expiresAt = nowMs + 20_000L
+            val expiresAt = nowMs + 30_000L
 
             val safeSectionKey = ArabicNormalizer.normalizeSectionKey(safeSection)
             val docRef = db.collection("attendance_sessions").document()
@@ -2190,6 +2326,7 @@ class UniCoreRepository(
             if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
 
             docRef.set(payload).await()
+            FirestoreQuotaTracker.recordWrite(1L)
             incrementDailyCounter(uid, isAi = false)
             governance.logAuditEvent(
                 action = "ATTENDANCE_SESSION_STARTED",
@@ -2232,10 +2369,10 @@ class UniCoreRepository(
         val docPath = "attendance_sessions/${session.id}"
         return try {
             requireUserId()
-            val nowMs = System.currentTimeMillis()
+            val nowMs = FirestoreQuotaTracker.estimatedServerNowMillis()
             val newToken = generateQrToken()
             val newSeq = session.tokenSeq + 1L
-            val newExpires = nowMs + 20_000L
+            val newExpires = nowMs + 30_000L
             val updates = mutableMapOf<String, Any>(
                 "previousToken" to session.activeToken,
                 "activeToken" to newToken,
@@ -2244,6 +2381,7 @@ class UniCoreRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("attendance_sessions").document(session.id).update(updates).await()
+            FirestoreQuotaTracker.recordWrite(1L)
             Result.success(
                 session.copy(
                     previousToken = session.activeToken,
@@ -2312,6 +2450,7 @@ class UniCoreRepository(
         return try {
             val sessionRef = db.collection("attendance_sessions").document(parsed.sessionId)
             val sessionSnap = sessionRef.get(Source.SERVER).await()
+            FirestoreQuotaTracker.recordRead("attendance_sessions", 1L, sessionSnap.metadata.isFromCache)
             if (!sessionSnap.exists()) {
                 return Result.failure(UserValidationException("جلسة الحضور غير موجودة أو تم حذفها."))
             }
@@ -2327,14 +2466,17 @@ class UniCoreRepository(
                     )
                 )
             }
-            val nowMs = System.currentTimeMillis()
+            val nowMs = FirestoreQuotaTracker.estimatedServerNowMillis()
             val tokenMatched = parsed.token == session.activeToken ||
                 (!session.previousToken.isNullOrBlank() && parsed.token == session.previousToken)
-            if (!tokenMatched || nowMs > session.tokenExpiresAtMillis + 5_000L) {
+            if (!tokenMatched || nowMs > session.tokenExpiresAtMillis + 8_000L) {
                 return Result.failure(UserValidationException("انتهت صلاحية رمز QR المتجدد. امسح الرمز الحالي المعروض على الشاشة."))
             }
             val recordRef = sessionRef.collection("records").document(uid)
             val existingRecord = runCatching { recordRef.get(Source.SERVER).await() }.getOrNull()
+            if (existingRecord != null) {
+                FirestoreQuotaTracker.recordRead("attendance_records", 1L, existingRecord.metadata.isFromCache)
+            }
             if (existingRecord != null && existingRecord.exists()) {
                 return Result.failure(UserValidationException("تم تسجيل حضورك بالفعل في هذه الجلسة."))
             }
@@ -2379,6 +2521,7 @@ class UniCoreRepository(
             if (!cleanDept.isNullOrBlank()) recordPayload["departmentName"] = cleanDept
             batch.set(recordRef, recordPayload)
             batch.commit().await()
+            FirestoreQuotaTracker.recordWrite(2L)
 
             runCatching { touchStudentLastActive(uid) }
             Result.success(
@@ -2524,13 +2667,16 @@ class UniCoreRepository(
         val path = "lectures"
         val cleanYear = studentYear.trim()
         val query = when {
-            isStaff -> db.collection(path)
-            cleanYear.isNotBlank() -> db.collection(path).whereIn("year", listOf("ALL", cleanYear))
-            else -> db.collection(path).whereEqualTo("year", "ALL")
+            isStaff -> db.collection(path).limit(100)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("year", listOf("ALL", cleanYear)).limit(100)
+            else -> db.collection(path).whereEqualTo("year", "ALL").limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(Lecture::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .filter { isStaff || it.published }
                         .sortedWith(
@@ -2549,13 +2695,16 @@ class UniCoreRepository(
         val uid = requireUserId()
         val path = "attendance"
         val query = if (isStaff) {
-            db.collectionGroup(path)
+            db.collectionGroup(path).limit(100)
         } else {
-            db.collectionGroup(path).whereEqualTo("userId", uid)
+            db.collectionGroup(path).whereEqualTo("userId", uid).limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot("lecture_attendance", snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(LectureAttendance::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.joinedAtMillis }
                 }
@@ -2809,17 +2958,22 @@ class UniCoreRepository(
         val path = "instructions"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
+            isAdmin -> db.collection(path).limit(80)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(80)
             else -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(80)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(InstructionNotice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(
                             compareByDescending<InstructionNotice> { it.priority == InstructionPriority.PINNED.name }
@@ -2928,13 +3082,16 @@ class UniCoreRepository(
             return@flow
         }
         val query = if (isAdmin) {
-            db.collection(path)
+            db.collection(path).limit(100)
         } else {
-            db.collection(path).whereEqualTo("academicYear", cleanYear)
+            db.collection(path).whereEqualTo("academicYear", cleanYear).limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(SectionMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(
                             compareByDescending<SectionMessage> { it.pinned }
@@ -3059,6 +3216,7 @@ class UniCoreRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            FirestoreQuotaTracker.recordWrite(1L)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3070,56 +3228,107 @@ class UniCoreRepository(
 
     suspend fun forceRefreshServerCache(isStaff: Boolean, studentYear: String): Result<Unit> {
         return try {
-            requireUserId()
+            val uid = requireUserId()
             val cleanYear = studentYear.trim()
+            var totalReads = 0L
             coroutineScope {
-                val tasks = mutableListOf(
-                    async { db.collection("system_settings").document("global").get(Source.SERVER).await() },
-                    async { db.collection("departments").get(Source.SERVER).await() },
-                    async { db.collection("academic_sections").get(Source.SERVER).await() }
+                val docTasks = listOf(
+                    async { db.collection("system_settings").document("global").get(Source.SERVER).await() }
+                )
+                val queryTasks = mutableListOf(
+                    async { db.collection("departments").limit(50).get(Source.SERVER).await() },
+                    async { db.collection("academic_sections").limit(80).get(Source.SERVER).await() }
                 )
                 if (isStaff) {
-                    tasks.add(async { db.collection("courses").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("schedule_items").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("lectures").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("quizzes").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("attendance_sessions").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("instructions").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("drive_folders").get(Source.SERVER).await() })
-                    tasks.add(async { db.collection("challenge_questions").get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("courses").limit(150).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("schedule_items").limit(150).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("lectures").limit(100).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("quizzes").limit(100).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("attendance_sessions").limit(100).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("instructions").limit(80).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("drive_folders").limit(100).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("challenge_questions").limit(150).get(Source.SERVER).await() })
+                    queryTasks.add(async { db.collection("leaderboard_entries").limit(150).get(Source.SERVER).await() })
                 } else if (cleanYear.isNotBlank()) {
-                    tasks.add(async {
+                    queryTasks.add(async {
                         db.collection("courses").whereEqualTo("published", true)
-                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).limit(150).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
+                    queryTasks.add(async {
                         db.collection("schedule_items").whereEqualTo("published", true)
-                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).limit(150).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
-                        db.collection("lectures").whereIn("year", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    queryTasks.add(async {
+                        db.collection("lectures").whereIn("year", listOf("ALL", cleanYear)).limit(100).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
+                    queryTasks.add(async {
                         db.collection("quizzes").whereEqualTo("published", true)
-                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).limit(100).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
-                        db.collection("attendance_sessions").whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    queryTasks.add(async {
+                        db.collection("attendance_sessions").whereIn("academicYear", listOf("ALL", cleanYear)).limit(100).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
+                    queryTasks.add(async {
                         db.collection("instructions").whereEqualTo("published", true)
-                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).limit(80).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
-                        db.collection("drive_folders").whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    queryTasks.add(async {
+                        db.collection("drive_folders").whereIn("academicYear", listOf("ALL", cleanYear)).limit(100).get(Source.SERVER).await()
                     })
-                    tasks.add(async {
+                    queryTasks.add(async {
                         db.collection("challenge_questions").whereEqualTo("published", true)
-                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).limit(150).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("leaderboard_entries").whereEqualTo("academicYear", cleanYear)
+                            .limit(100).get(Source.SERVER).await()
+                    })
+                } else {
+                    queryTasks.add(async {
+                        db.collection("courses").whereEqualTo("published", true)
+                            .whereEqualTo("academicYear", "ALL").limit(150).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("schedule_items").whereEqualTo("published", true)
+                            .whereEqualTo("academicYear", "ALL").limit(150).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("lectures").whereEqualTo("year", "ALL").limit(100).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("quizzes").whereEqualTo("published", true)
+                            .whereEqualTo("academicYear", "ALL").limit(100).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("attendance_sessions").whereEqualTo("academicYear", "ALL").limit(100).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("instructions").whereEqualTo("published", true)
+                            .whereEqualTo("academicYear", "ALL").limit(80).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("drive_folders").whereEqualTo("academicYear", "ALL").limit(100).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("challenge_questions").whereEqualTo("published", true)
+                            .whereEqualTo("academicYear", "ALL").limit(150).get(Source.SERVER).await()
+                    })
+                    queryTasks.add(async {
+                        db.collection("leaderboard_entries").whereEqualTo("userId", uid)
+                            .limit(10).get(Source.SERVER).await()
                     })
                 }
-                tasks.add(async { db.collection("leaderboard_entries").get(Source.SERVER).await() })
-                tasks.forEach { it.await() }
+                docTasks.forEach { d ->
+                    val snap = d.await()
+                    if (snap.exists()) totalReads += 1L
+                }
+                queryTasks.forEach { q ->
+                    val snap = q.await()
+                    totalReads += snap.size().toLong()
+                }
+            }
+            if (totalReads > 0L) {
+                FirestoreQuotaTracker.recordRead("force_refresh", totalReads, false)
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -3136,17 +3345,22 @@ class UniCoreRepository(
         val path = "challenge_questions"
         val cleanYear = studentYear.trim()
         val query = when {
-            isStaff -> db.collection(path)
+            isStaff -> db.collection(path).limit(150)
             cleanYear.isNotBlank() -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereIn("academicYear", listOf("ALL", cleanYear))
+                .limit(150)
             else -> db.collection(path)
                 .whereEqualTo("published", true)
                 .whereEqualTo("academicYear", "ALL")
+                .limit(150)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(ChallengeQuestion::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -3319,13 +3533,21 @@ class UniCoreRepository(
 
     // --- Challenge XP & Streak Leaderboard ---
 
-    fun observeLeaderboardEntries(): Flow<List<LeaderboardEntry>> = flow {
+    fun observeLeaderboardEntries(isStaff: Boolean = false, studentYear: String = ""): Flow<List<LeaderboardEntry>> = flow {
         val uid = requireUserId()
         val path = "leaderboard_entries"
+        val cleanYear = studentYear.trim()
+        val query: Query = when {
+            isStaff -> db.collection(path).limit(150)
+            cleanYear.isNotBlank() -> db.collection(path).whereEqualTo("academicYear", cleanYear).limit(100)
+            else -> db.collection(path).whereEqualTo("userId", uid).limit(10)
+        }
         emitAll(
-            db.collection(path)
-                .snapshots()
+            query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(LeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
@@ -3347,6 +3569,9 @@ class UniCoreRepository(
         val docRef = db.collection("leaderboard_entries").document(uid)
         return try {
             val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+            if (existingSnap != null) {
+                FirestoreQuotaTracker.recordRead("leaderboard_entries", 1L, existingSnap.metadata.isFromCache)
+            }
             val cleanName = InputValidator.sanitizeText(
                 userProfile.displayName.ifBlank { auth.currentUser?.displayName ?: "UniCore Student" }
             ).take(60).ifBlank { "Student" }.let { if (it.length < 2) "Student" else it }
@@ -3357,17 +3582,17 @@ class UniCoreRepository(
                 val safeInitXp = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
                     totalXp.coerceIn(0, 1_000_000)
                 } else {
-                    totalXp.coerceIn(0, 500)
+                    totalXp.coerceIn(0, 120)
                 }
                 val safeInitStreak = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
                     streakCount.coerceIn(0, 3650)
                 } else {
-                    streakCount.coerceIn(0, 10)
+                    streakCount.coerceIn(0, 5)
                 }
                 val safeInitRounds = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
                     roundsCompleted.coerceIn(0, 10_000)
                 } else {
-                    roundsCompleted.coerceIn(0, 5)
+                    roundsCompleted.coerceIn(0, 2)
                 }
                 val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
@@ -3391,6 +3616,7 @@ class UniCoreRepository(
                         ?: ArabicNormalizer.normalizeSectionKey(cleanSec)
                 }
                 docRef.set(payload).await()
+                FirestoreQuotaTracker.recordWrite(1L)
             } else {
                 val prevXp = (existingSnap.getLong("totalXp") ?: 0L).toInt().coerceAtLeast(0)
                 val prevStreak = (existingSnap.getLong("streakCount") ?: 0L).toInt().coerceAtLeast(0)
@@ -3400,10 +3626,17 @@ class UniCoreRepository(
                 val prevYear = existingSnap.getString("academicYear").orEmpty()
                 val prevSecKey = existingSnap.getString("sectionKey").orEmpty()
 
+                val nextRounds = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    roundsCompleted.coerceIn(0, 10_000)
+                } else {
+                    roundsCompleted.coerceIn(prevRounds, prevRounds + 1)
+                }
+                val nextRoundId = maxOf(lastRoundId, prevLastRound)
+                val maxDelta = if (nextRounds > prevRounds) 75 else 35
                 val nextXp = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
                     totalXp.coerceIn(0, 1_000_000)
                 } else {
-                    totalXp.coerceIn(prevXp, prevXp + 150)
+                    totalXp.coerceIn(prevXp, prevXp + maxDelta)
                 }
                 val nextStreak = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
                     streakCount.coerceIn(0, 3650)
@@ -3412,12 +3645,6 @@ class UniCoreRepository(
                 } else {
                     streakCount.coerceAtMost(prevStreak + 1)
                 }
-                val nextRounds = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
-                    roundsCompleted.coerceIn(0, 10_000)
-                } else {
-                    roundsCompleted.coerceIn(prevRounds, prevRounds + 1)
-                }
-                val nextRoundId = maxOf(lastRoundId, prevLastRound)
                 val targetYear = userProfile.academicYear?.trim().orEmpty()
                 val targetSec = userProfile.sectionName?.trim().orEmpty()
                 val targetSecKey = userProfile.sectionKey?.takeIf { it.isNotBlank() }
@@ -3449,6 +3676,7 @@ class UniCoreRepository(
                         patch["sectionKey"] = targetSecKey
                     }
                     docRef.update(patch).await()
+                    FirestoreQuotaTracker.recordWrite(1L)
                 }
             }
             Result.success(Unit)
@@ -3474,5 +3702,30 @@ class UniCoreRepository(
         if (exceptionToLog != null && auth.currentUser?.uid == uid) {
             handleFirestoreError(exceptionToLog, operationType, path)
         }
+    }
+
+    suspend fun runSuperAdminSecurityDiagnostics(context: Context): List<com.example.security.SecurityProbeItem> {
+        val uid = requireUserId()
+        val projectId = com.google.firebase.FirebaseApp.getInstance().options.projectId
+            ?: "gen-lang-client-0870704520"
+        val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+        return com.example.security.SuperAdminDiagnosticsEngine.runSecurityProbes(
+            db = db,
+            projectId = projectId,
+            databaseId = databaseId,
+            currentUid = uid
+        )
+    }
+
+    suspend fun runJitsiAndQrDiagnostics(
+        configuredPrimary: String,
+        configuredFallback: String
+    ): com.example.security.JitsiQrDiagnosticReport {
+        requireUserId()
+        return com.example.security.SuperAdminDiagnosticsEngine.probeJitsiPoolAndClock(
+            configuredPrimary = configuredPrimary,
+            configuredFallback = configuredFallback,
+            probeClockOffset = { probeServerClockOffset() }
+        )
     }
 }

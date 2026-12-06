@@ -1,10 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Info, LogOut, Radio, RefreshCw, RotateCcw, Server, ShieldCheck, Video, X } from 'lucide-react';
+import {
+  ExternalLink,
+  Info,
+  LogOut,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  ShieldCheck,
+  Video,
+  X
+} from 'lucide-react';
 import { validateJitsiDomain } from '../security/validators';
+
+export const FREE_JITSI_COMMUNITY_POOL = [
+  'meet.ffmuc.net',
+  'jitsi.riot.im',
+  'framatalk.org',
+  'meet.mayfirst.org',
+  'meet.jit.si'
+];
 
 const jitsiScriptPromises = new Map();
 
-function ensureJitsiExternalApiLoaded(domain = 'meet.jit.si') {
+function ensureJitsiExternalApiLoaded(domain = 'meet.ffmuc.net') {
   if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
   if (jitsiScriptPromises.has(domain)) return jitsiScriptPromises.get(domain);
 
@@ -45,19 +64,28 @@ export default function LiveLectureModal({
   const apiRef = useRef(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [useIframeFallback, setUseIframeFallback] = useState(false);
-  const [useBackupServer, setUseBackupServer] = useState(false);
+  const [activeHostIdx, setActiveHostIdx] = useState(0);
+  const [roomReady, setRoomReady] = useState(false);
+  const [autoFailoverCount, setAutoFailoverCount] = useState(0);
+  const [failoverBanner, setFailoverBanner] = useState('');
   const [showWaitingNotice, setShowWaitingNotice] = useState(true);
   const [restarting, setRestarting] = useState(false);
 
-  const primaryDomain = useMemo(
-    () => validateJitsiDomain(systemSettings?.jitsiDomain, false).value || 'meet.jit.si',
-    [systemSettings?.jitsiDomain]
-  );
-  const fallbackDomain = useMemo(
-    () => validateJitsiDomain(systemSettings?.jitsiFallbackDomain, false).value || 'meet.ffmuc.net',
-    [systemSettings?.jitsiFallbackDomain]
-  );
-  const activeDomain = useBackupServer && fallbackDomain ? fallbackDomain : primaryDomain;
+  const hostPool = useMemo(() => {
+    const primary = validateJitsiDomain(systemSettings?.jitsiDomain, false).value || 'meet.ffmuc.net';
+    const fallback = validateJitsiDomain(systemSettings?.jitsiFallbackDomain, false).value || 'meet.ffmuc.net';
+    return Array.from(
+      new Set([primary, fallback, ...FREE_JITSI_COMMUNITY_POOL].map((h) => String(h).trim().toLowerCase()).filter(Boolean))
+    );
+  }, [systemSettings?.jitsiDomain, systemSettings?.jitsiFallbackDomain]);
+
+  useEffect(() => {
+    setActiveHostIdx(0);
+    setAutoFailoverCount(0);
+    setFailoverBanner('');
+  }, [lecture?.id, hostPool]);
+
+  const activeDomain = hostPool[activeHostIdx % hostPool.length] || 'meet.ffmuc.net';
 
   const safeRoom = useMemo(() => {
     const raw = String(lecture?.roomName || lecture?.id || 'unicore-live')
@@ -82,7 +110,25 @@ export default function LiveLectureModal({
 
   useEffect(() => {
     setShowWaitingNotice(true);
+    setRoomReady(false);
   }, [safeRoom, activeDomain, reloadNonce]);
+
+  // 14s auto-failover across free community Jitsi hosts if loading stalls
+  useEffect(() => {
+    if (!lecture || roomReady || hostPool.length <= 1) return undefined;
+    if (autoFailoverCount >= hostPool.length - 1) return undefined;
+    const timer = setTimeout(() => {
+      if (!roomReady) {
+        const nextIdx = (activeHostIdx + 1) % hostPool.length;
+        const nextHost = hostPool[nextIdx];
+        setAutoFailoverCount((c) => c + 1);
+        setActiveHostIdx(nextIdx);
+        setReloadNonce((n) => n + 1);
+        setFailoverBanner(`${strings.autoFailoverNotice} ${nextHost}`);
+      }
+    }, 14000);
+    return () => clearTimeout(timer);
+  }, [lecture, roomReady, hostPool, activeHostIdx, autoFailoverCount, strings.autoFailoverNotice]);
 
   useEffect(() => {
     if (!lecture) return undefined;
@@ -130,8 +176,12 @@ export default function LiveLectureModal({
           }
         });
         apiRef.current = api;
+        setRoomReady(true);
         api.addListener('videoConferenceJoined', () => {
-          if (!cancelled) setShowWaitingNotice(false);
+          if (!cancelled) {
+            setRoomReady(true);
+            setShowWaitingNotice(false);
+          }
         });
         api.addListener('readyToClose', () => {
           if (!cancelled) onLeave?.();
@@ -173,7 +223,13 @@ export default function LiveLectureModal({
 
   const jitsiSrc = `https://${activeDomain}/${safeRoom}#${jitsiHash}`;
   const isHost = userRole !== 'STUDENT';
-  const hasBackupServer = Boolean(fallbackDomain && fallbackDomain !== primaryDomain);
+
+  const handleCycleServer = () => {
+    setAutoFailoverCount(0);
+    setFailoverBanner('');
+    setActiveHostIdx((prev) => (prev + 1) % hostPool.length);
+    setReloadNonce((n) => n + 1);
+  };
 
   const handleRestart = async () => {
     if (!onRestartRoom || restarting) return;
@@ -220,7 +276,8 @@ export default function LiveLectureModal({
                 lecture.courseName,
                 lecture.doctorName,
                 lecture.year !== 'ALL' ? lecture.year : null,
-                lecture.section && lecture.section !== 'ALL' ? lecture.section : null
+                lecture.section && lecture.section !== 'ALL' ? lecture.section : null,
+                `${activeDomain} (${(activeHostIdx % hostPool.length) + 1}/${hostPool.length})`
               ]
                 .filter(Boolean)
                 .join(' • ')}
@@ -246,21 +303,28 @@ export default function LiveLectureModal({
             <RefreshCw size={15} />
             <span>{strings.retryRoomAction}</span>
           </button>
-          {hasBackupServer ? (
+          {hostPool.length > 1 ? (
             <button
               type="button"
-              className={`btn ${useBackupServer ? 'btn-primary' : 'btn-outlined'}`}
+              className={`btn ${activeHostIdx > 0 ? 'btn-primary' : 'btn-outlined'}`}
               style={{ minHeight: '40px', padding: '6px 12px', borderRadius: '12px' }}
               title={activeDomain}
-              onClick={() => {
-                setUseBackupServer((prev) => !prev);
-                setReloadNonce((n) => n + 1);
-              }}
+              onClick={handleCycleServer}
             >
               <Server size={15} />
-              <span>{strings.switchBackupServerAction}</span>
+              <span>{`${strings.nextServerAction} (${(activeHostIdx % hostPool.length) + 1}/${hostPool.length})`}</span>
             </button>
           ) : null}
+          <a
+            href={`https://${activeDomain}/${safeRoom}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-outlined"
+            style={{ minHeight: '40px', padding: '6px 12px', borderRadius: '12px', color: '#FFFFFF', textDecoration: 'none' }}
+          >
+            <ExternalLink size={15} />
+            <span>{strings.openExternallyAction}</span>
+          </a>
           {canRestartRoom && onRestartRoom ? (
             <button
               type="button"
@@ -291,17 +355,20 @@ export default function LiveLectureModal({
         </div>
       </div>
 
-      {showWaitingNotice ? (
+      {(showWaitingNotice || failoverBanner) ? (
         <div className="live-waiting-banner">
           <div className="row-gap" style={{ flex: 1, minWidth: '220px' }}>
             <Info size={16} style={{ color: '#F59E0B', flexShrink: 0 }} />
-            <span>{isHost ? strings.jitsiWaitingHostNote : strings.jitsiWaitingStudentNote}</span>
+            <span>{failoverBanner || (isHost ? strings.jitsiWaitingHostNote : strings.jitsiWaitingStudentNote)}</span>
           </div>
           <button
             type="button"
             className="icon-btn"
             style={{ width: '32px', height: '32px', color: '#FDE68A' }}
-            onClick={() => setShowWaitingNotice(false)}
+            onClick={() => {
+              setShowWaitingNotice(false);
+              setFailoverBanner('');
+            }}
             aria-label={strings.cancelAction}
           >
             <X size={15} />
@@ -318,6 +385,7 @@ export default function LiveLectureModal({
             title={lecture.title || 'UniCore Live Lecture'}
             allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
             allowFullScreen
+            onLoad={() => setRoomReady(true)}
           />
         ) : (
           <div

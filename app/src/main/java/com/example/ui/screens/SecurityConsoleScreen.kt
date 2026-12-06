@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -138,6 +139,7 @@ fun SecurityConsoleScreen(
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
     onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>, String?, String?) -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -599,6 +601,51 @@ fun SecurityConsoleScreen(
                     onUnlinkRosterClaim = onUnlinkRosterClaim,
                     onDeleteRosterEntry = onDeleteRosterEntry
                 )
+            }
+        }
+
+        // Super Admin Readiness Diagnostics & Test Mode (SUPER_ADMIN only)
+        if (userRole == UserRole.SUPER_ADMIN) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("super_admin_diagnostics_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = strings.diagnosticsTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = strings.diagnosticsSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenDiagnostics,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_diagnostics_button")
+                        ) {
+                            Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(strings.openDiagnosticsAction)
+                        }
+                    }
+                }
             }
         }
 

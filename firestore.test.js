@@ -3760,10 +3760,18 @@ test("37. Leaderboard entries: active students can read rankings and safely sync
     })
   );
 
-  // Anti-cheat: Alice CANNOT jump XP by +1000 in a single update
+  // Anti-cheat: Alice CANNOT jump XP by +100 without advancing roundsCompleted, nor +1000
+  await assertFails(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 155,
+      updatedAtMillis: Date.now() + 50,
+      updatedAt: pastDate(5),
+    })
+  );
   await assertFails(
     aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
       totalXp: 1055,
+      updatedAtMillis: Date.now() + 50,
       updatedAt: pastDate(5),
     })
   );
@@ -3772,6 +3780,7 @@ test("37. Leaderboard entries: active students can read rankings and safely sync
   await assertFails(
     aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
       academicYear: "الفرقة الرابعة",
+      updatedAtMillis: Date.now() + 50,
       updatedAt: pastDate(5),
     })
   );
@@ -3780,6 +3789,7 @@ test("37. Leaderboard entries: active students can read rankings and safely sync
   await assertFails(
     bobDb.collection("leaderboard_entries").doc(STUDENT_A).update({
       totalXp: 60,
+      updatedAtMillis: Date.now() + 50,
       updatedAt: pastDate(5),
     })
   );
@@ -3799,9 +3809,60 @@ test("37. Leaderboard entries: active students can read rankings and safely sync
     })
   );
 
-  // Any active user can list leaderboard entries; only Super Admin can delete
-  await assertSucceeds(bobDb.collection("leaderboard_entries").get());
+  // Cross-year isolation: Bob (Year 2) CANNOT list unfiltered leaderboard or get Alice (Year 1),
+  // but CAN query Year 2 leaderboard; Super Admin can read all and delete
+  await assertFails(bobDb.collection("leaderboard_entries").get());
+  await assertFails(bobDb.collection("leaderboard_entries").doc(STUDENT_A).get());
+  await assertSucceeds(
+    bobDb.collection("leaderboard_entries").where("academicYear", "==", "الفرقة الثانية").limit(80).get()
+  );
+  await assertSucceeds(superDb.collection("leaderboard_entries").limit(80).get());
   await assertFails(aliceDb.collection("leaderboard_entries").doc(STUDENT_A).delete());
   await assertSucceeds(superDb.collection("leaderboard_entries").doc(STUDENT_A).delete());
+});
+
+test("38. Security hardening PoC: QR token TTL upper cap & challenge options[2..3] bounds", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+
+  // Reject oversized QR token expiration (> 60s ahead)
+  await assertFails(
+    superDb.collection("attendance_sessions").doc("att_long_ttl").set({
+      courseId: "course_cs101",
+      courseName: "Secure Software Engineering",
+      hostUid: SUPER_ADMIN_UID,
+      hostName: "Super Dave",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 1",
+      sessionDateKey: "2026-12-06",
+      startedAtMillis: Date.now(),
+      status: "active",
+      activeToken: "tok_long_0001",
+      previousToken: "",
+      tokenSeq: 1,
+      tokenExpiresAtMillis: Date.now() + 3600000,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Reject malformed 3rd/4th challenge option (e.g., empty string or integer injection)
+  await assertFails(
+    superDb.collection("challenge_questions").doc("cq_bad_opt").set({
+      courseId: "course_cs101",
+      courseTitle: "Secure Software Engineering",
+      academicYear: "الفرقة الأولى",
+      question: "Which option format is valid?",
+      options: ["Valid A", "Valid B", ""],
+      correctIdx: 0,
+      explanation: "Options must be non-empty strings.",
+      sourceType: "MANUAL",
+      published: true,
+      createdBy: SUPER_ADMIN_UID,
+      createdByName: "Super Dave",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
 });
 

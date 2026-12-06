@@ -225,6 +225,15 @@ export function parseScheduleRows(rawRows = []) {
   return out;
 }
 
+function neutralizeSpreadsheetCell(val) {
+  const s = String(val ?? '');
+  const trimmed = s.trimStart();
+  if (trimmed && ['=', '+', '-', '@', '\t', '\r'].includes(trimmed[0])) {
+    return `'${s}`;
+  }
+  return s;
+}
+
 function makeStyledCells(headers, rows) {
   const headerRow = headers.map((h) => ({
     value: String(h),
@@ -235,7 +244,7 @@ function makeStyledCells(headers, rows) {
   }));
   const bodyRows = rows.map((row) =>
     row.map((val) => ({
-      value: String(val ?? ''),
+      value: neutralizeSpreadsheetCell(val),
       type: String
     }))
   );

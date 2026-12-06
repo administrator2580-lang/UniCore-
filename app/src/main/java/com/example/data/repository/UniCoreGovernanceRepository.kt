@@ -21,6 +21,7 @@ import com.example.data.model.SystemSettings
 import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.security.FirestoreQuotaTracker
 import com.example.security.ImageAttachmentHelper
 import com.example.security.InputValidator
 import com.example.security.ProfanityFilter
@@ -31,11 +32,13 @@ import kotlinx.coroutines.flow.combine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +46,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 import java.util.UUID
@@ -54,6 +59,11 @@ class UniCoreGovernanceRepository(
 ) {
     private val emailRegex = Regex("^[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")
 
+    private fun countBillableChanges(snap: QuerySnapshot): Int =
+        snap.documentChanges.count {
+            it.type == DocumentChange.Type.ADDED || it.type == DocumentChange.Type.MODIFIED
+        }
+
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in before accessing governance endpoints.")
@@ -63,12 +73,18 @@ class UniCoreGovernanceRepository(
         val uid = requireUserId()
         val path = "system_settings/global"
         appContext?.let { ctx ->
-            UniCoreCacheManager.loadSystemSettingsSnapshot(ctx)?.let { emit(it) }
+            UniCoreCacheManager.loadSystemSettingsSnapshot(ctx)?.let {
+                FirestoreQuotaTracker.recordCacheHit(1L)
+                emit(it)
+            }
         }
         emitAll(
             db.collection("system_settings").document("global")
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordRead("system_settings", if (snap.exists()) 1L else 0L, snap.metadata.isFromCache)
                     val settings = snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         ?: SystemSettings()
                     appContext?.let { ctx -> UniCoreCacheManager.saveSystemSettingsSnapshot(ctx, settings) }
@@ -84,6 +100,7 @@ class UniCoreGovernanceRepository(
     suspend fun fetchPublicGlobalSettings(): SystemSettings? {
         return try {
             val snap = db.collection("system_settings").document("global").get().await()
+            FirestoreQuotaTracker.recordRead("system_settings", if (snap.exists()) 1L else 0L, snap.metadata.isFromCache)
             snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         } catch (e: CancellationException) {
             throw e
@@ -97,8 +114,12 @@ class UniCoreGovernanceRepository(
         val path = "users"
         emitAll(
             db.collection(path)
+                .limit(150)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(compareBy<UserProfile> { it.role }.thenBy { it.displayName.lowercase(Locale.ROOT) })
                 }
@@ -114,8 +135,12 @@ class UniCoreGovernanceRepository(
         val path = "role_invites"
         emitAll(
             db.collection(path)
+                .limit(100)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(RoleInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -131,8 +156,14 @@ class UniCoreGovernanceRepository(
         val path = "admins"
         emitAll(
             db.collection(path)
+                .limit(50)
                 .snapshots()
-                .map { snap -> snap.toObjects(AdminRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
+                    snap.toObjects(AdminRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
                     throw error
@@ -148,26 +179,40 @@ class UniCoreGovernanceRepository(
         val path = "notifications"
         val cleanYear = studentYear.trim()
         val notificationsFlow: Flow<List<UniNotification>> = if (isAdmin) {
-            db.collection(path).snapshots().map { snap ->
-                snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
+            db.collection(path).limit(100).snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
+                    snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
         } else {
             val sharedQuery = if (cleanYear.isNotBlank()) {
                 db.collection(path)
                     .whereEqualTo("targetUid", "ALL")
                     .whereIn("targetYear", listOf("ALL", cleanYear))
+                    .limit(60)
             } else {
                 db.collection(path)
                     .whereEqualTo("targetUid", "ALL")
                     .whereEqualTo("targetYear", "ALL")
+                    .limit(60)
             }
-            val sharedFlow = sharedQuery.snapshots().map { snap ->
-                snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
+            val sharedFlow = sharedQuery.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
+                    snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
             val personalFlow = db.collection(path)
                 .whereEqualTo("targetUid", uid)
+                .limit(40)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(UniNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
             combine(sharedFlow, personalFlow) { shared, personal ->
@@ -194,7 +239,12 @@ class UniCoreGovernanceRepository(
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(50)
                 .snapshots()
-                .map { snap -> snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
+                    snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.LIST, path, uid)
                     throw error
@@ -210,13 +260,16 @@ class UniCoreGovernanceRepository(
         val path = "drive_folders"
         val cleanYear = studentYear.trim()
         val query = when {
-            isAdmin -> db.collection(path)
-            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear))
-            else -> db.collection(path).whereEqualTo("academicYear", "ALL")
+            isAdmin -> db.collection(path).limit(100)
+            cleanYear.isNotBlank() -> db.collection(path).whereIn("academicYear", listOf("ALL", cleanYear)).limit(100)
+            else -> db.collection(path).whereEqualTo("academicYear", "ALL").limit(100)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(DriveFolderLink::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -232,8 +285,12 @@ class UniCoreGovernanceRepository(
         val path = "departments"
         emitAll(
             db.collection(path)
+                .limit(50)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AcademicDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
                 }
@@ -249,8 +306,12 @@ class UniCoreGovernanceRepository(
         val path = "academic_sections"
         emitAll(
             db.collection(path)
+                .limit(80)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(AcademicSection::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
                 }
@@ -266,21 +327,33 @@ class UniCoreGovernanceRepository(
         val path = "support_messages"
         val messagesFlow: Flow<List<SupportMessage>> = when (role) {
             UserRole.SUPER_ADMIN -> {
-                db.collection(path).snapshots().map { snap ->
-                    snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
+                db.collection(path).limit(100).snapshots()
+                    .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                    .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
+                    .map { snap ->
+                        FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
+                        snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
             }
             UserRole.ADMIN -> {
                 val studentTicketsFlow = db.collection(path)
                     .whereEqualTo("channel", SupportChannel.STUDENT_TO_ADMIN.name)
+                    .limit(80)
                     .snapshots()
+                    .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                    .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                     .map { snap ->
+                        FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                         snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }
                 val ownAdminTicketsFlow = db.collection(path)
                     .whereEqualTo("senderUid", uid)
+                    .limit(40)
                     .snapshots()
+                    .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                    .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                     .map { snap ->
+                        FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                         snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }
                 combine(studentTicketsFlow, ownAdminTicketsFlow) { studentList, ownList ->
@@ -290,8 +363,12 @@ class UniCoreGovernanceRepository(
             UserRole.DOCTOR, UserRole.STUDENT -> {
                 db.collection(path)
                     .whereEqualTo("senderUid", uid)
+                    .limit(60)
                     .snapshots()
+                    .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                    .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                     .map { snap ->
+                        FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                         snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }
             }
@@ -1386,10 +1463,14 @@ class UniCoreGovernanceRepository(
             db.collection("chat_rooms").document(safeRoomId).collection("messages")
                 .whereEqualTo("academicYear", cleanYear)
                 .whereEqualTo("sectionName", cleanSection)
+                .limit(80)
         }
         emitAll(
             query.snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot("chat_messages", snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     val items = snap.toObjects(
                         StudyChatMessage::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1732,8 +1813,12 @@ class UniCoreGovernanceRepository(
         val path = "student_roster"
         emitAll(
             db.collection(path)
+                .limit(150)
                 .snapshots()
+                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
+                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
                 .map { snap ->
+                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
                     snap.toObjects(StudentRosterEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.studentCode }
                 }

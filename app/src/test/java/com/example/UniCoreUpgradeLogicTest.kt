@@ -358,10 +358,11 @@ class UniCoreUpgradeLogicTest {
     fun cacheManager_pruneDirectoryLru_evictsOldestFilesWhilePreservingExcludedPrefix() {
         val tempDir = createTempDirectory("unicore_cache_test").toFile()
         try {
-            val oldest = File(tempDir, "course_old.pdf").apply { writeBytes(ByteArray(60)); setLastModified(1_000L) }
-            val middle = File(tempDir, "course_mid.pdf").apply { writeBytes(ByteArray(60)); setLastModified(2_000L) }
-            val newest = File(tempDir, "course_new.pdf").apply { writeBytes(ByteArray(60)); setLastModified(3_000L) }
-            val pinned = File(tempDir, "gdrive_keep.pdf").apply { writeBytes(ByteArray(100)); setLastModified(500L) }
+            val now = System.currentTimeMillis()
+            val oldest = File(tempDir, "course_old.pdf").apply { writeBytes(ByteArray(60)); setLastModified(now - 30_000L) }
+            val middle = File(tempDir, "course_mid.pdf").apply { writeBytes(ByteArray(60)); setLastModified(now - 20_000L) }
+            val newest = File(tempDir, "course_new.pdf").apply { writeBytes(ByteArray(60)); setLastModified(now - 10_000L) }
+            val pinned = File(tempDir, "gdrive_keep.pdf").apply { writeBytes(ByteArray(100)); setLastModified(now - 40_000L) }
 
             UniCoreCacheManager.pruneDirectoryLru(tempDir, maxBytes = 120L, excludePrefix = "gdrive_")
 

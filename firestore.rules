@@ -2018,7 +2018,8 @@ service cloud.firestore {
           'archiveReportName', 'attendanceCount',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidAttendanceSession(incoming()) && (
+        isValidAttendanceSession(incoming()) &&
+        (incoming().status != 'active' || incoming().tokenExpiresAtMillis <= request.time.toMillis() + 60000) && (
           isSuperAdmin() ||
           isAdmin() ||
           (isDoctor() && isDoctorScopedData(incoming()))
@@ -2026,6 +2027,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(sessionId) &&
         isValidAttendanceSession(incoming()) &&
+        (incoming().status != 'active' || incoming().tokenExpiresAtMillis <= request.time.toMillis() + 60000) &&
         incoming().hostUid == existing().hostUid &&
         incoming().courseId == existing().courseId &&
         incoming().createdAt == existing().createdAt &&
@@ -2119,6 +2121,8 @@ service cloud.firestore {
         data.options is list && data.options.size() >= 2 && data.options.size() <= 4 &&
         data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 180 &&
         data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 180 &&
+        (data.options.size() < 3 || (data.options[2] is string && data.options[2].size() >= 1 && data.options[2].size() <= 180)) &&
+        (data.options.size() < 4 || (data.options[3] is string && data.options[3].size() >= 1 && data.options[3].size() <= 180)) &&
         data.correctIdx is int && data.correctIdx >= 0 && data.correctIdx < data.options.size() &&
         data.explanation is string && data.explanation.size() >= 2 && data.explanation.size() <= 400 &&
         data.sourceType in ['MANUAL', 'AI_GENERATED'] &&
@@ -2196,7 +2200,16 @@ service cloud.firestore {
     }
 
     match /leaderboard_entries/{userId} {
-      allow get, list: if isSignedIn() && isActiveAccount();
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(userId) && (
+        isStaff() ||
+        userId == request.auth.uid ||
+        (existing() != null && userHasAcademicYear() && existing().academicYear == userAcademicYear())
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() ||
+        (userHasAcademicYear() && resource.data.academicYear == userAcademicYear()) ||
+        resource.data.userId == request.auth.uid
+      );
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(userId) &&
         incoming().userId == userId &&
@@ -2214,9 +2227,9 @@ service cloud.firestore {
           isSuperAdmin() || (
             isOwner(userId) &&
             incoming().role == 'STUDENT' &&
-            incoming().totalXp <= 500 &&
-            incoming().streakCount <= 10 &&
-            incoming().roundsCompleted <= 5
+            incoming().totalXp <= 120 &&
+            incoming().streakCount <= 5 &&
+            incoming().roundsCompleted <= 2
           )
         );
       allow update: if isSignedIn() && isActiveAccount() &&
@@ -2227,8 +2240,13 @@ service cloud.firestore {
           isSuperAdmin() || (
             isOwner(userId) &&
             incoming().role == existing().role &&
+            incoming().updatedAtMillis >= existing().updatedAtMillis &&
             incoming().totalXp >= existing().totalXp &&
-            incoming().totalXp <= existing().totalXp + 150 &&
+            (
+              incoming().roundsCompleted == existing().roundsCompleted
+                ? incoming().totalXp <= existing().totalXp + 35
+                : incoming().totalXp <= existing().totalXp + 75
+            ) &&
             (incoming().streakCount == 0 || incoming().streakCount <= existing().streakCount + 1) &&
             incoming().roundsCompleted >= existing().roundsCompleted &&
             incoming().roundsCompleted <= existing().roundsCompleted + 1 &&

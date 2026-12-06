@@ -720,6 +720,10 @@ class GoogleDriveSyncRepository(
         return runCatching {
             val indexFile = File(cacheRoot, INDEX_FILE_NAME)
             if (!indexFile.exists() || indexFile.length() <= 0L) return emptyList()
+            val ageMs = System.currentTimeMillis() - indexFile.lastModified()
+            if (ageMs > 15L * 60L * 1000L) {
+                return emptyList()
+            }
             val raw = indexFile.readText(Charsets.UTF_8)
             parseJsonFlatObjects(raw).mapNotNull { map ->
                 val fileId = map["fileId"].orEmpty()

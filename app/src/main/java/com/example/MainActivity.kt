@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
@@ -114,6 +115,8 @@ import com.example.security.RateLimiter
 import com.example.security.configureAppCheck
 import com.example.ui.components.HostAttendanceQrDialog
 import com.example.ui.components.StudentQrScannerDialog
+import com.example.ui.components.SuperAdminDiagnosticsDialog
+import com.example.ui.components.SuperAdminTestModeHud
 import com.example.ui.components.TopBarCircularIconButton
 import com.example.ui.components.UniCoreBrandEmblem
 import com.example.ui.components.initializeMobileAdsOnce
@@ -575,7 +578,13 @@ private fun UniCoreAuthenticatedShell(
     val challengeQuestionsState by viewModel.challengeQuestionsState.collectAsStateWithLifecycle()
     val leaderboardState by viewModel.leaderboardState.collectAsStateWithLifecycle()
     val aiChallengeGenState by viewModel.aiChallengeGenState.collectAsStateWithLifecycle()
+    val quotaTelemetry by viewModel.quotaTelemetryState.collectAsStateWithLifecycle()
+    val securityProbes by viewModel.securityProbes.collectAsStateWithLifecycle()
+    val isProbingSecurity by viewModel.isProbingSecurity.collectAsStateWithLifecycle()
+    val jitsiQrReport by viewModel.jitsiQrReport.collectAsStateWithLifecycle()
+    val isProbingJitsi by viewModel.isProbingJitsi.collectAsStateWithLifecycle()
     var showStudentQrScanner by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(userProfile?.banUntilMillis) {
@@ -733,6 +742,7 @@ private fun UniCoreAuthenticatedShell(
             (!p.placementCompleted || p.academicYear.isNullOrBlank() || p.sectionName.isNullOrBlank())
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
@@ -928,6 +938,28 @@ private fun UniCoreAuthenticatedShell(
                                             },
                                             modifier = Modifier.testTag("force_refresh_menu_item")
                                         )
+                                        if (userRole == UserRole.SUPER_ADMIN) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = strings.openDiagnosticsAction,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.BugReport,
+                                                        contentDescription = null,
+                                                        tint = GoldGlow
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    showDiagnosticsDialog = true
+                                                },
+                                                modifier = Modifier.testTag("menu_diagnostics_button")
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1410,6 +1442,7 @@ private fun UniCoreAuthenticatedShell(
                                     viewModel.deleteSupportMessage(msg.id)
                                 },
                                 onUpdateSettings = viewModel::updateSystemSettings,
+                                onOpenDiagnostics = { showDiagnosticsDialog = true },
                                 onSignOut = { signOut(credentialManager, scope) }
                             )
                         }
@@ -1417,6 +1450,23 @@ private fun UniCoreAuthenticatedShell(
                 }
             }
         }
+    }
+
+    if (userRole == UserRole.SUPER_ADMIN &&
+        quotaTelemetry.testModeEnabled &&
+        activeLiveLecture == null &&
+        !isTakingQuiz
+    ) {
+        SuperAdminTestModeHud(
+            telemetry = quotaTelemetry,
+            onOpenDiagnostics = { showDiagnosticsDialog = true },
+            onReset = viewModel::resetSessionQuotaStats,
+            onDisableHud = { viewModel.toggleTestMode(false) },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 86.dp)
+        )
+    }
     }
 
     val canOpenPlacement = userRole != UserRole.STUDENT ||
@@ -1543,6 +1593,24 @@ private fun UniCoreAuthenticatedShell(
                 viewModel.submitQrAttendanceScan(context, rawPayload)
             },
             onDismiss = { showStudentQrScanner = false }
+        )
+    }
+
+    if (userRole == UserRole.SUPER_ADMIN && showDiagnosticsDialog) {
+        SuperAdminDiagnosticsDialog(
+            securityProbes = securityProbes,
+            isProbingSecurity = isProbingSecurity,
+            quotaTelemetry = quotaTelemetry,
+            jitsiQrReport = jitsiQrReport,
+            isProbingJitsi = isProbingJitsi,
+            onRunSecurityCheck = { viewModel.runSecurityDiagnostics(context) },
+            onToggleTestMode = viewModel::toggleTestMode,
+            onResetCounters = viewModel::resetSessionQuotaStats,
+            onRunJitsiQrProbe = viewModel::runJitsiAndQrDiagnostics,
+            onApplyBestJitsiServer = { primary, fallback ->
+                viewModel.applyBestJitsiServer(primary, fallback)
+            },
+            onDismiss = { showDiagnosticsDialog = false }
         )
     }
 }
