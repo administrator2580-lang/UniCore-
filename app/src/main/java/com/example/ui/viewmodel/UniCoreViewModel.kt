@@ -16,14 +16,17 @@ import com.example.data.model.AssignmentItem
 import com.example.data.model.AssignmentSubmission
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
+import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AuditLog
 import com.example.data.model.AuditSeverity
+import com.example.data.model.ChallengeQuestion
 import com.example.data.model.Course
 import com.example.data.model.DriveFolderLink
 import com.example.data.model.DriveSyncedFile
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
+import com.example.data.model.LeaderboardEntry
 import com.example.data.model.Lecture
 import com.example.data.model.LectureAttendance
 import com.example.data.model.LectureStatus
@@ -104,6 +107,16 @@ sealed interface AiUiState {
     data class Success(val text: String, val usedSources: List<String> = emptyList()) : AiUiState
     data class PausedQuota(val reason: String) : AiUiState
     data class Error(val message: String) : AiUiState
+}
+
+sealed interface AiChallengeGenState {
+    data object Idle : AiChallengeGenState
+    data object Loading : AiChallengeGenState
+    data class Ready(
+        val courseId: String,
+        val drafts: List<AiTutorRepository.GeneratedChallengeDraft>
+    ) : AiChallengeGenState
+    data class Error(val message: String) : AiChallengeGenState
 }
 
 data class InAppFilePreview(
@@ -191,6 +204,12 @@ class UniCoreViewModel(
 
     private val _isRefreshingCache = MutableStateFlow(false)
     val isRefreshingCache: StateFlow<Boolean> = _isRefreshingCache.asStateFlow()
+
+    private val _aiChallengeGenState = MutableStateFlow<AiChallengeGenState>(AiChallengeGenState.Idle)
+    val aiChallengeGenState: StateFlow<AiChallengeGenState> = _aiChallengeGenState.asStateFlow()
+
+    private var activeAiChallengeJob: Job? = null
+    private var didAttemptLeaderboardBackfill = false
 
     private var lastSyncedFoldersSignature: String? = null
 
@@ -775,7 +794,53 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
+    val challengeQuestionsState: StateFlow<UiState<List<ChallengeQuestion>>> =
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+            Triple(active, role != UserRole.STUDENT, year)
+        }
+            .flatMapLatest { (active, isStaff, year) ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeChallengeQuestions(isStaff, year).asUiState("challenge_questions")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
+    val leaderboardState: StateFlow<UiState<List<LeaderboardEntry>>> =
+        isActiveSessionFlow
+            .flatMapLatest { active ->
+                if (!active) flowOf(UiState.Success(emptyList()))
+                else repository.observeLeaderboardEntries().asUiState("leaderboard_entries")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
+
     init {
+        // One-time backfill of local challenge XP/streak into public leaderboard for active students
+        viewModelScope.launch {
+            combine(isActiveSessionFlow, userProfile, _userRole) { active, profile, role ->
+                Triple(active, profile, role)
+            }.collect { (active, profile, role) ->
+                if (!didAttemptLeaderboardBackfill &&
+                    active &&
+                    role == UserRole.STUDENT &&
+                    profile != null &&
+                    profile.placementCompleted
+                ) {
+                    val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+                    if (prefs != null && prefs.funXp > 0) {
+                        didAttemptLeaderboardBackfill = true
+                        repository.syncMyLeaderboardEntry(
+                            userProfile = profile,
+                            totalXp = prefs.funXp,
+                            streakCount = prefs.funStreak,
+                            roundsCompleted = prefs.funRoundsCompleted,
+                            lastRoundId = prefs.funLastCompletedRoundId
+                        )
+                    } else if (prefs != null) {
+                        didAttemptLeaderboardBackfill = true
+                    }
+                }
+            }
+        }
+
         // Auto-exit active Jitsi room if doctor/admin/super_admin ends or removes the lecture
         viewModelScope.launch {
             lecturesState.collect { state ->
@@ -790,6 +855,206 @@ class UniCoreViewModel(
                         _activeLiveLecture.value = fresh
                     }
                 }
+            }
+        }
+    }
+
+    fun startOrSyncFunRound(roundId: Long, questionIds: List<String>, resetSeen: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
+        }
+    }
+
+    fun recordFunAnswerAndSync(
+        roundId: Long,
+        questionId: String,
+        isCorrect: Boolean,
+        totalQuestionsInRound: Int,
+        newAnsweredCount: Int,
+        newCorrectCount: Int
+    ) {
+        viewModelScope.launch {
+            prefsRepository.recordFunAnswer(
+                roundId = roundId,
+                questionId = questionId,
+                isCorrect = isCorrect,
+                totalQuestionsInRound = totalQuestionsInRound,
+                newAnsweredCount = newAnsweredCount,
+                newCorrectCount = newCorrectCount
+            )
+            if (_userRole.value == UserRole.STUDENT) {
+                val profile = userProfile.value
+                val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+                if (profile != null && prefs != null) {
+                    repository.syncMyLeaderboardEntry(
+                        userProfile = profile,
+                        totalXp = prefs.funXp,
+                        streakCount = prefs.funStreak,
+                        roundsCompleted = prefs.funRoundsCompleted,
+                        lastRoundId = prefs.funLastCompletedRoundId
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAiChallengeDrafts() {
+        activeAiChallengeJob?.cancel()
+        _aiChallengeGenState.value = AiChallengeGenState.Idle
+    }
+
+    fun createChallengeQuestion(
+        course: Course,
+        questionText: String,
+        options: List<String>,
+        correctIdx: Int,
+        explanation: String
+    ) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            val canManage = role == UserRole.SUPER_ADMIN ||
+                (role == UserRole.DOCTOR && AcademicScopeFilter.matchesDoctorScope(
+                    userProfile = userProfile.value,
+                    itemCourseId = course.id,
+                    itemDeptId = course.departmentId,
+                    itemYear = course.academicYear
+                ))
+            if (!canManage) {
+                _statusBanner.value = "Only Super Admin or assigned course Doctor can add challenge questions."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val res = repository.saveChallengeQuestion(
+                course = course,
+                questionText = questionText,
+                options = options,
+                correctIdx = correctIdx,
+                explanation = explanation,
+                sourceType = "MANUAL",
+                governance = governance
+            )
+            _statusBanner.value = res.fold(
+                onSuccess = { "Question added to challenge bank." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Could not save question.") }
+            )
+        }
+    }
+
+    fun deleteChallengeQuestion(question: ChallengeQuestion) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            val canManage = role == UserRole.SUPER_ADMIN ||
+                (role == UserRole.DOCTOR && (question.createdBy == currentUserId || AcademicScopeFilter.matchesDoctorScope(
+                    userProfile = userProfile.value,
+                    itemCourseId = question.courseId,
+                    itemDeptId = question.departmentId,
+                    itemYear = question.academicYear
+                )))
+            if (!canManage) {
+                _statusBanner.value = "Only Super Admin or assigned Doctor can delete this question."
+                return@launch
+            }
+            val res = repository.deleteChallengeQuestion(question.id, governance)
+            _statusBanner.value = res.fold(
+                onSuccess = { "Question removed from challenge bank." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to delete question.") }
+            )
+        }
+    }
+
+    fun generateAiQuestionsForCourse(
+        context: Context,
+        course: Course,
+        count: Int = 4,
+        preferredLanguage: AppLanguage = AppLanguage.ARABIC
+    ) {
+        activeAiChallengeJob?.cancel()
+        activeAiChallengeJob = viewModelScope.launch {
+            val role = _userRole.value
+            val canManage = role == UserRole.SUPER_ADMIN ||
+                (role == UserRole.DOCTOR && AcademicScopeFilter.matchesDoctorScope(
+                    userProfile = userProfile.value,
+                    itemCourseId = course.id,
+                    itemDeptId = course.departmentId,
+                    itemYear = course.academicYear
+                ))
+            if (!canManage) {
+                _aiChallengeGenState.value = AiChallengeGenState.Error("Only Super Admin or assigned Doctor can generate curriculum questions.")
+                return@launch
+            }
+            val quota = quotaSnapshot.value
+            if (!quota.aiGloballyEnabled || quota.zeroCostLockActive || quota.aiHealth == ZeroCostQuotaManager.QuotaHealth.PAUSED_LIMIT_REACHED) {
+                _aiChallengeGenState.value = AiChallengeGenState.Error("AI quota reached or disabled by system settings.")
+                return@launch
+            }
+            when (val rate = rateLimiter.checkAndConsume(RateLimiter.Bucket.AI_TUTOR)) {
+                is RateLimiter.Decision.Blocked -> {
+                    _aiChallengeGenState.value = AiChallengeGenState.Error(rate.reason)
+                    return@launch
+                }
+                RateLimiter.Decision.Allowed -> Unit
+            }
+
+            _aiChallengeGenState.value = AiChallengeGenState.Loading
+            try {
+                val allCandidates = availableAiSources.value
+                val courseCandidate = listOf(StudyMaterialMatcher.Candidate.CourseMaterial(course))
+                val relatedDrive = StudyMaterialMatcher.findBestMatches(
+                    prompt = course.title,
+                    candidates = allCandidates.filterIsInstance<StudyMaterialMatcher.Candidate.DriveMaterial>(),
+                    pinnedSourceId = StudyMaterialMatcher.SOURCE_AUTO,
+                    maxResults = 1
+                )
+                val loadedParts = loadMatchedMaterialsForAi(context, (courseCandidate + relatedDrive).take(2))
+                val res = aiRepository.generateCurriculumChallengeQuestions(
+                    courseTitle = course.title,
+                    courseDescription = course.description,
+                    materials = loadedParts,
+                    count = count.coerceIn(2, 6),
+                    preferredLanguage = preferredLanguage
+                )
+                res.onSuccess { drafts ->
+                    repository.incrementDailyCounter(currentUserId, isAi = true)
+                    _aiChallengeGenState.value = AiChallengeGenState.Ready(course.id, drafts)
+                }.onFailure { err ->
+                    _aiChallengeGenState.value = AiChallengeGenState.Error(
+                        InputValidator.safeUserErrorMessage(err, "Could not generate questions from course materials.")
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiChallengeGenState.value = AiChallengeGenState.Error(
+                    InputValidator.safeUserErrorMessage(e, "Failed to generate challenge questions.")
+                )
+            }
+        }
+    }
+
+    fun saveGeneratedChallengeQuestions(
+        course: Course,
+        drafts: List<AiTutorRepository.GeneratedChallengeDraft>
+    ) {
+        viewModelScope.launch {
+            val role = _userRole.value
+            val canManage = role == UserRole.SUPER_ADMIN ||
+                (role == UserRole.DOCTOR && AcademicScopeFilter.matchesDoctorScope(
+                    userProfile = userProfile.value,
+                    itemCourseId = course.id,
+                    itemDeptId = course.departmentId,
+                    itemYear = course.academicYear
+                ))
+            if (!canManage) {
+                _statusBanner.value = "Only Super Admin or assigned Doctor can save questions."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val res = repository.saveBulkChallengeQuestions(course, drafts, governance)
+            res.onSuccess { count ->
+                _aiChallengeGenState.value = AiChallengeGenState.Idle
+                _statusBanner.value = "Saved $count curriculum questions for ${course.title}."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not save generated questions.")
             }
         }
     }

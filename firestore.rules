@@ -680,7 +680,8 @@ service cloud.firestore {
           'USER_DELETED',
           'TUTORIAL_UPDATED',
           'SECTION_MESSAGE_SENT',
-          'SUPER_ADMIN_GRANTED'
+          'SUPER_ADMIN_GRANTED',
+          'CHALLENGE_QUESTION_UPDATED'
         ] &&
         data.severity in ['INFO', 'WARN', 'HIGH', 'CRITICAL'] &&
         data.targetPath is string && data.targetPath.size() >= 1 && data.targetPath.size() <= 180 &&
@@ -2103,6 +2104,144 @@ service cloud.firestore {
       allow get, list: if isSignedIn() && isActiveAccount() && (
         isStaff() || resource.data.userId == request.auth.uid
       );
+    }
+
+    // --- Curriculum-Linked Challenge Question Bank ---
+    function isValidChallengeQuestion(data) {
+      return data.courseId is string && isValidId(data.courseId) &&
+        data.courseTitle is string && data.courseTitle.size() >= 2 && data.courseTitle.size() <= 120 &&
+        (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&
+        (!('sectionKey' in data) || data.sectionKey == null || (data.sectionKey is string && data.sectionKey.size() <= 40)) &&
+        data.question is string && data.question.size() >= 5 && data.question.size() <= 400 &&
+        data.options is list && data.options.size() >= 2 && data.options.size() <= 4 &&
+        data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 180 &&
+        data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 180 &&
+        data.correctIdx is int && data.correctIdx >= 0 && data.correctIdx < data.options.size() &&
+        data.explanation is string && data.explanation.size() >= 2 && data.explanation.size() <= 400 &&
+        data.sourceType in ['MANUAL', 'AI_GENERATED'] &&
+        data.published is bool &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 60 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /challenge_questions/{questionId} {
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(questionId) && (
+        isStaff() ||
+        (existing().published == true && matchesStudentYear(existing()))
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() ||
+        (resource.data.published == true && matchesStudentYear(resource.data))
+      );
+      allow create: if isSignedIn() && isActiveAccount() &&
+        isValidId(questionId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll([
+          'courseId', 'courseTitle', 'academicYear', 'question', 'options',
+          'correctIdx', 'explanation', 'sourceType', 'published',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'courseId', 'courseTitle', 'departmentId', 'departmentName',
+          'academicYear', 'sectionName', 'sectionKey',
+          'question', 'options', 'correctIdx', 'explanation', 'sourceType',
+          'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidChallengeQuestion(incoming()) && (
+          isSuperAdmin() ||
+          (isDoctor() && isDoctorScopedData(incoming()))
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidId(questionId) &&
+        isValidChallengeQuestion(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseId', 'courseTitle', 'departmentId', 'departmentName',
+          'academicYear', 'sectionName', 'sectionKey',
+          'question', 'options', 'correctIdx', 'explanation', 'sourceType',
+          'published', 'updatedAt'
+        ]) && (
+          isSuperAdmin() ||
+          (isDoctor() && isDoctorScopedData(existing()) && isDoctorScopedData(incoming()))
+        );
+      allow delete: if isSignedIn() && isActiveAccount() && isValidId(questionId) && (
+        isSuperAdmin() ||
+        (isDoctor() && (existing().createdBy == request.auth.uid || isDoctorScopedData(existing())))
+      );
+    }
+
+    // --- Challenge XP & Streak Public-Safe Leaderboard ---
+    function isValidLeaderboardEntry(data) {
+      return data.userId is string && isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
+        data.role in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
+        (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 40)) &&
+        (!('sectionKey' in data) || data.sectionKey == null || (data.sectionKey is string && data.sectionKey.size() <= 40)) &&
+        data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 1000000 &&
+        data.streakCount is int && data.streakCount >= 0 && data.streakCount <= 3650 &&
+        data.roundsCompleted is int && data.roundsCompleted >= 0 && data.roundsCompleted <= 10000 &&
+        data.lastRoundId is int && data.lastRoundId >= -1 &&
+        data.updatedAtMillis is int && data.updatedAtMillis >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /leaderboard_entries/{userId} {
+      allow get, list: if isSignedIn() && isActiveAccount();
+      allow create: if isSignedIn() && isActiveAccount() &&
+        isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'role', 'totalXp', 'streakCount',
+          'roundsCompleted', 'lastRoundId', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'role',
+          'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
+          'totalXp', 'streakCount', 'roundsCompleted', 'lastRoundId', 'updatedAtMillis',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidLeaderboardEntry(incoming()) && (
+          isSuperAdmin() || (
+            isOwner(userId) &&
+            incoming().role == 'STUDENT' &&
+            incoming().totalXp <= 500 &&
+            incoming().streakCount <= 10 &&
+            incoming().roundsCompleted <= 5
+          )
+        );
+      allow update: if isSignedIn() && isActiveAccount() &&
+        isValidId(userId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          isSuperAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().totalXp >= existing().totalXp &&
+            incoming().totalXp <= existing().totalXp + 150 &&
+            (incoming().streakCount == 0 || incoming().streakCount <= existing().streakCount + 1) &&
+            incoming().roundsCompleted >= existing().roundsCompleted &&
+            incoming().roundsCompleted <= existing().roundsCompleted + 1 &&
+            incoming().lastRoundId >= existing().lastRoundId &&
+            (!('academicYear' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().academicYear == get(/databases/$(database)/documents/users/$(userId)).data.get('academicYear', incoming().academicYear)) &&
+            (!('sectionKey' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().sectionKey == get(/databases/$(database)/documents/users/$(userId)).data.get('sectionKey', incoming().sectionKey)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
+              'totalXp', 'streakCount', 'roundsCompleted', 'lastRoundId', 'updatedAtMillis', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(userId);
     }
   }
 }

@@ -1187,4 +1187,141 @@ select {
   font-weight: 600;
 }
 
+/* Compact Challenges Header & Inline Pomodoro Strip */
+.compact-challenges-header {
+  padding: 14px 16px;
+  gap: 10px;
+}
 
+.inline-pomodoro-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  background: rgba(9, 12, 24, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #FFFFFF;
+}
+
+.inline-pomodoro-phase-btn {
+  border: none;
+  background: transparent;
+  color: var(--amber);
+  font-weight: 800;
+  font-size: 0.76rem;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 999px;
+}
+
+.inline-pomodoro-phase-btn:hover {
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.inline-pomodoro-clock {
+  font-weight: 800;
+  font-size: 0.88rem;
+  letter-spacing: 0.03em;
+  color: #FFFFFF;
+  min-width: 44px;
+  text-align: center;
+}
+
+.inline-pomodoro-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(245, 158, 11, 0.16);
+  color: #FDE047;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.15s ease;
+}
+
+.inline-pomodoro-icon-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.explanation-callout {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* XP & Streak Leaderboard */
+.leaderboard-my-rank {
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  background: linear-gradient(135deg, rgba(42, 25, 82, 0.76), rgba(19, 23, 42, 0.92));
+}
+
+.leaderboard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--outline-soft);
+  background: color-mix(in srgb, var(--surface-variant) 55%, transparent);
+}
+
+.leaderboard-row.is-me {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.11);
+}
+
+.leaderboard-row.rank-1 {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(19, 23, 42, 0.85));
+}
+
+.leaderboard-row.rank-2 {
+  border-color: rgba(203, 213, 225, 0.55);
+  background: linear-gradient(135deg, rgba(148, 163, 184, 0.14), rgba(19, 23, 42, 0.85));
+}
+
+.leaderboard-row.rank-3 {
+  border-color: rgba(251, 146, 60, 0.55);
+  background: linear-gradient(135deg, rgba(251, 146, 60, 0.14), rgba(19, 23, 42, 0.85));
+}
+
+.rank-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  font-size: 0.88rem;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.rank-badge-1 {
+  background: linear-gradient(135deg, #F59E0B, #FDE047);
+  color: #1A1035;
+}
+
+.rank-badge-2 {
+  background: linear-gradient(135deg, #CBD5E1, #F8FAFC);
+  color: #0F172A;
+}
+
+.rank-badge-3 {
+  background: linear-gradient(135deg, #EA580C, #FB923C);
+  color: #FFF7ED;
+}
+
+.question-bank-modal {
+  max-width: 720px;
+}

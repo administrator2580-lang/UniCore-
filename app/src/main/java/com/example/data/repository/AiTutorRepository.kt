@@ -186,6 +186,143 @@ class AiTutorRepository {
         text(promptBuilder.toString())
     }
 
+    data class GeneratedChallengeDraft(
+        val question: String,
+        val options: List<String>,
+        val correctIdx: Int,
+        val explanation: String
+    )
+
+    private val jsonConfig = generationConfig {
+        temperature = 0.3f
+        maxOutputTokens = 3072
+        responseMimeType = "application/json"
+    }
+
+    private val jsonFastModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = jsonConfig,
+            systemInstruction = systemPrompt
+        )
+    }
+
+    private val jsonBalancedModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = jsonConfig,
+            systemInstruction = systemPrompt
+        )
+    }
+
+    suspend fun generateCurriculumChallengeQuestions(
+        courseTitle: String,
+        courseDescription: String,
+        materials: List<AiMaterialPart> = emptyList(),
+        count: Int = 4,
+        preferredLanguage: AppLanguage = AppLanguage.ARABIC
+    ): Result<List<GeneratedChallengeDraft>> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            val safeCount = count.coerceIn(2, 6)
+            val langInstruction = if (preferredLanguage == AppLanguage.ARABIC) {
+                "اكتب جميع الأسئلة والاختيارات وتوضيح الإجابة باللغة العربية الأكاديمية الواضحة (مع الحفاظ على المصطلحات العلمية الإنجليزية الأساسية بين قوسين عند الحاجة)."
+            } else {
+                "Write all questions, options, and explanations in clear academic English."
+            }
+            val requestContent = content {
+                materials.forEach { part ->
+                    val bytes = part.inlineBytes
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        inlineData(bytes = bytes, mimeType = part.mimeType)
+                    }
+                }
+                val sb = StringBuilder()
+                sb.append("Generate exactly $safeCount multiple-choice challenge questions strictly grounded in the university course \"$courseTitle\".\n")
+                if (courseDescription.isNotBlank()) {
+                    sb.append("Course Description / Notes: $courseDescription\n")
+                }
+                materials.forEach { part ->
+                    if (!part.extractedText.isNullOrBlank()) {
+                        sb.append("<material_text name=\"${part.sourceLabel}\">\n${part.extractedText.take(18_000)}\n</material_text>\n")
+                    }
+                    if (!part.courseSummary.isNullOrBlank()) {
+                        sb.append("<material_info name=\"${part.sourceLabel}\">\n${part.courseSummary}\n</material_info>\n")
+                    }
+                }
+                sb.append("\n$langInstruction\n")
+                sb.append(
+                    "Return ONLY a valid JSON array where each element has exactly these keys:\n" +
+                        "{\n" +
+                        "  \"question\": \"clear question <= 280 chars\",\n" +
+                        "  \"options\": [\"option A\", \"option B\", \"option C\", \"option D\"],\n" +
+                        "  \"correctIdx\": 0,\n" +
+                        "  \"explanation\": \"1-2 concise sentences explaining why the correct answer is right <= 320 chars\"\n" +
+                        "}\n" +
+                        "Rules: 3 or 4 distinct options per question, correctIdx is 0-based int within options, zero raw LaTeX or Markdown symbols."
+                )
+                text(sb.toString())
+            }
+
+            val hasBinary = materials.any { it.inlineBytes != null && it.inlineBytes.isNotEmpty() }
+            val timeoutMs = if (hasBinary) 55_000L else 30_000L
+            val rawJson = try {
+                withTimeout(timeoutMs) {
+                    jsonFastModel.generateContent(requestContent).text.orEmpty()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                withTimeout(timeoutMs) {
+                    jsonBalancedModel.generateContent(requestContent).text.orEmpty()
+                }
+            }
+
+            val parsed = parseGeneratedChallengeJson(rawJson)
+            if (parsed.isEmpty()) {
+                Result.failure(IllegalStateException("AI could not extract valid MCQ questions for this course."))
+            } else {
+                Result.success(parsed)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseGeneratedChallengeJson(raw: String): List<GeneratedChallengeDraft> {
+        if (raw.isBlank()) return emptyList()
+        val start = raw.indexOf('[')
+        val end = raw.lastIndexOf(']')
+        val jsonSlice = if (start >= 0 && end > start) raw.substring(start, end + 1) else raw.trim()
+        val arr = org.json.JSONArray(jsonSlice)
+        val out = mutableListOf<GeneratedChallengeDraft>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val qText = formatReadableTutorOutput(obj.optString("question")).take(380)
+            val expText = formatReadableTutorOutput(obj.optString("explanation")).take(380)
+            val optsArr = obj.optJSONArray("options") ?: continue
+            val opts = mutableListOf<String>()
+            for (j in 0 until optsArr.length()) {
+                val opt = formatReadableTutorOutput(optsArr.optString(j)).take(170)
+                if (opt.isNotBlank()) opts.add(opt)
+            }
+            if (qText.length < 5 || opts.size < 2) continue
+            val boundedOpts = opts.take(4)
+            val cIdx = obj.optInt("correctIdx", 0).coerceIn(0, boundedOpts.lastIndex)
+            val safeExp = expText.ifBlank { boundedOpts[cIdx] }
+            out.add(
+                GeneratedChallengeDraft(
+                    question = qText,
+                    options = boundedOpts,
+                    correctIdx = cIdx,
+                    explanation = safeExp
+                )
+            )
+        }
+        return out
+    }
+
     private suspend fun runStreamOrFallback(
         model: GenerativeModel,
         modelName: String,

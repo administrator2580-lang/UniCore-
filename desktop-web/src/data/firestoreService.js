@@ -4042,3 +4042,269 @@ export async function deleteSectionMessage(db, id, auth = null) {
     );
   }
 }
+
+// --- Curriculum-Linked Challenge Question Bank ---
+
+export function subscribeChallengeQuestions(db, isAdmin, studentYear, onData, onError) {
+  const q = isAdmin
+    ? collection(db, 'challenge_questions')
+    : query(
+        collection(db, 'challenge_questions'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear))
+      );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt));
+      onData(list);
+    },
+    onError
+  );
+}
+
+function buildValidatedQuestionPayload(uid, createdByName, course, questionText, options, correctIdx, explanation, sourceType) {
+  assertCleanText(`${questionText} ${explanation} ${(options || []).join(' ')}`);
+  if (!isValidId(course?.id)) throw new UserValidationError('Invalid course selected.');
+  const qRes = validateBoundedText(questionText, 'Question', 5, 400);
+  if (!qRes.valid) throw new UserValidationError(qRes.reason);
+  const expRes = validateBoundedText(explanation, 'Explanation', 2, 400);
+  if (!expRes.valid) throw new UserValidationError(expRes.reason);
+  const cTitleRes = validateBoundedText(course.title || 'Course', 'Course title', 2, 120);
+  if (!cTitleRes.valid) throw new UserValidationError(cTitleRes.reason);
+
+  const cleanOpts = (Array.isArray(options) ? options : [])
+    .map((o) => sanitizeText(String(o || '')).slice(0, 180))
+    .filter((o) => o.length >= 1)
+    .slice(0, 4);
+  if (cleanOpts.length < 2) {
+    throw new UserValidationError('Provide at least 2 valid options.');
+  }
+  const safeCorrect = Math.max(0, Math.min(Math.round(Number(correctIdx) || 0), cleanOpts.length - 1));
+  const cleanYear = sanitizeText(course.academicYear || 'ALL').slice(0, 40) || 'ALL';
+  const cleanSection = sanitizeText(course.sectionName || '').slice(0, 40);
+
+  const payload = {
+    courseId: course.id,
+    courseTitle: cTitleRes.value,
+    academicYear: cleanYear,
+    question: qRes.value,
+    options: cleanOpts,
+    correctIdx: safeCorrect,
+    explanation: expRes.value,
+    sourceType: sourceType === 'AI_GENERATED' ? 'AI_GENERATED' : 'MANUAL',
+    published: true,
+    createdBy: uid,
+    createdByName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (course.departmentId && isValidId(course.departmentId)) {
+    payload.departmentId = course.departmentId;
+  }
+  if (course.departmentName && sanitizeText(course.departmentName)) {
+    payload.departmentName = sanitizeText(course.departmentName).slice(0, 80);
+  }
+  if (cleanSection) {
+    payload.sectionName = cleanSection;
+    payload.sectionKey = normalizeSectionKey(cleanSection);
+  }
+  return payload;
+}
+
+export async function createChallengeQuestion(
+  db,
+  auth,
+  { course, question, options, correctIdx, explanation, sourceType = 'MANUAL' }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  let createdByName = sanitizeText(auth.currentUser?.displayName || 'Instructor').slice(0, 60);
+  if (createdByName.length < 2) createdByName = 'Instructor';
+
+  const payload = buildValidatedQuestionPayload(
+    uid,
+    createdByName,
+    course,
+    question,
+    options,
+    correctIdx,
+    explanation,
+    sourceType
+  );
+  const ref = doc(collection(db, 'challenge_questions'));
+  await setDoc(ref, payload);
+  await incrementDailyCounter(db, uid, false).catch(() => {});
+  await logAuditEvent(
+    db,
+    auth,
+    'CHALLENGE_QUESTION_UPDATED',
+    'INFO',
+    `challenge_questions/${ref.id}`,
+    `Added ${payload.sourceType} challenge question for ${payload.courseTitle}`
+  ).catch(() => {});
+  return ref.id;
+}
+
+export async function bulkCreateChallengeQuestions(db, auth, { course, drafts }) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  if (!Array.isArray(drafts) || drafts.length === 0) {
+    throw new UserValidationError('No generated questions to save.');
+  }
+  let createdByName = sanitizeText(auth.currentUser?.displayName || 'Instructor').slice(0, 60);
+  if (createdByName.length < 2) createdByName = 'Instructor';
+
+  const batch = writeBatch(db);
+  let savedCount = 0;
+  for (const draft of drafts.slice(0, 10)) {
+    const payload = buildValidatedQuestionPayload(
+      uid,
+      createdByName,
+      course,
+      draft.question,
+      draft.options,
+      draft.correctIdx,
+      draft.explanation,
+      'AI_GENERATED'
+    );
+    const ref = doc(collection(db, 'challenge_questions'));
+    batch.set(ref, payload);
+    savedCount += 1;
+  }
+  await batch.commit();
+  await incrementDailyCounter(db, uid, false).catch(() => {});
+  await logAuditEvent(
+    db,
+    auth,
+    'CHALLENGE_QUESTION_UPDATED',
+    'INFO',
+    `challenge_questions/bulk_${course.id}`,
+    `Saved ${savedCount} AI-generated challenge questions for ${course.title}`
+  ).catch(() => {});
+  return savedCount;
+}
+
+export async function deleteChallengeQuestion(db, auth, questionId) {
+  if (!isValidId(questionId)) throw new UserValidationError('Invalid question ID.');
+  await deleteDoc(doc(db, 'challenge_questions', questionId));
+  if (auth) {
+    await logAuditEvent(
+      db,
+      auth,
+      'CHALLENGE_QUESTION_UPDATED',
+      'INFO',
+      `challenge_questions/${questionId}`,
+      'Deleted challenge question.'
+    ).catch(() => {});
+  }
+}
+
+// --- XP & Streak Public-Safe Leaderboard ---
+
+export function subscribeLeaderboardEntries(db, onData, onError) {
+  return onSnapshot(
+    collection(db, 'leaderboard_entries'),
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      onData(list);
+    },
+    onError
+  );
+}
+
+export async function syncMyLeaderboardEntry(
+  db,
+  auth,
+  userProfile,
+  { totalXp = 0, streakCount = 0, roundsCompleted = 0, lastRoundId = -1 }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isValidId(uid)) return;
+  if (normalizeUserRole(userProfile?.role) !== 'STUDENT') return;
+
+  let displayName = sanitizeText(userProfile?.name || auth.currentUser?.displayName || 'Student').slice(0, 60);
+  if (displayName.length < 2) displayName = 'Student';
+
+  const docRef = doc(db, 'leaderboard_entries', uid);
+  const existingSnap = await getDoc(docRef);
+  const nowMillis = Date.now();
+
+  if (!existingSnap.exists()) {
+    const payload = {
+      userId: uid,
+      displayName,
+      role: 'STUDENT',
+      totalXp: Math.min(Math.max(0, Math.round(Number(totalXp) || 0)), 500),
+      streakCount: Math.min(Math.max(0, Math.round(Number(streakCount) || 0)), 10),
+      roundsCompleted: Math.min(Math.max(0, Math.round(Number(roundsCompleted) || 0)), 5),
+      lastRoundId: Math.max(-1, Math.round(Number(lastRoundId) ?? -1)),
+      updatedAtMillis: nowMillis,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (userProfile?.departmentId && isValidId(userProfile.departmentId)) {
+      payload.departmentId = userProfile.departmentId;
+    }
+    if (userProfile?.departmentName && sanitizeText(userProfile.departmentName)) {
+      payload.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
+    }
+    if (userProfile?.academicYear && sanitizeText(userProfile.academicYear)) {
+      payload.academicYear = sanitizeText(userProfile.academicYear).slice(0, 40);
+    }
+    if (userProfile?.sectionName && sanitizeText(userProfile.sectionName)) {
+      payload.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
+    }
+    if (userProfile?.sectionKey && sanitizeText(userProfile.sectionKey)) {
+      payload.sectionKey = sanitizeText(userProfile.sectionKey).slice(0, 40);
+    }
+    await setDoc(docRef, payload);
+  } else {
+    const ex = existingSnap.data() || {};
+    const prevXp = Math.max(0, Number(ex.totalXp) || 0);
+    const prevStreak = Math.max(0, Number(ex.streakCount) || 0);
+    const prevRounds = Math.max(0, Number(ex.roundsCompleted) || 0);
+    const prevLastRound = Number.isFinite(Number(ex.lastRoundId)) ? Number(ex.lastRoundId) : -1;
+
+    const reqXp = Math.max(0, Math.round(Number(totalXp) || 0));
+    const reqStreak = Math.max(0, Math.round(Number(streakCount) || 0));
+    const reqRounds = Math.max(0, Math.round(Number(roundsCompleted) || 0));
+    const reqLastRound = Math.max(-1, Math.round(Number(lastRoundId) ?? -1));
+
+    const safeXp = Math.max(prevXp, Math.min(reqXp, prevXp + 150));
+    const safeStreak = reqStreak === 0 ? 0 : Math.min(reqStreak, prevStreak + 1);
+    const safeRounds = Math.max(prevRounds, Math.min(reqRounds, prevRounds + 1));
+    const safeLastRound = Math.max(prevLastRound, reqLastRound);
+
+    const payload = {
+      userId: ex.userId || uid,
+      displayName,
+      role: ex.role || 'STUDENT',
+      totalXp: safeXp,
+      streakCount: safeStreak,
+      roundsCompleted: safeRounds,
+      lastRoundId: safeLastRound,
+      updatedAtMillis: nowMillis,
+      createdAt: ex.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (userProfile?.departmentId && isValidId(userProfile.departmentId)) {
+      payload.departmentId = userProfile.departmentId;
+    }
+    if (userProfile?.departmentName && sanitizeText(userProfile.departmentName)) {
+      payload.departmentName = sanitizeText(userProfile.departmentName).slice(0, 80);
+    }
+    if (userProfile?.academicYear && sanitizeText(userProfile.academicYear)) {
+      payload.academicYear = sanitizeText(userProfile.academicYear).slice(0, 40);
+    }
+    if (userProfile?.sectionName && sanitizeText(userProfile.sectionName)) {
+      payload.sectionName = sanitizeText(userProfile.sectionName).slice(0, 40);
+    }
+    if (userProfile?.sectionKey && sanitizeText(userProfile.sectionKey)) {
+      payload.sectionKey = sanitizeText(userProfile.sectionKey).slice(0, 40);
+    }
+    await setDoc(docRef, payload);
+  }
+}

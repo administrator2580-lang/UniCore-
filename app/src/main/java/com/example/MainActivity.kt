@@ -572,6 +572,9 @@ private fun UniCoreAuthenticatedShell(
     val pomodoroState by viewModel.pomodoroState.collectAsStateWithLifecycle()
     val instructionsState by viewModel.instructionsState.collectAsStateWithLifecycle()
     val sectionMessagesState by viewModel.sectionMessagesState.collectAsStateWithLifecycle()
+    val challengeQuestionsState by viewModel.challengeQuestionsState.collectAsStateWithLifecycle()
+    val leaderboardState by viewModel.leaderboardState.collectAsStateWithLifecycle()
+    val aiChallengeGenState by viewModel.aiChallengeGenState.collectAsStateWithLifecycle()
     var showStudentQrScanner by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1187,6 +1190,7 @@ private fun UniCoreAuthenticatedShell(
                                 instructionsState = instructionsState,
                                 attendanceSessionsState = attendanceSessionsState,
                                 allAttendanceRecordsState = allAttendanceRecordsState,
+                                challengeQuestionsState = challengeQuestionsState,
                                 onToggleAssignmentCompleted = viewModel::toggleAssignmentCompleted,
                                 onCreateScheduleItem = { title, type, day, startTxt, endTxt, location, instructor, deptId, deptName, year, section, courseId, videoUrl ->
                                     viewModel.createScheduleItem(
@@ -1225,23 +1229,8 @@ private fun UniCoreAuthenticatedShell(
                                 onTogglePomodoroRun = viewModel::togglePomodoroRun,
                                 onResetPomodoro = viewModel::resetPomodoro,
                                 onSwitchPomodoroPhase = viewModel::switchPomodoroPhase,
-                                onStartOrSyncFunRound = { roundId, questionIds, resetSeen ->
-                                    scope.launch {
-                                        prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
-                                    }
-                                },
-                                onRecordFunAnswer = { roundId, qId, isCorrect, totalInRound, newAnswered, newCorrect ->
-                                    scope.launch {
-                                        prefsRepository.recordFunAnswer(
-                                            roundId = roundId,
-                                            questionId = qId,
-                                            isCorrect = isCorrect,
-                                            totalQuestionsInRound = totalInRound,
-                                            newAnsweredCount = newAnswered,
-                                            newCorrectCount = newCorrect
-                                        )
-                                    }
-                                },
+                                onStartOrSyncFunRound = viewModel::startOrSyncFunRound,
+                                onRecordFunAnswer = viewModel::recordFunAnswerAndSync,
                                 initialSubTab = campusInitialSubTab
                             )
                             UniCoreTab.CHAT -> StudyChatScreen(
@@ -1282,23 +1271,18 @@ private fun UniCoreAuthenticatedShell(
                                 attemptsState = attemptsState,
                                 coursesState = coursesState,
                                 departmentsState = departmentsState,
-                                onStartOrSyncFunRound = { roundId, questionIds, resetSeen ->
-                                    scope.launch {
-                                        prefsRepository.startOrSyncFunRound(roundId, questionIds, resetSeen)
-                                    }
+                                challengeQuestionsState = challengeQuestionsState,
+                                leaderboardState = leaderboardState,
+                                aiChallengeGenState = aiChallengeGenState,
+                                onStartOrSyncFunRound = viewModel::startOrSyncFunRound,
+                                onRecordFunAnswer = viewModel::recordFunAnswerAndSync,
+                                onCreateChallengeQuestion = viewModel::createChallengeQuestion,
+                                onDeleteChallengeQuestion = viewModel::deleteChallengeQuestion,
+                                onGenerateAiQuestions = { course, count ->
+                                    viewModel.generateAiQuestionsForCourse(context, course, count, prefs.language)
                                 },
-                                onRecordFunAnswer = { roundId, qId, isCorrect, totalInRound, newAnswered, newCorrect ->
-                                    scope.launch {
-                                        prefsRepository.recordFunAnswer(
-                                            roundId = roundId,
-                                            questionId = qId,
-                                            isCorrect = isCorrect,
-                                            totalQuestionsInRound = totalInRound,
-                                            newAnsweredCount = newAnswered,
-                                            newCorrectCount = newCorrect
-                                        )
-                                    }
-                                },
+                                onSaveGeneratedQuestions = viewModel::saveGeneratedChallengeQuestions,
+                                onClearAiQuestionDrafts = viewModel::clearAiChallengeDrafts,
                                 onCreateQuiz = { courseId, title, duration, startMs, endMs, imageUri, prompts, blocks, corrects, deptId, deptName, year, section ->
                                     viewModel.createQuiz(
                                         context = context,

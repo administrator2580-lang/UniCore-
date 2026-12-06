@@ -3575,3 +3575,233 @@ test("35. Managed academic_sections CRUD, normalized section isolation, and conf
     })
   );
 });
+
+test("36. Curriculum challenge_questions RBAC: Super Admin & scoped Doctor CRUD, regular Admin & Student write denied", async () => {
+  await seedRolesAndBaseData();
+  const DOCTOR_UID = "doctor_eve";
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const doctorDb = testEnv.authenticatedContext(DOCTOR_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  // Seed Doctor assigned exclusively to course_y1_doc / dept_ee / الفرقة الأولى
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("doctors").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      email: "dr@uni.edu",
+      grantedBy: SUPER_ADMIN_UID,
+      assignedDepartmentIds: ["dept_ee"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("users").doc(DOCTOR_UID).set({
+      userId: DOCTOR_UID,
+      displayName: "Dr. EE",
+      role: "DOCTOR",
+      assignedDepartmentIds: ["dept_ee"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_y1_doc"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-05",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+  });
+
+  // Scoped Doctor can create an AI/manual curriculum question for their assigned course
+  await assertSucceeds(
+    doctorDb.collection("challenge_questions").doc("cq_doc_1").set({
+      courseId: "course_y1_doc",
+      courseTitle: "Power Systems",
+      departmentId: "dept_ee",
+      departmentName: "Electrical",
+      academicYear: "الفرقة الأولى",
+      question: "What is the unit of electrical resistance?",
+      options: ["Volt", "Ohm", "Ampere", "Watt"],
+      correctIdx: 1,
+      explanation: "Electrical resistance is measured in Ohms according to Ohm's Law.",
+      sourceType: "AI_GENERATED",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdByName: "Dr. EE",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Doctor CANNOT create a question outside their assigned scope
+  await assertFails(
+    doctorDb.collection("challenge_questions").doc("cq_doc_unscoped").set({
+      courseId: "course_y4_other",
+      courseTitle: "Compiler Design",
+      departmentId: "dept_cs",
+      academicYear: "الفرقة الرابعة",
+      question: "What phase comes after lexical analysis?",
+      options: ["Syntax Analysis", "Linking"],
+      correctIdx: 0,
+      explanation: "Parsing (syntax analysis) consumes tokens produced by the lexer.",
+      sourceType: "MANUAL",
+      published: true,
+      createdBy: DOCTOR_UID,
+      createdByName: "Dr. EE",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Super Admin can create questions across any course/year
+  await assertSucceeds(
+    superDb.collection("challenge_questions").doc("cq_super_y2").set({
+      courseId: "course_y2_algo",
+      courseTitle: "Algorithms",
+      academicYear: "الفرقة الثانية",
+      question: "What is the average complexity of binary search?",
+      options: ["O(1)", "O(log n)", "O(n)"],
+      correctIdx: 1,
+      explanation: "Binary search halves the search interval on each comparison.",
+      sourceType: "MANUAL",
+      published: true,
+      createdBy: SUPER_ADMIN_UID,
+      createdByName: "Super Admin",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Regular ADMIN and STUDENT CANNOT create/update/delete challenge_questions
+  await assertFails(
+    adminDb.collection("challenge_questions").doc("cq_admin_blocked").set({
+      courseId: "course_y1_doc",
+      courseTitle: "Power Systems",
+      academicYear: "الفرقة الأولى",
+      question: "Admin question attempt?",
+      options: ["Yes", "No"],
+      correctIdx: 0,
+      explanation: "Should be blocked by rules.",
+      sourceType: "MANUAL",
+      published: true,
+      createdBy: ADMIN_UID,
+      createdByName: "Admin",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("challenge_questions").doc("cq_student_blocked").set({
+      courseId: "course_y1_doc",
+      courseTitle: "Power Systems",
+      academicYear: "الفرقة الأولى",
+      question: "Student hack attempt?",
+      options: ["Yes", "No"],
+      correctIdx: 0,
+      explanation: "Students cannot author official challenge bank questions.",
+      sourceType: "MANUAL",
+      published: true,
+      createdBy: STUDENT_A,
+      createdByName: "Alice",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(adminDb.collection("challenge_questions").doc("cq_doc_1").delete());
+  await assertFails(aliceDb.collection("challenge_questions").doc("cq_doc_1").delete());
+
+  // Year 1 student (Alice) can read Year 1 question but NOT Year 2 question; Year 2 student (Bob) reads Year 2
+  await assertSucceeds(aliceDb.collection("challenge_questions").doc("cq_doc_1").get());
+  await assertFails(aliceDb.collection("challenge_questions").doc("cq_super_y2").get());
+  await assertSucceeds(bobDb.collection("challenge_questions").doc("cq_super_y2").get());
+
+  // Doctor can delete their scoped question; Super Admin can delete any
+  await assertSucceeds(doctorDb.collection("challenge_questions").doc("cq_doc_1").delete());
+  await assertSucceeds(superDb.collection("challenge_questions").doc("cq_super_y2").delete());
+});
+
+test("37. Leaderboard entries: active students can read rankings and safely sync bounded own XP/streak without tampering", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
+
+  // Alice creates her own leaderboard entry with valid initial XP
+  await assertSucceeds(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).set({
+      userId: STUDENT_A,
+      displayName: "Alice Student",
+      role: "STUDENT",
+      departmentId: "dept_cs",
+      departmentName: "CS",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      totalXp: 15,
+      streakCount: 1,
+      roundsCompleted: 0,
+      lastRoundId: 100,
+      updatedAtMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Alice can increment XP within allowed delta (+40) and reset streak to 0 on wrong answer
+  await assertSucceeds(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 55,
+      streakCount: 0,
+      roundsCompleted: 1,
+      lastRoundId: 100,
+      updatedAtMillis: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Anti-cheat: Alice CANNOT jump XP by +1000 in a single update
+  await assertFails(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 1055,
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // Anti-cheat: Alice CANNOT spoof her academicYear to compete in another year's leaderboard
+  await assertFails(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      academicYear: "الفرقة الرابعة",
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // Bob CANNOT overwrite Alice's leaderboard entry or seed 99999 XP on create
+  await assertFails(
+    bobDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 60,
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    bobDb.collection("leaderboard_entries").doc(STUDENT_B).set({
+      userId: STUDENT_B,
+      displayName: "Bob Cheater",
+      role: "STUDENT",
+      academicYear: "الفرقة الثانية",
+      totalXp: 9999,
+      streakCount: 100,
+      roundsCompleted: 50,
+      lastRoundId: 100,
+      updatedAtMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Any active user can list leaderboard entries; only Super Admin can delete
+  await assertSucceeds(bobDb.collection("leaderboard_entries").get());
+  await assertFails(aliceDb.collection("leaderboard_entries").doc(STUDENT_A).delete());
+  await assertSucceeds(superDb.collection("leaderboard_entries").doc(STUDENT_A).delete());
+});
+

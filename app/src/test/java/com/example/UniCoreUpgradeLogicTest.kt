@@ -4,9 +4,13 @@ import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
+import com.example.data.model.ChallengeQuestion
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionPriority
+import com.example.data.model.LeaderboardCalculator
+import com.example.data.model.LeaderboardEntry
+import com.example.data.model.LeaderboardScope
 import com.example.data.model.NotificationScopeFilter
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SectionMessageType
@@ -368,5 +372,157 @@ class UniCoreUpgradeLogicTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun curriculumChallengeSelection_prioritizesStudentScopedQuestionsAndFallback() {
+        val student = UserProfile(
+            userId = "stu_cs",
+            role = "STUDENT",
+            departmentId = "dept_cs",
+            departmentName = "CS",
+            academicYear = "Year 2",
+            sectionName = "Section 1",
+            placementCompleted = true
+        )
+        val myCourse = Course(
+            id = "course_ds",
+            title = "Data Structures",
+            description = "Stacks, queues, trees and graph traversal algorithms",
+            departmentId = "dept_cs",
+            academicYear = "Year 2"
+        )
+        val otherYearCourse = Course(
+            id = "course_os",
+            title = "Operating Systems",
+            departmentId = "dept_cs",
+            academicYear = "Year 4"
+        )
+        val bank = listOf(
+            ChallengeQuestion(
+                id = "q_ds_1",
+                courseId = "course_ds",
+                courseTitle = "Data Structures",
+                departmentId = "dept_cs",
+                academicYear = "Year 2",
+                question = "Which traversal uses a queue in graphs?",
+                options = listOf("BFS", "DFS", "Binary Search"),
+                correctIdx = 0,
+                explanation = "BFS explores level-by-level using a FIFO queue."
+            ),
+            ChallengeQuestion(
+                id = "q_os_4",
+                courseId = "course_os",
+                courseTitle = "Operating Systems",
+                departmentId = "dept_cs",
+                academicYear = "Year 4",
+                question = "Which algorithm schedules shortest job first?",
+                options = listOf("SJF", "FIFO", "LRU"),
+                correctIdx = 0,
+                explanation = "SJF picks the shortest CPU burst."
+            )
+        )
+
+        val (picked, _) = FunTriviaEngine.selectCurriculumRoundQuestions(
+            roundId = 100L,
+            count = 3,
+            seenQuestionIds = emptySet(),
+            challengeQuestions = bank,
+            studentCourses = listOf(myCourse, otherYearCourse),
+            userProfile = student,
+            userRole = UserRole.STUDENT
+        )
+        assertEquals(1, picked.size)
+        assertEquals("cq_q_ds_1", picked.first().id)
+        assertEquals("Data Structures", picked.first().categoryEn)
+        assertEquals("BFS explores level-by-level using a FIFO queue.", picked.first().explanationEn)
+
+        // When DB bank is empty, uses course syllabus fallback instead of generic trivia
+        val (fallbackPicked, _) = FunTriviaEngine.selectCurriculumRoundQuestions(
+            roundId = 100L,
+            count = 3,
+            seenQuestionIds = emptySet(),
+            challengeQuestions = emptyList(),
+            studentCourses = listOf(myCourse, otherYearCourse),
+            userProfile = student,
+            userRole = UserRole.STUDENT
+        )
+        assertEquals(1, fallbackPicked.size)
+        assertTrue(fallbackPicked.first().id.startsWith("course_desc_"))
+    }
+
+    @Test
+    fun leaderboardCalculator_ranksByXpThenStreakAndIsolatesSectionVsYear() {
+        val viewer = UserProfile(
+            userId = "u1",
+            role = "STUDENT",
+            departmentId = "dept_cs",
+            academicYear = "Year 2",
+            sectionName = "سكشن 1",
+            placementCompleted = true
+        )
+        val entries = listOf(
+            LeaderboardEntry(
+                userId = "u1",
+                displayName = "Omar",
+                role = "STUDENT",
+                departmentId = "dept_cs",
+                academicYear = "Year 2",
+                sectionName = "سكشن 1",
+                sectionKey = "sec_1",
+                totalXp = 120,
+                streakCount = 2,
+                updatedAtMillis = 1000L
+            ),
+            LeaderboardEntry(
+                userId = "u2",
+                displayName = "Salma",
+                role = "STUDENT",
+                departmentId = "dept_cs",
+                academicYear = "Year 2",
+                sectionName = "Section 1",
+                sectionKey = "sec_1",
+                totalXp = 120,
+                streakCount = 5,
+                updatedAtMillis = 2000L
+            ),
+            LeaderboardEntry(
+                userId = "u3",
+                displayName = "Ziad",
+                role = "STUDENT",
+                departmentId = "dept_cs",
+                academicYear = "Year 2",
+                sectionName = "سكشن 2",
+                sectionKey = "sec_2",
+                totalXp = 250,
+                streakCount = 6,
+                updatedAtMillis = 1500L
+            ),
+            LeaderboardEntry(
+                userId = "doc1",
+                displayName = "Dr. Hany",
+                role = "DOCTOR",
+                departmentId = "dept_cs",
+                academicYear = "Year 2",
+                totalXp = 900
+            )
+        )
+
+        val secRanked = LeaderboardCalculator.filterAndRank(
+            entries = entries,
+            userProfile = viewer,
+            userRole = UserRole.STUDENT,
+            scope = LeaderboardScope.SECTION
+        )
+        assertEquals(listOf("u2", "u1"), secRanked.map { it.entry.userId })
+        assertEquals(1, secRanked.first().rank)
+
+        val yearRanked = LeaderboardCalculator.filterAndRank(
+            entries = entries,
+            userProfile = viewer,
+            userRole = UserRole.STUDENT,
+            scope = LeaderboardScope.YEAR
+        )
+        assertEquals(listOf("u3", "u2", "u1"), yearRanked.map { it.entry.userId })
     }
 }

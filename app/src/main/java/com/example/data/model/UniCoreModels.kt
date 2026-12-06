@@ -869,3 +869,48 @@ fun archiveMonthPair(epochMillis: Long = System.currentTimeMillis(), isArabic: B
     return key to label
 }
 
+@Keep
+@IgnoreExtraProperties
+data class ChallengeQuestion(
+    @DocumentId val id: String = "",
+    val courseId: String = "",
+    val courseTitle: String = "",
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String = "ALL",
+    val sectionName: String? = null,
+    val sectionKey: String? = null,
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val correctIdx: Int = 0,
+    val explanation: String = "",
+    val sourceType: String = "MANUAL",
+    val published: Boolean = true,
+    val createdBy: String = "",
+    val createdByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LeaderboardEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val role: String = UserRole.STUDENT.name,
+    val departmentId: String? = null,
+    val departmentName: String? = null,
+    val academicYear: String? = null,
+    val sectionName: String? = null,
+    val sectionKey: String? = null,
+    val totalXp: Int = 0,
+    val streakCount: Int = 0,
+    val roundsCompleted: Int = 0,
+    val lastRoundId: Long = -1L,
+    val updatedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+

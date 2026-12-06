@@ -45,12 +45,13 @@ import {
 } from '../data/firestoreService';
 import {
   currentRoundId,
-  findQuestionById,
+  defaultExplanation,
+  findCurriculumQuestionById,
   formatCountdown,
   loadFunState,
   nextRefreshMillis,
   saveFunState,
-  selectRoundQuestions,
+  selectCurriculumRoundQuestions,
   shuffleQuestionOptions,
   targetQuestionCount
 } from '../data/funTrivia';
@@ -1152,13 +1153,26 @@ function ImportScheduleModal({ strings, initialUrl = '', onClose, onImportFile, 
   );
 }
 
-function initializeOrRefreshFunRound(prevState, nowMs) {
+function initializeOrRefreshFunRound(
+  prevState,
+  nowMs,
+  { challengeQuestions = [], courses = [], userProfile = null, userRole = 'STUDENT' } = {}
+) {
   const roundId = currentRoundId(nowMs);
   if (prevState.activeRoundId === roundId && prevState.activeQuestionIds.length > 0) {
     return prevState;
   }
   const desiredCount = targetQuestionCount(prevState.roundsCompleted);
-  const { questions, resetSeen } = selectRoundQuestions(roundId, desiredCount, prevState.seenQuestionIds);
+  const { questions, resetSeen } = selectCurriculumRoundQuestions({
+    roundId,
+    count: desiredCount,
+    seenQuestionIds: prevState.seenQuestionIds,
+    challengeQuestions,
+    courses,
+    userProfile,
+    userRole,
+    matchesStudentScope
+  });
   const questionIds = questions.map((q) => q.id);
   const nextSeen = resetSeen ? questionIds : Array.from(new Set([...prevState.seenQuestionIds, ...questionIds]));
   const nextState = {
@@ -1177,11 +1191,17 @@ export function ForFunZone({
   strings,
   isArabic,
   userRole = 'STUDENT',
+  userProfile = null,
+  courses = [],
+  challengeQuestions = [],
   systemSettings,
   pomodoroState,
   onStartPomodoro,
   onPausePomodoro,
-  onResetPomodoro
+  onResetPomodoro,
+  showInlinePomodoro = true,
+  onFunProgressUpdated,
+  onNavigateToLeaderboard
 }) {
   const focusSecDefault = Math.max(60, (Number(systemSettings?.pomodoroFocusMinutes) || 25) * 60);
   const breakSecDefault = Math.max(60, (Number(systemSettings?.pomodoroBreakMinutes) || 5) * 60);
@@ -1223,24 +1243,94 @@ export function ForFunZone({
   const secs = String(effectiveSecondsLeft % 60).padStart(2, '0');
 
   const [funNowMs, setFunNowMs] = useState(() => Date.now());
-  const [funState, setFunState] = useState(() => initializeOrRefreshFunRound(loadFunState(), Date.now()));
+  const [funState, setFunState] = useState(() =>
+    initializeOrRefreshFunRound(loadFunState(), Date.now(), {
+      challengeQuestions,
+      courses,
+      userProfile,
+      userRole
+    })
+  );
   const [selectedOpt, setSelectedOpt] = useState(null);
 
+  // Periodic 12h round tick
   useEffect(() => {
     const id = setInterval(() => {
       const now = Date.now();
       setFunNowMs(now);
-      setFunState((prev) => initializeOrRefreshFunRound(prev, now));
+      setFunState((prev) =>
+        initializeOrRefreshFunRound(prev, now, {
+          challengeQuestions,
+          courses,
+          userProfile,
+          userRole
+        })
+      );
     }, 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [challengeQuestions, courses, userProfile, userRole]);
+
+  // Upgrade unstarted round automatically once curriculum DB / courses finish syncing
+  useEffect(() => {
+    setFunState((prev) => {
+      const roundId = currentRoundId(Date.now());
+      if (prev.activeRoundId !== roundId || prev.activeCursor !== 0 || prev.activeRoundCorrect !== 0) {
+        return prev;
+      }
+      const desiredCount = targetQuestionCount(prev.roundsCompleted);
+      const { questions, resetSeen } = selectCurriculumRoundQuestions({
+        roundId,
+        count: desiredCount,
+        seenQuestionIds: prev.seenQuestionIds,
+        challengeQuestions,
+        courses,
+        userProfile,
+        userRole,
+        matchesStudentScope
+      });
+      const nextIds = questions.map((q) => q.id);
+      if (
+        nextIds.length === prev.activeQuestionIds.length &&
+        nextIds.every((id, idx) => id === prev.activeQuestionIds[idx])
+      ) {
+        return prev;
+      }
+      const nextHasCurriculum = nextIds.some((id) => id.startsWith('cq_') || id.startsWith('course_'));
+      const prevHasDb = prev.activeQuestionIds.some((id) => id.startsWith('cq_'));
+      if (!nextHasCurriculum && prev.activeQuestionIds.length > 0) return prev;
+      if (prevHasDb && !nextIds.some((id) => id.startsWith('cq_'))) return prev;
+      const nextSeen = resetSeen ? nextIds : Array.from(new Set([...prev.seenQuestionIds, ...nextIds]));
+      const nextState = {
+        ...prev,
+        activeRoundId: roundId,
+        activeQuestionIds: nextIds,
+        activeCursor: 0,
+        activeRoundCorrect: 0,
+        seenQuestionIds: nextSeen
+      };
+      saveFunState(nextState);
+      return nextState;
+    });
+  }, [challengeQuestions, courses, userProfile, userRole]);
 
   const roundId = currentRoundId(funNowMs);
   const remainingMs = Math.max(0, nextRefreshMillis(roundId) - funNowMs);
   const countdownText = formatCountdown(remainingMs);
   const roundQuestions = useMemo(
-    () => funState.activeQuestionIds.map((id) => findQuestionById(id)).filter(Boolean),
-    [funState.activeQuestionIds]
+    () =>
+      funState.activeQuestionIds
+        .map((id) =>
+          findCurriculumQuestionById({
+            id,
+            challengeQuestions,
+            courses,
+            userProfile,
+            userRole,
+            matchesStudentScope
+          })
+        )
+        .filter(Boolean),
+    [funState.activeQuestionIds, challengeQuestions, courses, userProfile, userRole]
   );
   const isRoundFinished = roundQuestions.length > 0 && funState.activeCursor >= roundQuestions.length;
   const isNewRoundReady = roundId > funState.lastCompletedRoundId;
@@ -1253,10 +1343,13 @@ export function ForFunZone({
     [rawCurrentQ, funState.activeRoundId, funState.roundsCompleted]
   );
 
-  const commitFunState = (updater) => {
+  const commitFunState = (updater, shouldSyncLeaderboard = false) => {
     setFunState((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       saveFunState(next);
+      if (shouldSyncLeaderboard && onFunProgressUpdated) {
+        onFunProgressUpdated(next);
+      }
       return next;
     });
   };
@@ -1265,12 +1358,15 @@ export function ForFunZone({
     if (selectedOpt !== null || !currentQ) return;
     setSelectedOpt(idx);
     const isCorrect = idx === currentQ.correctIdx;
-    commitFunState((prev) => ({
-      ...prev,
-      activeRoundCorrect: prev.activeRoundCorrect + (isCorrect ? 1 : 0),
-      totalXp: prev.totalXp + (isCorrect ? 10 : 0),
-      streakCount: isCorrect ? prev.streakCount + 1 : 0
-    }));
+    commitFunState(
+      (prev) => ({
+        ...prev,
+        activeRoundCorrect: prev.activeRoundCorrect + (isCorrect ? 1 : 0),
+        totalXp: prev.totalXp + (isCorrect ? 15 : 5),
+        streakCount: isCorrect ? prev.streakCount + 1 : 0
+      }),
+      true
+    );
   };
 
   const handleNextOrFinish = () => {
@@ -1278,19 +1374,31 @@ export function ForFunZone({
     const nextCursor = funState.activeCursor + 1;
     const finishing = nextCursor >= roundQuestions.length;
     setSelectedOpt(null);
-    commitFunState((prev) => ({
-      ...prev,
-      activeCursor: nextCursor,
-      roundsCompleted: finishing ? prev.roundsCompleted + 1 : prev.roundsCompleted,
-      lastCompletedRoundId: finishing ? roundId : prev.lastCompletedRoundId,
-      totalXp: finishing ? prev.totalXp + 20 : prev.totalXp
-    }));
+    commitFunState(
+      (prev) => ({
+        ...prev,
+        activeCursor: nextCursor,
+        roundsCompleted: finishing ? prev.roundsCompleted + 1 : prev.roundsCompleted,
+        lastCompletedRoundId: finishing ? roundId : prev.lastCompletedRoundId,
+        totalXp: finishing ? prev.totalXp + 25 : prev.totalXp
+      }),
+      finishing
+    );
   };
 
   const handleStartBonusRound = () => {
     if (userRole === 'STUDENT') return;
     const nextCount = targetQuestionCount(funState.roundsCompleted);
-    const { questions, resetSeen } = selectRoundQuestions(roundId + funState.roundsCompleted, nextCount, funState.seenQuestionIds);
+    const { questions, resetSeen } = selectCurriculumRoundQuestions({
+      roundId: roundId + funState.roundsCompleted,
+      count: nextCount,
+      seenQuestionIds: funState.seenQuestionIds,
+      challengeQuestions,
+      courses,
+      userProfile,
+      userRole,
+      matchesStudentScope
+    });
     const ids = questions.map((q) => q.id);
     const nextSeen = resetSeen ? ids : Array.from(new Set([...funState.seenQuestionIds, ...ids]));
     setSelectedOpt(null);
@@ -1304,57 +1412,61 @@ export function ForFunZone({
     }));
   };
 
+  const explanationText = currentQ ? defaultExplanation(currentQ, isArabic) : '';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <div className="m3-card accent-secondary">
-        <div className="row-between">
-          <div className="row-gap">
-            <Clock size={20} style={{ color: 'var(--primary)' }} />
-            <h3 style={{ margin: 0 }}>{strings.pomodoroTitle}</h3>
+      {showInlinePomodoro ? (
+        <div className="m3-card accent-secondary">
+          <div className="row-between">
+            <div className="row-gap">
+              <Clock size={20} style={{ color: 'var(--primary)' }} />
+              <h3 style={{ margin: 0 }}>{strings.pomodoroTitle}</h3>
+            </div>
+            <span className="pill pill-primary">
+              {effectiveFocus ? strings.pomodoroFocusPhase : strings.pomodoroBreakPhase}
+            </span>
           </div>
-          <span className="pill pill-primary">
-            {effectiveFocus ? strings.pomodoroFocusPhase : strings.pomodoroBreakPhase}
-          </span>
-        </div>
 
-        <div style={{ fontSize: '2.6rem', fontWeight: 800, textAlign: 'center', letterSpacing: '0.04em' }}>
-          {mins}:{secs}
-        </div>
+          <div style={{ fontSize: '2.6rem', fontWeight: 800, textAlign: 'center', letterSpacing: '0.04em' }}>
+            {mins}:{secs}
+          </div>
 
-        <div className="row-gap" style={{ justifyContent: 'center' }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              if (usesLiftedPomodoro) {
-                if (effectiveRunning) onPausePomodoro();
-                else onStartPomodoro();
-              } else {
-                setLocalRunning(!localRunning);
-              }
-            }}
-          >
-            {effectiveRunning ? <Pause size={16} /> : <Play size={16} />}
-            <span>{effectiveRunning ? strings.pauseTimerAction : strings.startTimerAction}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outlined"
-            onClick={() => {
-              if (usesLiftedPomodoro) {
-                onResetPomodoro();
-              } else {
-                setLocalRunning(false);
-                setLocalFocusMode(true);
-                setLocalSecondsLeft(focusSecDefault);
-              }
-            }}
-          >
-            <RotateCcw size={16} />
-            <span>{strings.resetTimerAction}</span>
-          </button>
+          <div className="row-gap" style={{ justifyContent: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (usesLiftedPomodoro) {
+                  if (effectiveRunning) onPausePomodoro();
+                  else onStartPomodoro();
+                } else {
+                  setLocalRunning(!localRunning);
+                }
+              }}
+            >
+              {effectiveRunning ? <Pause size={16} /> : <Play size={16} />}
+              <span>{effectiveRunning ? strings.pauseTimerAction : strings.startTimerAction}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-outlined"
+              onClick={() => {
+                if (usesLiftedPomodoro) {
+                  onResetPomodoro();
+                } else {
+                  setLocalRunning(false);
+                  setLocalFocusMode(true);
+                  setLocalSecondsLeft(focusSecDefault);
+                }
+              }}
+            >
+              <RotateCcw size={16} />
+              <span>{strings.resetTimerAction}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="m3-card">
         <div className="row-between" style={{ flexWrap: 'wrap' }}>
@@ -1386,32 +1498,43 @@ export function ForFunZone({
             <Trophy size={34} style={{ color: 'var(--primary)' }} />
             <div style={{ fontWeight: 800, fontSize: '1.08rem' }}>{strings.triviaRoundCompleteTitle}</div>
             <div className="muted">
-              {strings.triviaScoreLabel}: {funState.activeRoundCorrect} / {roundQuestions.length} • +20 XP
+              {strings.triviaScoreLabel}: {funState.activeRoundCorrect} / {roundQuestions.length} • +25 XP
             </div>
-            {userRole !== 'STUDENT' ? (
-              <button type="button" className="btn btn-primary" onClick={handleStartBonusRound}>
-                <RotateCcw size={15} />
-                <span>{strings.triviaStartRoundAction}</span>
-              </button>
-            ) : (
-              <div className="pill pill-tertiary" style={{ padding: '8px 12px', borderRadius: '10px', fontSize: '0.84rem' }}>
-                <Clock size={14} />
-                <span>{strings.nextRoundTimerOnlyHint} ({countdownText})</span>
-              </div>
-            )}
+            <div className="row-gap" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
+              {userRole !== 'STUDENT' ? (
+                <button type="button" className="btn btn-primary" onClick={handleStartBonusRound}>
+                  <RotateCcw size={15} />
+                  <span>{strings.triviaStartRoundAction}</span>
+                </button>
+              ) : (
+                <div className="pill pill-tertiary" style={{ padding: '8px 12px', borderRadius: '10px', fontSize: '0.84rem' }}>
+                  <Clock size={14} />
+                  <span>{strings.nextRoundTimerOnlyHint} ({countdownText})</span>
+                </div>
+              )}
+              {onNavigateToLeaderboard ? (
+                <button type="button" className="btn btn-tonal" onClick={onNavigateToLeaderboard}>
+                  <Trophy size={15} />
+                  <span>{strings.viewLeaderboardAction}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : currentQ ? (
           <>
-            <div className="row-between">
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+              <span className="muted" style={{ fontSize: '0.84rem', fontWeight: 800 }}>
+                {strings.questionWordLabel} {funState.activeCursor + 1} {strings.ofWordLabel} {roundQuestions.length} •{' '}
+                <span style={{ color: 'var(--amber)' }}>
+                  {isArabic ? currentQ.categoryAr : currentQ.categoryEn}
+                </span>
+              </span>
               <span className="pill pill-secondary">
                 {isArabic ? currentQ.categoryAr : currentQ.categoryEn}
               </span>
-              <span className="muted" style={{ fontSize: '0.82rem', fontWeight: 700 }}>
-                {funState.activeCursor + 1} / {roundQuestions.length}
-              </span>
             </div>
 
-            <div style={{ fontWeight: 700, fontSize: '1.04rem' }}>
+            <div style={{ fontWeight: 700, fontSize: '1.04rem', lineHeight: 1.5 }}>
               {isArabic ? currentQ.qAr : currentQ.qEn}
             </div>
 
@@ -1422,7 +1545,7 @@ export function ForFunZone({
                 const isChosen = idx === selectedOpt;
                 return (
                   <button
-                    key={opt}
+                    key={`${opt}_${idx}`}
                     type="button"
                     className={`btn ${
                       answered
@@ -1433,7 +1556,7 @@ export function ForFunZone({
                             : 'btn-outlined'
                         : 'btn-outlined'
                     }`}
-                    style={{ justifyContent: 'space-between' }}
+                    style={{ justifyContent: 'space-between', textAlign: 'start' }}
                     onClick={() => handleAnswerOption(idx)}
                   >
                     <span>{opt}</span>
@@ -1442,6 +1565,15 @@ export function ForFunZone({
                 );
               })}
             </div>
+
+            {selectedOpt !== null && explanationText ? (
+              <div className="explanation-callout">
+                <div style={{ fontWeight: 800, fontSize: '0.82rem', color: 'var(--amber)' }}>
+                  {strings.questionExplanationLabel}
+                </div>
+                <div style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>{explanationText}</div>
+              </div>
+            ) : null}
 
             {selectedOpt !== null ? (
               <button type="button" className="btn btn-tonal" onClick={handleNextOrFinish}>

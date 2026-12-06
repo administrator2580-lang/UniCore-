@@ -11,7 +11,11 @@ data class FunTriviaQuestion(
     val qEn: String,
     val optionsAr: List<String>,
     val optionsEn: List<String>,
-    val correctIdx: Int
+    val correctIdx: Int,
+    val courseId: String? = null,
+    val explanationAr: String = "",
+    val explanationEn: String = "",
+    val isCurriculumQuestion: Boolean = false
 )
 
 object FunTriviaEngine {
@@ -81,6 +85,235 @@ object FunTriviaEngine {
             shuffleOptions(base, optSeed)
         } else {
             base
+        }
+    }
+
+    fun fromChallengeQuestion(cq: ChallengeQuestion): FunTriviaQuestion {
+        val cleanTitle = cq.courseTitle.ifBlank { "Course" }
+        val cleanOpts = cq.options.ifEmpty { listOf("True", "False") }
+        return FunTriviaQuestion(
+            id = "cq_${cq.id}",
+            categoryAr = cleanTitle,
+            categoryEn = cleanTitle,
+            qAr = cq.question,
+            qEn = cq.question,
+            optionsAr = cleanOpts,
+            optionsEn = cleanOpts,
+            correctIdx = cq.correctIdx.coerceIn(0, cleanOpts.lastIndex),
+            courseId = cq.courseId,
+            explanationAr = cq.explanation,
+            explanationEn = cq.explanation,
+            isCurriculumQuestion = true
+        )
+    }
+
+    fun filterQuestionsForUser(
+        challengeQuestions: List<ChallengeQuestion>,
+        studentCourses: List<Course>,
+        userProfile: UserProfile?,
+        userRole: UserRole
+    ): List<FunTriviaQuestion> {
+        val visibleCourseIds = studentCourses
+            .filter { course ->
+                AcademicScopeFilter.matchesStudentScope(
+                    userProfile = userProfile,
+                    userRole = userRole,
+                    itemDeptId = course.departmentId,
+                    itemDeptName = course.departmentName,
+                    itemYear = course.academicYear,
+                    itemSection = course.sectionName,
+                    itemCourseId = course.id
+                )
+            }
+            .map { it.id }
+            .toSet()
+
+        return challengeQuestions
+            .asSequence()
+            .filter { it.published && it.question.isNotBlank() && it.options.size >= 2 }
+            .filter { q ->
+                if (userRole != UserRole.STUDENT) {
+                    AcademicScopeFilter.matchesStudentScope(
+                        userProfile = userProfile,
+                        userRole = userRole,
+                        itemDeptId = q.departmentId,
+                        itemDeptName = q.departmentName,
+                        itemYear = q.academicYear,
+                        itemSection = q.sectionName,
+                        itemCourseId = q.courseId
+                    )
+                } else {
+                    val scopeOk = AcademicScopeFilter.matchesStudentScope(
+                        userProfile = userProfile,
+                        userRole = userRole,
+                        itemDeptId = q.departmentId,
+                        itemDeptName = q.departmentName,
+                        itemYear = q.academicYear,
+                        itemSection = q.sectionName,
+                        itemCourseId = q.courseId
+                    )
+                    scopeOk && (visibleCourseIds.isEmpty() || q.courseId in visibleCourseIds || q.academicYear.equals("ALL", ignoreCase = true))
+                }
+            }
+            .map { fromChallengeQuestion(it) }
+            .toList()
+    }
+
+    fun buildCourseFallbackQuestions(
+        studentCourses: List<Course>,
+        userProfile: UserProfile?,
+        userRole: UserRole
+    ): List<FunTriviaQuestion> {
+        val scopedCourses = studentCourses.filter { course ->
+            AcademicScopeFilter.matchesStudentScope(
+                userProfile = userProfile,
+                userRole = userRole,
+                itemDeptId = course.departmentId,
+                itemDeptName = course.departmentName,
+                itemYear = course.academicYear,
+                itemSection = course.sectionName,
+                itemCourseId = course.id
+            )
+        }
+        if (scopedCourses.isEmpty()) return emptyList()
+
+        val list = mutableListOf<FunTriviaQuestion>()
+        scopedCourses.forEach { c ->
+            val cleanTitle = c.title.trim()
+            if (cleanTitle.length < 2) return@forEach
+            val deptLabelAr = c.departmentName?.takeIf { it.isNotBlank() } ?: "القسم العام"
+            val deptLabelEn = c.departmentName?.takeIf { it.isNotBlank() } ?: "General Department"
+            val yearLabelAr = c.academicYear?.takeIf { it.isNotBlank() && !it.equals("ALL", true) } ?: "كل الفرق"
+            val yearLabelEn = c.academicYear?.takeIf { it.isNotBlank() && !it.equals("ALL", true) } ?: "All Years"
+
+            if (c.description.trim().length >= 12) {
+                val snippet = c.description.trim().take(120)
+                list.add(
+                    FunTriviaQuestion(
+                        id = "course_desc_${c.id}",
+                        categoryAr = cleanTitle,
+                        categoryEn = cleanTitle,
+                        qAr = "أي وصف يطابق موضوع ومحتوى مقرر «$cleanTitle»؟",
+                        qEn = "Which description matches the scope of \"$cleanTitle\"?",
+                        optionsAr = listOf(
+                            snippet,
+                            "تدريب عملي منفصل عن مقررات $deptLabelAr",
+                            "أنشطة إدارية عامة غير مقررة على $yearLabelAr"
+                        ),
+                        optionsEn = listOf(
+                            snippet,
+                            "Unrelated lab orientation outside $deptLabelEn",
+                            "General administrative guidelines not tied to $yearLabelEn"
+                        ),
+                        correctIdx = 0,
+                        courseId = c.id,
+                        explanationAr = "وفق توصيف مقرر $cleanTitle ($yearLabelAr): $snippet",
+                        explanationEn = "Per $cleanTitle ($yearLabelEn) syllabus: $snippet",
+                        isCurriculumQuestion = true
+                    )
+                )
+            }
+            if (c.hasAttachment && !c.attachmentName.isNullOrBlank()) {
+                val attName = c.attachmentName.trim()
+                list.add(
+                    FunTriviaQuestion(
+                        id = "course_file_${c.id}",
+                        categoryAr = cleanTitle,
+                        categoryEn = cleanTitle,
+                        qAr = "ما اسم الملف العلمي المعتمد المرفوع حالياً لمقرر «$cleanTitle»؟",
+                        qEn = "Which official study file is attached for \"$cleanTitle\"?",
+                        optionsAr = listOf(attName, "لا توجد ملفات مرفوعة للمادة", "ملف إرشادات عامة فقط"),
+                        optionsEn = listOf(attName, "No study file uploaded", "General campus notice only"),
+                        correctIdx = 0,
+                        courseId = c.id,
+                        explanationAr = "الملف المرفوع لمقرر $cleanTitle هو: $attName، ويمكنك تلخيصه في المساعد الذكي.",
+                        explanationEn = "The uploaded material for $cleanTitle is $attName (ready in AI Tutor).",
+                        isCurriculumQuestion = true
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun selectCurriculumRoundQuestions(
+        roundId: Long,
+        count: Int,
+        seenQuestionIds: Set<String>,
+        challengeQuestions: List<ChallengeQuestion>,
+        studentCourses: List<Course>,
+        userProfile: UserProfile?,
+        userRole: UserRole
+    ): Pair<List<FunTriviaQuestion>, Boolean> {
+        val dbPool = filterQuestionsForUser(challengeQuestions, studentCourses, userProfile, userRole)
+        val courseFallback = if (dbPool.isEmpty()) {
+            buildCourseFallbackQuestions(studentCourses, userProfile, userRole)
+        } else {
+            emptyList()
+        }
+        val activePool = when {
+            dbPool.isNotEmpty() -> dbPool
+            courseFallback.isNotEmpty() -> courseFallback
+            else -> BANK
+        }
+
+        val targetSize = if (dbPool.isNotEmpty()) {
+            count.coerceIn(1, 10).coerceAtMost(activePool.size)
+        } else {
+            count.coerceIn(3, 10).coerceAtMost(activePool.size.coerceAtLeast(1))
+        }
+
+        val unseen = activePool.filter { it.id !in seenQuestionIds }
+        val resetSeen = unseen.size < targetSize
+        val candidatePool = if (resetSeen) activePool else unseen
+
+        val seeded = candidatePool.sortedBy { q ->
+            (q.id.hashCode().toLong() * 1103515245L + roundId * 12345L) and 0x7FFFFFFFL
+        }
+        val selected = seeded.take(targetSize).mapIndexed { idx, q ->
+            val optSeed = (roundId * 6364136223846793005L) xor
+                (q.id.hashCode().toLong() * 1442695040888963407L) xor
+                (idx.toLong() + 1L)
+            shuffleOptions(q, optSeed)
+        }
+        return selected to resetSeen
+    }
+
+    fun findCurriculumQuestionById(
+        id: String,
+        roundId: Long? = null,
+        challengeQuestions: List<ChallengeQuestion> = emptyList(),
+        studentCourses: List<Course> = emptyList(),
+        userProfile: UserProfile? = null,
+        userRole: UserRole = UserRole.STUDENT
+    ): FunTriviaQuestion? {
+        val raw = if (id.startsWith("cq_")) {
+            challengeQuestions.firstOrNull { "cq_${it.id}" == id }?.let { fromChallengeQuestion(it) }
+        } else {
+            buildCourseFallbackQuestions(studentCourses, userProfile, userRole).firstOrNull { it.id == id }
+                ?: BANK.firstOrNull { it.id == id }
+        } ?: return null
+
+        return if (roundId != null) {
+            val optSeed = (roundId * 6364136223846793005L) xor
+                (raw.id.hashCode().toLong() * 1442695040888963407L) xor
+                (raw.optionsEn.size.toLong())
+            shuffleOptions(raw, optSeed)
+        } else {
+            raw
+        }
+    }
+
+    fun defaultExplanation(question: FunTriviaQuestion, isArabic: Boolean): String {
+        val explicit = if (isArabic) question.explanationAr else question.explanationEn
+        if (explicit.isNotBlank()) return explicit
+        val opts = if (isArabic) question.optionsAr else question.optionsEn
+        val answer = opts.getOrNull(question.correctIdx).orEmpty()
+        val courseLabel = if (isArabic) question.categoryAr else question.categoryEn
+        return if (isArabic) {
+            "الإجابة الصحيحة في $courseLabel هي: $answer"
+        } else {
+            "Correct answer in $courseLabel: $answer"
         }
     }
 
@@ -305,3 +538,86 @@ object StudentProgressCalculator {
         return yearMatch || deptMatch || courseYearOrDeptMatch
     }
 }
+
+enum class LeaderboardScope {
+    SECTION,
+    YEAR,
+    ALL
+}
+
+data class RankedLeaderboardRow(
+    val entry: LeaderboardEntry,
+    val rank: Int
+)
+
+object LeaderboardCalculator {
+    fun filterAndRank(
+        entries: List<LeaderboardEntry>,
+        userProfile: UserProfile?,
+        userRole: UserRole,
+        scope: LeaderboardScope,
+        staffDepartmentId: String? = null,
+        staffAcademicYear: String? = null
+    ): List<RankedLeaderboardRow> {
+        val studentEntries = entries.filter {
+            it.role.equals(UserRole.STUDENT.name, ignoreCase = true) && it.displayName.isNotBlank()
+        }
+
+        val targetDeptId = if (userRole == UserRole.STUDENT) userProfile?.departmentId else staffDepartmentId ?: userProfile?.departmentId
+        val targetDeptName = if (userRole == UserRole.STUDENT) userProfile?.departmentName else null
+        val targetYear = if (userRole == UserRole.STUDENT) userProfile?.academicYear else staffAcademicYear ?: userProfile?.academicYear
+        val targetSection = userProfile?.sectionName
+
+        val filtered = studentEntries.filter { entry ->
+            when (scope) {
+                LeaderboardScope.ALL -> {
+                    val deptOk = targetDeptId.isNullOrBlank() || targetDeptId == "ALL" ||
+                        entry.departmentId.equals(targetDeptId, ignoreCase = true)
+                    val yearOk = targetYear.isNullOrBlank() || targetYear == "ALL" ||
+                        entry.academicYear.equals(targetYear, ignoreCase = true)
+                    if (userRole == UserRole.STUDENT) {
+                        val myDeptOk = (userProfile?.departmentId.isNullOrBlank() && userProfile?.departmentName.isNullOrBlank()) ||
+                            (!userProfile?.departmentId.isNullOrBlank() && entry.departmentId == userProfile?.departmentId) ||
+                            (!userProfile?.departmentName.isNullOrBlank() && entry.departmentName.equals(userProfile?.departmentName, ignoreCase = true))
+                        val myYearOk = userProfile?.academicYear.isNullOrBlank() ||
+                            entry.academicYear.equals(userProfile?.academicYear, ignoreCase = true)
+                        myDeptOk && myYearOk
+                    } else {
+                        deptOk && yearOk
+                    }
+                }
+                LeaderboardScope.YEAR -> {
+                    val deptOk = (targetDeptId.isNullOrBlank() && targetDeptName.isNullOrBlank()) ||
+                        (!targetDeptId.isNullOrBlank() && entry.departmentId == targetDeptId) ||
+                        (!targetDeptName.isNullOrBlank() && entry.departmentName.equals(targetDeptName, ignoreCase = true))
+                    val yearOk = targetYear.isNullOrBlank() || targetYear == "ALL" ||
+                        entry.academicYear.equals(targetYear, ignoreCase = true)
+                    deptOk && yearOk
+                }
+                LeaderboardScope.SECTION -> {
+                    val deptOk = (targetDeptId.isNullOrBlank() && targetDeptName.isNullOrBlank()) ||
+                        (!targetDeptId.isNullOrBlank() && entry.departmentId == targetDeptId) ||
+                        (!targetDeptName.isNullOrBlank() && entry.departmentName.equals(targetDeptName, ignoreCase = true))
+                    val yearOk = targetYear.isNullOrBlank() || targetYear == "ALL" ||
+                        entry.academicYear.equals(targetYear, ignoreCase = true)
+                    val secOk = targetSection.isNullOrBlank() ||
+                        com.example.util.ArabicNormalizer.sectionsMatch(targetSection, entry.sectionName ?: entry.sectionKey)
+                    deptOk && yearOk && secOk
+                }
+            }
+        }
+
+        val sorted = filtered.sortedWith(
+            compareByDescending<LeaderboardEntry> { it.totalXp }
+                .thenByDescending { it.streakCount }
+                .thenByDescending { it.roundsCompleted }
+                .thenBy { it.updatedAtMillis }
+                .thenBy { it.displayName.lowercase(Locale.ROOT) }
+        )
+
+        return sorted.mapIndexed { index, entry ->
+            RankedLeaderboardRow(entry = entry, rank = index + 1)
+        }
+    }
+}
+

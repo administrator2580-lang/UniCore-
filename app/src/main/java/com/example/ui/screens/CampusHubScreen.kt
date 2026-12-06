@@ -87,6 +87,7 @@ import com.example.data.model.AcademicScopeFilter
 import com.example.data.model.AssignmentItem
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
+import com.example.data.model.ChallengeQuestion
 import com.example.data.model.Course
 import com.example.data.model.FunTriviaEngine
 import com.example.data.model.InstructionNotice
@@ -131,6 +132,7 @@ fun CampusHubScreen(
     instructionsState: UiState<List<InstructionNotice>>,
     attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
     allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList()),
+    challengeQuestionsState: UiState<List<ChallengeQuestion>> = UiState.Success(emptyList()),
     onToggleAssignmentCompleted: (String) -> Unit,
     onCreateScheduleItem: (
         title: String,
@@ -378,7 +380,12 @@ fun CampusHubScreen(
                 onResetPomodoro = onResetPomodoro,
                 onSwitchPomodoroPhase = onSwitchPomodoroPhase,
                 onStartOrSyncFunRound = onStartOrSyncFunRound,
-                onRecordFunAnswer = onRecordFunAnswer
+                onRecordFunAnswer = onRecordFunAnswer,
+                courses = rawCourses,
+                challengeQuestions = (challengeQuestionsState as? UiState.Success)?.data.orEmpty(),
+                userProfile = userProfile,
+                userRole = userRole,
+                showInlinePomodoro = true
             )
         }
     }
@@ -1531,7 +1538,13 @@ fun ForFunSectionView(
     onResetPomodoro: () -> Unit = {},
     onSwitchPomodoroPhase: (Boolean) -> Unit = {},
     onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit,
-    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit
+    onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit,
+    courses: List<Course> = emptyList(),
+    challengeQuestions: List<ChallengeQuestion> = emptyList(),
+    userProfile: UserProfile? = null,
+    userRole: UserRole = UserRole.STUDENT,
+    showInlinePomodoro: Boolean = true,
+    onNavigateToLeaderboard: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -1554,15 +1567,56 @@ fun ForFunSectionView(
     val hasNewRoundBadge = roundId > funPrefs.funLastCompletedRoundId
     val targetCount = FunTriviaEngine.targetQuestionCount(funPrefs.funRoundsCompleted)
 
-    val roundQuestions = remember(roundId, funPrefs.funActiveRoundId, funPrefs.funActiveQuestionIds, targetCount) {
+    val dbPoolCount = remember(challengeQuestions, courses, userProfile, userRole) {
+        FunTriviaEngine.filterQuestionsForUser(challengeQuestions, courses, userProfile, userRole).size
+    }
+    val courseFallbackCount = remember(courses, userProfile, userRole) {
+        FunTriviaEngine.buildCourseFallbackQuestions(courses, userProfile, userRole).size
+    }
+
+    val roundQuestions = remember(
+        roundId,
+        funPrefs.funActiveRoundId,
+        funPrefs.funActiveQuestionIds,
+        targetCount,
+        challengeQuestions,
+        courses,
+        userProfile,
+        userRole
+    ) {
         if (funPrefs.funActiveRoundId == roundId && funPrefs.funActiveQuestionIds.isNotBlank()) {
             val resolved = funPrefs.funActiveQuestionIds
                 .split(",")
-                .mapNotNull { FunTriviaEngine.findById(it.trim(), roundId) }
+                .mapNotNull {
+                    FunTriviaEngine.findCurriculumQuestionById(
+                        id = it.trim(),
+                        roundId = roundId,
+                        challengeQuestions = challengeQuestions,
+                        studentCourses = courses,
+                        userProfile = userProfile,
+                        userRole = userRole
+                    )
+                }
             if (resolved.isNotEmpty()) resolved
-            else FunTriviaEngine.selectRoundQuestions(roundId, targetCount, funPrefs.funSeenQuestionIds).first
+            else FunTriviaEngine.selectCurriculumRoundQuestions(
+                roundId = roundId,
+                count = targetCount,
+                seenQuestionIds = funPrefs.funSeenQuestionIds,
+                challengeQuestions = challengeQuestions,
+                studentCourses = courses,
+                userProfile = userProfile,
+                userRole = userRole
+            ).first
         } else {
-            FunTriviaEngine.selectRoundQuestions(roundId, targetCount, funPrefs.funSeenQuestionIds).first
+            FunTriviaEngine.selectCurriculumRoundQuestions(
+                roundId = roundId,
+                count = targetCount,
+                seenQuestionIds = funPrefs.funSeenQuestionIds,
+                challengeQuestions = challengeQuestions,
+                studentCourses = courses,
+                userProfile = userProfile,
+                userRole = userRole
+            ).first
         }
     }
 
@@ -1577,12 +1631,32 @@ fun ForFunSectionView(
     }
     var selectedAnswer by remember(roundId) { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(roundId, funPrefs.funActiveRoundId) {
-        if (funPrefs.funActiveRoundId != roundId) {
-            val (picked, resetSeen) = FunTriviaEngine.selectRoundQuestions(
+    LaunchedEffect(
+        roundId,
+        funPrefs.funActiveRoundId,
+        funPrefs.funActiveAnsweredCount,
+        funPrefs.funActiveQuestionIds,
+        dbPoolCount,
+        courseFallbackCount
+    ) {
+        val activeIds = funPrefs.funActiveQuestionIds.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        val activeHasDb = activeIds.any { it.startsWith("cq_") }
+        val activeHasCourseFallback = activeIds.any { it.startsWith("course_") }
+        val needsUpgradeToCurriculum = funPrefs.funActiveRoundId == roundId &&
+            funPrefs.funActiveAnsweredCount == 0 && (
+                (dbPoolCount > 0 && !activeHasDb) ||
+                    (dbPoolCount == 0 && courseFallbackCount > 0 && !activeHasCourseFallback)
+                )
+
+        if (funPrefs.funActiveRoundId != roundId || needsUpgradeToCurriculum) {
+            val (picked, resetSeen) = FunTriviaEngine.selectCurriculumRoundQuestions(
                 roundId = roundId,
                 count = targetCount,
-                seenQuestionIds = funPrefs.funSeenQuestionIds
+                seenQuestionIds = funPrefs.funSeenQuestionIds,
+                challengeQuestions = challengeQuestions,
+                studentCourses = courses,
+                userProfile = userProfile,
+                userRole = userRole
             )
             onStartOrSyncFunRound(roundId, picked.map { it.id }, resetSeen)
             viewingIdx = 0
@@ -1595,69 +1669,71 @@ fun ForFunSectionView(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.pomodoroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        if (pomodoroState.sessionsCompleted > 0) {
-                            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
-                                Text(
-                                    text = if (isAr) "${pomodoroState.sessionsCompleted} جلسة" else "${pomodoroState.sessionsCompleted} done",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+        if (showInlinePomodoro) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text(strings.pomodoroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            }
+                            if (pomodoroState.sessionsCompleted > 0) {
+                                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
+                                    Text(
+                                        text = if (isAr) "${pomodoroState.sessionsCompleted} جلسة" else "${pomodoroState.sessionsCompleted} done",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = pomodoroState.isFocusPhase,
-                            onClick = { onSwitchPomodoroPhase(true) },
-                            label = { Text("${strings.pomodoroFocusPhase} (${pomodoroState.focusMinutes} ${strings.minutesShort})") }
-                        )
-                        FilterChip(
-                            selected = !pomodoroState.isFocusPhase,
-                            onClick = { onSwitchPomodoroPhase(false) },
-                            label = { Text("${strings.pomodoroBreakPhase} (${pomodoroState.breakMinutes} ${strings.minutesShort})") }
-                        )
-                    }
-
-                    Text(
-                        text = formattedClock,
-                        style = MaterialTheme.typography.displaySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onTogglePomodoroRun,
-                            modifier = Modifier.testTag("pomodoro_toggle_button")
-                        ) {
-                            Icon(if (pomodoroState.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(if (pomodoroState.isRunning) strings.pomodoroPause else strings.pomodoroStart)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = pomodoroState.isFocusPhase,
+                                onClick = { onSwitchPomodoroPhase(true) },
+                                label = { Text("${strings.pomodoroFocusPhase} (${pomodoroState.focusMinutes} ${strings.minutesShort})") }
+                            )
+                            FilterChip(
+                                selected = !pomodoroState.isFocusPhase,
+                                onClick = { onSwitchPomodoroPhase(false) },
+                                label = { Text("${strings.pomodoroBreakPhase} (${pomodoroState.breakMinutes} ${strings.minutesShort})") }
+                            )
                         }
-                        OutlinedButton(onClick = onResetPomodoro) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(strings.pomodoroReset)
+
+                        Text(
+                            text = formattedClock,
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onTogglePomodoroRun,
+                                modifier = Modifier.testTag("pomodoro_toggle_button")
+                            ) {
+                                Icon(if (pomodoroState.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (pomodoroState.isRunning) strings.pomodoroPause else strings.pomodoroStart)
+                            }
+                            OutlinedButton(onClick = onResetPomodoro) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(strings.pomodoroReset)
+                            }
                         }
                     }
                 }
@@ -1670,9 +1746,9 @@ fun ForFunSectionView(
                     .fillMaxWidth()
                     .testTag("fun_trivia_card"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.24f))
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1681,81 +1757,88 @@ fun ForFunSectionView(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(strings.triviaTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (isAr) "تتجدد الجولة تلقائياً كل 12 ساعة (${roundQuestions.size} أسئلة)"
-                                else "Rotates every 12h UTC (${roundQuestions.size} questions)",
+                                text = if (isAr) "أسئلة المنهج • تتجدد كل 12 ساعة ($countdownText)"
+                                else "Curriculum Quiz • Refreshes every 12h ($countdownText)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (hasNewRoundBadge) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = GoldGlow.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.4f)),
                                 shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.testTag("fun_new_round_badge")
                             ) {
                                 Text(
-                                    text = if (isAr) "جولة جديدة متاحة!" else "New Round Ready!",
+                                    text = if (isAr) "جولة جديدة" else "New Round",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = AmberSpark,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    // Crisp 1-row stats strip (XP, Streak, Rounds)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.small) {
+                        Surface(
+                            color = GoldGlow.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.3f)),
+                            shape = MaterialTheme.shapes.small
+                        ) {
                             Text(
                                 text = "${funPrefs.funXp} XP",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                color = AmberSpark,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.small
+                        ) {
                             Text(
-                                text = if (isAr) "سلسلة: ${funPrefs.funStreak}" else "Streak: ${funPrefs.funStreak}",
+                                text = if (isAr) "سلسلة: ${funPrefs.funStreak} 🔥" else "Streak: ${funPrefs.funStreak} 🔥",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.small
+                        ) {
                             Text(
                                 text = if (isAr) "جولات: ${funPrefs.funRoundsCompleted}" else "Rounds: ${funPrefs.funRoundsCompleted}",
                                 style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f), shape = MaterialTheme.shapes.small) {
-                            Text(
-                                text = if (isAr) "التحديث خلال $countdownText" else "Next: $countdownText",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
 
                     if (isRoundCompleted) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            color = GoldGlow.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
                                     text = if (isAr) "أحسنت! اكتملت جولة الـ 12 ساعة الحالية" else "Round Complete!",
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = AmberSpark
                                 )
                                 Text(
                                     text = if (isAr) {
@@ -1766,22 +1849,32 @@ fun ForFunSectionView(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (onNavigateToLeaderboard != null) {
+                                    FilledTonalButton(
+                                        onClick = onNavigateToLeaderboard,
+                                        modifier = Modifier.testTag("fun_view_leaderboard_button")
+                                    ) {
+                                        Text(strings.viewLeaderboardAction)
+                                    }
+                                }
                             }
                         }
                     } else if (roundQuestions.isNotEmpty()) {
                         val safeIdx = viewingIdx.coerceIn(0, roundQuestions.lastIndex)
                         val currentQ = roundQuestions[safeIdx]
                         val correctInRound = if (funPrefs.funActiveRoundId == roundId) funPrefs.funActiveCorrectCount else 0
+                        val courseDisplay = if (isAr) currentQ.categoryAr else currentQ.categoryEn
 
                         Text(
                             text = if (isAr) {
-                                "سؤال ${safeIdx + 1} من ${roundQuestions.size} • ${currentQ.categoryAr}"
+                                "سؤال ${safeIdx + 1} من ${roundQuestions.size} • $courseDisplay"
                             } else {
-                                "Question ${safeIdx + 1} of ${roundQuestions.size} • ${currentQ.categoryEn}"
+                                "Question ${safeIdx + 1} of ${roundQuestions.size} • $courseDisplay"
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AmberSpark,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("fun_question_header")
                         )
 
                         Text(
@@ -1794,6 +1887,11 @@ fun ForFunSectionView(
                         opts.forEachIndexed { idx, optLabel ->
                             val picked = selectedAnswer == idx
                             val isCorrectOption = idx == currentQ.correctIdx
+                            val optionBorderColor = when {
+                                selectedAnswer != null && isCorrectOption -> MaterialTheme.colorScheme.secondary
+                                picked && !isCorrectOption -> MaterialTheme.colorScheme.error
+                                else -> GoldGlow.copy(alpha = 0.28f)
+                            }
                             OutlinedButton(
                                 onClick = {
                                     if (selectedAnswer == null) {
@@ -1809,7 +1907,10 @@ fun ForFunSectionView(
                                         )
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().testTag("trivia_option_$idx")
+                                border = BorderStroke(1.dp, optionBorderColor),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("trivia_option_$idx")
                             ) {
                                 Text(
                                     text = when {
@@ -1821,18 +1922,48 @@ fun ForFunSectionView(
                                         selectedAnswer != null && isCorrectOption -> MaterialTheme.colorScheme.secondary
                                         picked && !isCorrectOption -> MaterialTheme.colorScheme.error
                                         else -> MaterialTheme.colorScheme.onSurface
-                                    }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
 
                         if (selectedAnswer != null) {
+                            val explanationText = FunTriviaEngine.defaultExplanation(currentQ, isAr)
+                            Surface(
+                                color = GoldGlow.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.35f)),
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("trivia_explanation_box")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = strings.questionExplanationLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AmberSpark
+                                    )
+                                    Text(
+                                        text = explanationText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
                             FilledTonalButton(
                                 onClick = {
                                     viewingIdx = safeIdx + 1
                                     selectedAnswer = null
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("trivia_next_question_button")
                             ) {
                                 Text(
                                     if (safeIdx + 1 >= roundQuestions.size) {

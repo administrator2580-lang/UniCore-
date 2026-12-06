@@ -37,10 +37,12 @@ import {
   subscribeAssignmentSubmissions,
   subscribeAttendanceSessions,
   subscribeAuditLogs,
+  subscribeChallengeQuestions,
   subscribeCourses,
   subscribeDepartments,
   subscribeDriveFolders,
   subscribeInstructions,
+  subscribeLeaderboardEntries,
   subscribeLectureAttendances,
   subscribeLectures,
   subscribeNotifications,
@@ -58,10 +60,11 @@ import {
   rotateAttendanceToken,
   endAttendanceSession,
   submitQrAttendanceCheckIn,
+  syncMyLeaderboardEntry,
   upsertManualAttendanceRecord,
   fetchUserEmailForReport
 } from './data/firestoreService';
-import { currentRoundId } from './data/funTrivia';
+import { currentRoundId, loadFunState } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
 import { safeUserErrorMessage } from './security/validators';
 import { sectionsMatch } from './utils/arabicNormalize';
@@ -323,12 +326,15 @@ function AuthenticatedShell({
   const [usersDirectory, setUsersDirectory] = useState([]);
   const [roleInvites, setRoleInvites] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [challengeQuestions, setChallengeQuestions] = useState([]);
+  const [leaderboardEntries, setLeaderboardEntries] = useState([]);
 
   const [pomodoroState, setPomodoroState] = useState(() => loadPomodoroState(25 * 60, 5 * 60));
   const prevPomodoroBoundsRef = useRef({ focusSec: 25 * 60, breakSec: 5 * 60 });
   const lastRoundRef = useRef(currentRoundId(Date.now()));
   const seenNotifsRef = useRef({ initialized: false, ids: new Set() });
   const lastFoldersSigRef = useRef(null);
+  const leaderboardBackfilledUidRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -416,6 +422,8 @@ function AuthenticatedShell({
       ),
       subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))),
       subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))),
+      subscribeChallengeQuestions(db, isAdmin, studentYear, setChallengeQuestions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync challenge questions.'))),
+      subscribeLeaderboardEntries(db, setLeaderboardEntries, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync leaderboard.'))),
       subscribeAttendanceSessions(db, isAdmin, studentYear, setAttendanceSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync QR attendance sessions.'))),
       subscribeAllAttendanceRecords(db, uid, isAdmin, setAttendanceRecords, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync attendance records.'))),
       subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.'))),
@@ -437,6 +445,22 @@ function AuthenticatedShell({
     }
     return () => unsubs.forEach((u) => u && u());
   }, [db, uid, userRole, isAdmin, isBlockedNonSuper, studentYear]);
+
+  // One-time student XP backfill to public-safe leaderboard_entries
+  useEffect(() => {
+    if (userRole !== 'STUDENT' || !userProfile || userProfile.userId !== uid) return;
+    if (leaderboardBackfilledUidRef.current === uid) return;
+    const localFun = loadFunState();
+    leaderboardBackfilledUidRef.current = uid;
+    if ((localFun.totalXp || 0) > 0 || (localFun.roundsCompleted || 0) > 0) {
+      syncMyLeaderboardEntry(db, auth, userProfile, {
+        totalXp: localFun.totalXp,
+        streakCount: localFun.streakCount,
+        roundsCompleted: localFun.roundsCompleted,
+        lastRoundId: localFun.lastCompletedRoundId
+      }).catch(() => {});
+    }
+  }, [db, auth, uid, userRole, userProfile]);
 
   useEffect(() => {
     if (!activeHostSessionId) {
@@ -843,6 +867,26 @@ function AuthenticatedShell({
       endAtMs: 0,
       remainingSeconds: pomodoroFocusSec
     });
+  };
+
+  const handleSwitchPomodoroPhase = (isFocusPhase) => {
+    const nextPhase = isFocusPhase ? 'FOCUS' : 'BREAK';
+    setPomodoroState({
+      phase: nextPhase,
+      running: false,
+      endAtMs: 0,
+      remainingSeconds: isFocusPhase ? pomodoroFocusSec : pomodoroBreakSec
+    });
+  };
+
+  const handleFunProgressUpdated = (nextFunState) => {
+    if (userRole !== 'STUDENT' || !userProfile || !nextFunState) return;
+    syncMyLeaderboardEntry(db, auth, userProfile, {
+      totalXp: nextFunState.totalXp,
+      streakCount: nextFunState.streakCount,
+      roundsCompleted: nextFunState.roundsCompleted,
+      lastRoundId: nextFunState.lastCompletedRoundId
+    }).catch(() => {});
   };
 
   const handleJoinLecture = (lecture) => {
@@ -1258,6 +1302,7 @@ function AuthenticatedShell({
               <ChallengesView
                 strings={strings}
                 language={prefs.language}
+                clients={clients}
                 db={db}
                 auth={auth}
                 userRole={userRole}
@@ -1265,12 +1310,17 @@ function AuthenticatedShell({
                 systemSettings={systemSettings}
                 departments={departments}
                 courses={courses}
+                driveFiles={driveFiles}
                 quizzes={quizzes}
                 attempts={attempts}
+                challengeQuestions={challengeQuestions}
+                leaderboardEntries={leaderboardEntries}
                 pomodoroState={pomodoroState}
                 onStartPomodoro={handleStartPomodoro}
                 onPausePomodoro={handlePausePomodoro}
                 onResetPomodoro={handleResetPomodoro}
+                onSwitchPomodoroPhase={handleSwitchPomodoroPhase}
+                onFunProgressUpdated={handleFunProgressUpdated}
                 onQuizActiveChange={setIsTakingQuiz}
                 onShowToast={onShowToast}
               />

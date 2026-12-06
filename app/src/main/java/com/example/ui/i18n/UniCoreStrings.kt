@@ -547,6 +547,78 @@ Wishing you continued success 🎓✨"""
     val switchBackupServerAction: String
         get() = if (language == AppLanguage.ARABIC) "تبديل للسيرفر الاحتياطي" else "Switch Backup Server"
 
+    val leaderboardTabTitle: String
+        get() = if (language == AppLanguage.ARABIC) "الترتيب" else "Leaderboard"
+
+    val leaderboardHeaderTitle: String
+        get() = if (language == AppLanguage.ARABIC) "لوحة الترتيب والمنافسة" else "XP & Streak Leaderboard"
+
+    val leaderboardSectionScope: String
+        get() = if (language == AppLanguage.ARABIC) "السكشن" else "My Section"
+
+    val leaderboardYearScope: String
+        get() = if (language == AppLanguage.ARABIC) "الفرقة بالكامل" else "Full Year"
+
+    val leaderboardAllScope: String
+        get() = if (language == AppLanguage.ARABIC) "الكل" else "All"
+
+    val myRankTitle: String
+        get() = if (language == AppLanguage.ARABIC) "ترتيبي الحالي" else "My Current Rank"
+
+    val leaderboardEmpty: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "لا توجد نقاط مسجلة في هذا النطاق بعد. ابدأ حل التحديات لتتصدر القائمة!"
+        } else {
+            "No XP scores recorded in this scope yet. Solve challenges to climb the ranks!"
+        }
+
+    val showMoreRankings: String
+        get() = if (language == AppLanguage.ARABIC) "عرض باقي الترتيب" else "Show Full Rankings"
+
+    val showLessRankings: String
+        get() = if (language == AppLanguage.ARABIC) "تصغير القائمة" else "Show Top 5"
+
+    val questionExplanationLabel: String
+        get() = if (language == AppLanguage.ARABIC) "توضيح الإجابة" else "Answer Explanation"
+
+    val questionBankTitle: String
+        get() = if (language == AppLanguage.ARABIC) "بنك أسئلة المنهج" else "Curriculum Question Bank"
+
+    val manageQuestionBankAction: String
+        get() = if (language == AppLanguage.ARABIC) "بنك الأسئلة" else "Question Bank"
+
+    val addManualQuestionTab: String
+        get() = if (language == AppLanguage.ARABIC) "إضافة يدوية" else "Manual Add"
+
+    val generateAiQuestionsTab: String
+        get() = if (language == AppLanguage.ARABIC) "توليد بالذكاء الاصطناعي" else "AI Generate"
+
+    val generateFromCourseBtn: String
+        get() = if (language == AppLanguage.ARABIC) "توليد أسئلة من ملفات ومحتوى المادة" else "Generate MCQs from Course Files"
+
+    val saveQuestionAction: String
+        get() = if (language == AppLanguage.ARABIC) "حفظ السؤال" else "Save Question"
+
+    val saveGeneratedQuestionsAction: String
+        get() = if (language == AppLanguage.ARABIC) "حفظ جميع الأسئلة المولدة" else "Save Generated Questions"
+
+    val questionPromptInputLabel: String
+        get() = if (language == AppLanguage.ARABIC) "نص السؤال" else "Question Text"
+
+    val explanationInputLabel: String
+        get() = if (language == AppLanguage.ARABIC) "توضيح الإجابة الصحيحة" else "Short Explanation"
+
+    val noCurriculumQuestionsBankYet: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "لا توجد أسئلة مضافة بعد لهذه المواد. أضف سؤالاً يدوياً أو ولّد أسئلة من ملفات المادة."
+        } else {
+            "No questions in the curriculum bank yet. Add manually or generate from course files."
+        }
+
+    val viewLeaderboardAction: String
+        get() = if (language == AppLanguage.ARABIC) "عرض الترتيب" else "View Leaderboard"
+
+
     val forceRefreshAction: String
         get() = if (language == AppLanguage.ARABIC) "تحديث فوري" else "Force Refresh"
 

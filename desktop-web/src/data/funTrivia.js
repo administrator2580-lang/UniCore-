@@ -98,6 +98,295 @@ export function findQuestionById(id) {
   return TRIVIA_BANK.find((q) => q.id === id) || null;
 }
 
+export function fromChallengeQuestion(cq) {
+  if (!cq) return null;
+  const cleanTitle = String(cq.courseTitle || 'Course').trim() || 'Course';
+  const cleanOpts =
+    Array.isArray(cq.options) && cq.options.length >= 2
+      ? cq.options.map((o) => String(o || '').trim()).filter(Boolean)
+      : ['True', 'False'];
+  const safeIdx = Math.max(0, Math.min(Number(cq.correctIdx) || 0, cleanOpts.length - 1));
+  return {
+    id: `cq_${cq.id}`,
+    categoryAr: cleanTitle,
+    categoryEn: cleanTitle,
+    qAr: String(cq.question || '').trim(),
+    qEn: String(cq.question || '').trim(),
+    optionsAr: cleanOpts,
+    optionsEn: cleanOpts,
+    correctIdx: safeIdx,
+    courseId: cq.courseId || null,
+    explanationAr: String(cq.explanation || '').trim(),
+    explanationEn: String(cq.explanation || '').trim(),
+    isCurriculumQuestion: true
+  };
+}
+
+export function filterQuestionsForUser(
+  challengeQuestions = [],
+  courses = [],
+  userProfile = null,
+  userRole = 'STUDENT',
+  matchesStudentScope = () => true
+) {
+  const visibleCourseIds = new Set(
+    (Array.isArray(courses) ? courses : [])
+      .filter((c) => matchesStudentScope(userProfile, userRole, c))
+      .map((c) => c.id)
+      .filter(Boolean)
+  );
+
+  return (Array.isArray(challengeQuestions) ? challengeQuestions : [])
+    .filter((q) => q && q.published !== false && String(q.question || '').trim() && Array.isArray(q.options) && q.options.length >= 2)
+    .filter((q) => {
+      if (userRole !== 'STUDENT') {
+        return matchesStudentScope(userProfile, userRole, q);
+      }
+      const scopeOk = matchesStudentScope(userProfile, userRole, q);
+      return (
+        scopeOk &&
+        (visibleCourseIds.size === 0 ||
+          visibleCourseIds.has(q.courseId) ||
+          String(q.academicYear || '').toUpperCase() === 'ALL')
+      );
+    })
+    .map((q) => fromChallengeQuestion(q))
+    .filter(Boolean);
+}
+
+export function buildCourseFallbackQuestions(
+  courses = [],
+  userProfile = null,
+  userRole = 'STUDENT',
+  matchesStudentScope = () => true
+) {
+  const scoped = (Array.isArray(courses) ? courses : []).filter((c) =>
+    matchesStudentScope(userProfile, userRole, c)
+  );
+  if (!scoped.length) return [];
+
+  const list = [];
+  for (const c of scoped) {
+    const cleanTitle = String(c.title || '').trim();
+    if (cleanTitle.length < 2) continue;
+    const deptAr = String(c.departmentName || '').trim() || 'القسم العام';
+    const deptEn = String(c.departmentName || '').trim() || 'General Department';
+    const rawYear = String(c.academicYear || '').trim();
+    const yearAr = rawYear && rawYear.toUpperCase() !== 'ALL' ? rawYear : 'كل الفرق';
+    const yearEn = rawYear && rawYear.toUpperCase() !== 'ALL' ? rawYear : 'All Years';
+    const desc = String(c.description || '').trim();
+
+    if (desc.length >= 12) {
+      const snippet = desc.slice(0, 120);
+      list.push({
+        id: `course_desc_${c.id}`,
+        categoryAr: cleanTitle,
+        categoryEn: cleanTitle,
+        qAr: `أي وصف يطابق موضوع ومحتوى مقرر «${cleanTitle}»؟`,
+        qEn: `Which description matches the scope of "${cleanTitle}"?`,
+        optionsAr: [
+          snippet,
+          `تدريب عملي منفصل عن مقررات ${deptAr}`,
+          `أنشطة إدارية عامة غير مقررة على ${yearAr}`
+        ],
+        optionsEn: [
+          snippet,
+          `Unrelated lab orientation outside ${deptEn}`,
+          `General administrative guidelines not tied to ${yearEn}`
+        ],
+        correctIdx: 0,
+        courseId: c.id,
+        explanationAr: `وفق توصيف مقرر ${cleanTitle} (${yearAr}): ${snippet}`,
+        explanationEn: `Per ${cleanTitle} (${yearEn}) syllabus: ${snippet}`,
+        isCurriculumQuestion: true
+      });
+    }
+
+    if (c.hasAttachment && String(c.attachmentName || '').trim()) {
+      const attName = String(c.attachmentName || '').trim();
+      list.push({
+        id: `course_file_${c.id}`,
+        categoryAr: cleanTitle,
+        categoryEn: cleanTitle,
+        qAr: `ما اسم الملف العلمي المعتمد المرفوع حالياً لمقرر «${cleanTitle}»؟`,
+        qEn: `Which official study file is attached for "${cleanTitle}"?`,
+        optionsAr: [attName, 'لا توجد ملفات مرفوعة للمادة', 'ملف إرشادات عامة فقط'],
+        optionsEn: [attName, 'No study file uploaded', 'General campus notice only'],
+        correctIdx: 0,
+        courseId: c.id,
+        explanationAr: `الملف المرفوع لمقرر ${cleanTitle} هو: ${attName}، ويمكنك تلخيصه في المساعد الذكي.`,
+        explanationEn: `The uploaded material for ${cleanTitle} is ${attName} (ready in AI Tutor).`,
+        isCurriculumQuestion: true
+      });
+    }
+  }
+  return list;
+}
+
+export function selectCurriculumRoundQuestions({
+  roundId,
+  count,
+  seenQuestionIds = [],
+  challengeQuestions = [],
+  courses = [],
+  userProfile = null,
+  userRole = 'STUDENT',
+  matchesStudentScope = () => true
+}) {
+  const dbPool = filterQuestionsForUser(
+    challengeQuestions,
+    courses,
+    userProfile,
+    userRole,
+    matchesStudentScope
+  );
+  const courseFallback =
+    dbPool.length === 0
+      ? buildCourseFallbackQuestions(courses, userProfile, userRole, matchesStudentScope)
+      : [];
+  const activePool =
+    dbPool.length > 0 ? dbPool : courseFallback.length > 0 ? courseFallback : TRIVIA_BANK;
+
+  const minTarget = dbPool.length > 0 ? 1 : 3;
+  const targetSize = Math.min(
+    Math.max(minTarget, Math.min(10, Number(count) || 3)),
+    Math.max(1, activePool.length)
+  );
+
+  const seenSet = new Set(Array.isArray(seenQuestionIds) ? seenQuestionIds : []);
+  const unseen = activePool.filter((q) => !seenSet.has(q.id));
+  const resetSeen = unseen.length < targetSize;
+  const pool = resetSeen ? [...activePool] : [...unseen];
+  const rId = BigInt(roundId);
+
+  const seeded = pool.sort((a, b) => {
+    const ha = (BigInt(javaHashCode(a.id)) * 1103515245n + rId * 12345n) & 0x7fffffffn;
+    const hb = (BigInt(javaHashCode(b.id)) * 1103515245n + rId * 12345n) & 0x7fffffffn;
+    if (ha < hb) return -1;
+    if (ha > hb) return 1;
+    return a.id.localeCompare(b.id);
+  });
+
+  return {
+    questions: seeded.slice(0, targetSize),
+    resetSeen,
+    poolSource: dbPool.length > 0 ? 'BANK' : courseFallback.length > 0 ? 'COURSE_FALLBACK' : 'GENERAL'
+  };
+}
+
+export function findCurriculumQuestionById({
+  id,
+  challengeQuestions = [],
+  courses = [],
+  userProfile = null,
+  userRole = 'STUDENT',
+  matchesStudentScope = () => true
+}) {
+  if (!id) return null;
+  if (String(id).startsWith('cq_')) {
+    const rawId = String(id).slice(3);
+    const match = (Array.isArray(challengeQuestions) ? challengeQuestions : []).find(
+      (q) => q.id === rawId
+    );
+    return match ? fromChallengeQuestion(match) : null;
+  }
+  const fallback = buildCourseFallbackQuestions(
+    courses,
+    userProfile,
+    userRole,
+    matchesStudentScope
+  ).find((q) => q.id === id);
+  return fallback || findQuestionById(id);
+}
+
+export function defaultExplanation(question, isArabic) {
+  if (!question) return '';
+  const explicit = isArabic ? question.explanationAr : question.explanationEn;
+  if (String(explicit || '').trim()) return String(explicit).trim();
+  const opts = isArabic ? question.optionsAr : question.optionsEn;
+  const answer = Array.isArray(opts) ? opts[question.correctIdx] || '' : '';
+  const courseLabel = isArabic ? question.categoryAr : question.categoryEn;
+  return isArabic
+    ? `الإجابة الصحيحة في ${courseLabel}: ${answer}`
+    : `Correct answer in ${courseLabel}: ${answer}`;
+}
+
+export function filterAndRankLeaderboard({
+  entries = [],
+  userProfile = null,
+  userRole = 'STUDENT',
+  scope = 'SECTION',
+  sectionsMatch = () => true,
+  staffDepartmentId = null,
+  staffAcademicYear = null
+}) {
+  const students = (Array.isArray(entries) ? entries : []).filter(
+    (e) =>
+      e &&
+      String(e.role || '').toUpperCase() === 'STUDENT' &&
+      String(e.displayName || '').trim().length > 0
+  );
+
+  const targetDeptId =
+    userRole === 'STUDENT' ? userProfile?.departmentId : staffDepartmentId || userProfile?.departmentId;
+  const targetDeptName = userRole === 'STUDENT' ? userProfile?.departmentName : null;
+  const targetYear =
+    userRole === 'STUDENT' ? userProfile?.academicYear : staffAcademicYear || userProfile?.academicYear;
+  const targetSection = userProfile?.sectionName || userProfile?.sectionKey;
+
+  const filtered = students.filter((entry) => {
+    const eDeptId = String(entry.departmentId || '');
+    const eDeptName = String(entry.departmentName || '');
+    const eYear = String(entry.academicYear || '');
+    const eSection = entry.sectionName || entry.sectionKey || '';
+
+    const deptOk =
+      (!targetDeptId && !targetDeptName) ||
+      String(targetDeptId || '').toUpperCase() === 'ALL' ||
+      (targetDeptId && eDeptId === targetDeptId) ||
+      (targetDeptName && eDeptName.trim().toLowerCase() === String(targetDeptName).trim().toLowerCase());
+
+    const yearOk =
+      !targetYear ||
+      String(targetYear).toUpperCase() === 'ALL' ||
+      eYear.trim().toLowerCase() === String(targetYear).trim().toLowerCase();
+
+    if (scope === 'SECTION') {
+      const secOk = !targetSection || sectionsMatch(targetSection, eSection);
+      return deptOk && yearOk && secOk;
+    }
+    if (scope === 'YEAR') {
+      return deptOk && yearOk;
+    }
+    if (userRole === 'STUDENT') {
+      const myDeptOk =
+        (!userProfile?.departmentId && !userProfile?.departmentName) ||
+        (userProfile?.departmentId && eDeptId === userProfile.departmentId) ||
+        (userProfile?.departmentName &&
+          eDeptName.trim().toLowerCase() === userProfile.departmentName.trim().toLowerCase());
+      const myYearOk =
+        !userProfile?.academicYear ||
+        eYear.trim().toLowerCase() === userProfile.academicYear.trim().toLowerCase();
+      return myDeptOk && myYearOk;
+    }
+    return deptOk && yearOk;
+  });
+
+  const sorted = [...filtered].sort((a, b) => {
+    const xpDiff = (Number(b.totalXp) || 0) - (Number(a.totalXp) || 0);
+    if (xpDiff !== 0) return xpDiff;
+    const streakDiff = (Number(b.streakCount) || 0) - (Number(a.streakCount) || 0);
+    if (streakDiff !== 0) return streakDiff;
+    const roundDiff = (Number(b.roundsCompleted) || 0) - (Number(a.roundsCompleted) || 0);
+    if (roundDiff !== 0) return roundDiff;
+    const timeDiff = (Number(a.updatedAtMillis) || 0) - (Number(b.updatedAtMillis) || 0);
+    if (timeDiff !== 0) return timeDiff;
+    return String(a.displayName || '').localeCompare(String(b.displayName || ''));
+  });
+
+  return sorted.map((entry, idx) => ({ entry, rank: idx + 1 }));
+}
+
 export function shuffleQuestionOptions(question, seedInput = '') {
   if (!question) return null;
   const optionsAr = Array.isArray(question.optionsAr) ? question.optionsAr : [];

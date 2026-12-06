@@ -586,9 +586,9 @@ fun HomeDashboardScreen(
                         )
                         Text(
                             text = if (isAr) {
-                                "دورة 12 ساعة • $roundQuestionCount أسئلة • ${funPrefs.funXp} XP"
+                                "دورة 12 ساعة • $roundQuestionCount أسئلة • ${funPrefs.funXp} XP • سلسلة ${funPrefs.funStreak} 🔥"
                             } else {
-                                "12h Cycle • $roundQuestionCount Questions • ${funPrefs.funXp} XP"
+                                "12h Cycle • $roundQuestionCount Questions • ${funPrefs.funXp} XP • ${funPrefs.funStreak} 🔥"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White.copy(alpha = 0.78f)

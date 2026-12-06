@@ -455,8 +455,8 @@ export default function HomeDashboardView({
           </div>
           <div style={{ fontSize: '0.76rem', color: 'rgba(255, 255, 255, 0.78)', fontWeight: 600 }}>
             {isArabic
-              ? `جولة متجددة كل 12 ساعة • ${roundQuestionCount} أسئلة • ${funState.totalXp || 0} XP`
-              : `12h Cycle • ${roundQuestionCount} Questions • ${funState.totalXp || 0} XP`}
+              ? `جولة متجددة كل 12 ساعة • ${roundQuestionCount} أسئلة • ${funState.totalXp || 0} XP • ${funState.streakCount || 0} 🔥`
+              : `12h Cycle • ${roundQuestionCount} Questions • ${funState.totalXp || 0} XP • ${funState.streakCount || 0} 🔥`}
           </div>
         </div>
         <GoldStopwatchSvg size={54} />

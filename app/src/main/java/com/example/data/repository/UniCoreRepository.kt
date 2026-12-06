@@ -13,9 +13,11 @@ import com.example.data.model.AssignmentSubmission
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
 import com.example.data.model.AuditSeverity
+import com.example.data.model.ChallengeQuestion
 import com.example.data.model.Course
 import com.example.data.model.InstructionNotice
 import com.example.data.model.InstructionPriority
+import com.example.data.model.LeaderboardEntry
 import com.example.data.model.Lecture
 import com.example.data.model.LectureAttendance
 import com.example.data.model.LectureStatus
@@ -3084,6 +3086,7 @@ class UniCoreRepository(
                     tasks.add(async { db.collection("attendance_sessions").get(Source.SERVER).await() })
                     tasks.add(async { db.collection("instructions").get(Source.SERVER).await() })
                     tasks.add(async { db.collection("drive_folders").get(Source.SERVER).await() })
+                    tasks.add(async { db.collection("challenge_questions").get(Source.SERVER).await() })
                 } else if (cleanYear.isNotBlank()) {
                     tasks.add(async {
                         db.collection("courses").whereEqualTo("published", true)
@@ -3110,13 +3113,349 @@ class UniCoreRepository(
                     tasks.add(async {
                         db.collection("drive_folders").whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
                     })
+                    tasks.add(async {
+                        db.collection("challenge_questions").whereEqualTo("published", true)
+                            .whereIn("academicYear", listOf("ALL", cleanYear)).get(Source.SERVER).await()
+                    })
                 }
+                tasks.add(async { db.collection("leaderboard_entries").get(Source.SERVER).await() })
                 tasks.forEach { it.await() }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Curriculum Challenge Question Bank ("بنك أسئلة التحديات") ---
+
+    fun observeChallengeQuestions(isStaff: Boolean, studentYear: String = ""): Flow<List<ChallengeQuestion>> = flow {
+        val uid = requireUserId()
+        val path = "challenge_questions"
+        val cleanYear = studentYear.trim()
+        val query = when {
+            isStaff -> db.collection(path)
+            cleanYear.isNotBlank() -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereIn("academicYear", listOf("ALL", cleanYear))
+            else -> db.collection(path)
+                .whereEqualTo("published", true)
+                .whereEqualTo("academicYear", "ALL")
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(ChallengeQuestion::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveChallengeQuestion(
+        course: Course,
+        questionText: String,
+        options: List<String>,
+        correctIdx: Int,
+        explanation: String,
+        sourceType: String = "MANUAL",
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        var docPath = "challenge_questions"
+        return try {
+            val uid = requireUserId()
+            val cleanQ = when (val r = InputValidator.validateBoundedText(questionText, "Question", 5, 400)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+            val cleanOpts = options.map { InputValidator.sanitizeText(it).take(180) }.filter { it.isNotBlank() }.take(4)
+            if (cleanOpts.size < 2) {
+                return Result.failure(UserValidationException("At least 2 options are required."))
+            }
+            val safeCorrect = correctIdx.coerceIn(0, cleanOpts.lastIndex)
+            val cleanExp = InputValidator.sanitizeText(explanation).take(400).ifBlank { cleanOpts[safeCorrect] }
+                .let { if (it.length < 2) "Answer: ${cleanOpts[safeCorrect]}".take(400) else it }
+            val cleanCourseTitle = InputValidator.sanitizeText(course.title).take(120)
+                .ifBlank { "Course" }.let { if (it.length < 2) "Course" else it }
+            val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Instructor")
+                .take(60).ifBlank { "Instructor" }.let { if (it.length < 2) "Dr" else it }
+
+            val docRef = db.collection("challenge_questions").document()
+            docPath = docRef.path
+            val payload = mutableMapOf<String, Any>(
+                "courseId" to course.id,
+                "courseTitle" to cleanCourseTitle,
+                "academicYear" to sanitizeYearOrAll(course.academicYear),
+                "question" to cleanQ,
+                "options" to cleanOpts,
+                "correctIdx" to safeCorrect,
+                "explanation" to cleanExp,
+                "sourceType" to if (sourceType == "AI_GENERATED") "AI_GENERATED" else "MANUAL",
+                "published" to true,
+                "createdBy" to uid,
+                "createdByName" to creatorName,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!course.departmentId.isNullOrBlank()) payload["departmentId"] = course.departmentId
+            if (!course.departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(course.departmentName).take(80)
+            if (!course.sectionName.isNullOrBlank()) {
+                val cleanSec = InputValidator.sanitizeText(course.sectionName).take(40)
+                payload["sectionName"] = cleanSec
+                payload["sectionKey"] = ArabicNormalizer.normalizeSectionKey(cleanSec)
+            }
+
+            docRef.set(payload).await()
+            incrementDailyCounter(uid, isAi = false)
+            governance.logAuditEvent(
+                action = "CHALLENGE_QUESTION_UPDATED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Added ${payload["sourceType"]} question for $cleanCourseTitle."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveBulkChallengeQuestions(
+        course: Course,
+        drafts: List<AiTutorRepository.GeneratedChallengeDraft>,
+        governance: UniCoreGovernanceRepository
+    ): Result<Int> {
+        if (drafts.isEmpty()) return Result.success(0)
+        return try {
+            val uid = requireUserId()
+            val cleanCourseTitle = InputValidator.sanitizeText(course.title).take(120)
+                .ifBlank { "Course" }.let { if (it.length < 2) "Course" else it }
+            val creatorName = InputValidator.sanitizeText(auth.currentUser?.displayName ?: "Instructor")
+                .take(60).ifBlank { "Instructor" }.let { if (it.length < 2) "Dr" else it }
+            val batch = db.batch()
+            var saved = 0
+            drafts.take(10).forEach { draft ->
+                val cleanQ = InputValidator.sanitizeText(draft.question).take(400)
+                val cleanOpts = draft.options.map { InputValidator.sanitizeText(it).take(180) }.filter { it.isNotBlank() }.take(4)
+                if (cleanQ.length < 5 || cleanOpts.size < 2) return@forEach
+                val safeCorrect = draft.correctIdx.coerceIn(0, cleanOpts.lastIndex)
+                val cleanExp = InputValidator.sanitizeText(draft.explanation).take(400)
+                    .ifBlank { cleanOpts[safeCorrect] }
+                    .let { if (it.length < 2) "Answer: ${cleanOpts[safeCorrect]}".take(400) else it }
+                val docRef = db.collection("challenge_questions").document()
+                val payload = mutableMapOf<String, Any>(
+                    "courseId" to course.id,
+                    "courseTitle" to cleanCourseTitle,
+                    "academicYear" to sanitizeYearOrAll(course.academicYear),
+                    "question" to cleanQ,
+                    "options" to cleanOpts,
+                    "correctIdx" to safeCorrect,
+                    "explanation" to cleanExp,
+                    "sourceType" to "AI_GENERATED",
+                    "published" to true,
+                    "createdBy" to uid,
+                    "createdByName" to creatorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!course.departmentId.isNullOrBlank()) payload["departmentId"] = course.departmentId
+                if (!course.departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(course.departmentName).take(80)
+                if (!course.sectionName.isNullOrBlank()) {
+                    val cleanSec = InputValidator.sanitizeText(course.sectionName).take(40)
+                    payload["sectionName"] = cleanSec
+                    payload["sectionKey"] = ArabicNormalizer.normalizeSectionKey(cleanSec)
+                }
+                batch.set(docRef, payload)
+                saved++
+            }
+            if (saved > 0) {
+                batch.commit().await()
+                incrementDailyCounter(uid, isAi = false)
+                governance.logAuditEvent(
+                    action = "CHALLENGE_QUESTION_UPDATED",
+                    severity = AuditSeverity.INFO,
+                    targetPath = "challenge_questions",
+                    details = "Saved $saved AI-generated challenge questions for $cleanCourseTitle."
+                )
+            }
+            Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "challenge_questions")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChallengeQuestion(
+        questionId: String,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val docPath = "challenge_questions/$questionId"
+        return try {
+            requireUserId()
+            db.collection("challenge_questions").document(questionId).delete().await()
+            governance.logAuditEvent(
+                action = "CHALLENGE_QUESTION_UPDATED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Deleted curriculum challenge question."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- Challenge XP & Streak Leaderboard ---
+
+    fun observeLeaderboardEntries(): Flow<List<LeaderboardEntry>> = flow {
+        val uid = requireUserId()
+        val path = "leaderboard_entries"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(LeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun syncMyLeaderboardEntry(
+        userProfile: UserProfile,
+        totalXp: Int,
+        streakCount: Int,
+        roundsCompleted: Int,
+        lastRoundId: Long
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        if (userProfile.userId.isNotBlank() && userProfile.userId != uid) return Result.success(Unit)
+        val docRef = db.collection("leaderboard_entries").document(uid)
+        return try {
+            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+            val cleanName = InputValidator.sanitizeText(
+                userProfile.displayName.ifBlank { auth.currentUser?.displayName ?: "UniCore Student" }
+            ).take(60).ifBlank { "Student" }.let { if (it.length < 2) "Student" else it }
+            val normalizedRole = UserRole.fromRaw(userProfile.role).name
+            val nowMs = System.currentTimeMillis()
+
+            if (existingSnap == null || !existingSnap.exists()) {
+                val safeInitXp = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    totalXp.coerceIn(0, 1_000_000)
+                } else {
+                    totalXp.coerceIn(0, 500)
+                }
+                val safeInitStreak = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    streakCount.coerceIn(0, 3650)
+                } else {
+                    streakCount.coerceIn(0, 10)
+                }
+                val safeInitRounds = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    roundsCompleted.coerceIn(0, 10_000)
+                } else {
+                    roundsCompleted.coerceIn(0, 5)
+                }
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "role" to normalizedRole,
+                    "totalXp" to safeInitXp,
+                    "streakCount" to safeInitStreak,
+                    "roundsCompleted" to safeInitRounds,
+                    "lastRoundId" to lastRoundId.coerceAtLeast(-1L),
+                    "updatedAtMillis" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!userProfile.departmentId.isNullOrBlank()) payload["departmentId"] = userProfile.departmentId
+                if (!userProfile.departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(userProfile.departmentName).take(80)
+                if (!userProfile.academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(userProfile.academicYear).take(40)
+                if (!userProfile.sectionName.isNullOrBlank()) {
+                    val cleanSec = InputValidator.sanitizeText(userProfile.sectionName).take(40)
+                    payload["sectionName"] = cleanSec
+                    payload["sectionKey"] = userProfile.sectionKey?.takeIf { it.isNotBlank() }
+                        ?: ArabicNormalizer.normalizeSectionKey(cleanSec)
+                }
+                docRef.set(payload).await()
+            } else {
+                val prevXp = (existingSnap.getLong("totalXp") ?: 0L).toInt().coerceAtLeast(0)
+                val prevStreak = (existingSnap.getLong("streakCount") ?: 0L).toInt().coerceAtLeast(0)
+                val prevRounds = (existingSnap.getLong("roundsCompleted") ?: 0L).toInt().coerceAtLeast(0)
+                val prevLastRound = existingSnap.getLong("lastRoundId") ?: -1L
+                val prevName = existingSnap.getString("displayName").orEmpty()
+                val prevYear = existingSnap.getString("academicYear").orEmpty()
+                val prevSecKey = existingSnap.getString("sectionKey").orEmpty()
+
+                val nextXp = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    totalXp.coerceIn(0, 1_000_000)
+                } else {
+                    totalXp.coerceIn(prevXp, prevXp + 150)
+                }
+                val nextStreak = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    streakCount.coerceIn(0, 3650)
+                } else if (streakCount <= 0) {
+                    0
+                } else {
+                    streakCount.coerceAtMost(prevStreak + 1)
+                }
+                val nextRounds = if (normalizedRole == UserRole.SUPER_ADMIN.name) {
+                    roundsCompleted.coerceIn(0, 10_000)
+                } else {
+                    roundsCompleted.coerceIn(prevRounds, prevRounds + 1)
+                }
+                val nextRoundId = maxOf(lastRoundId, prevLastRound)
+                val targetYear = userProfile.academicYear?.trim().orEmpty()
+                val targetSec = userProfile.sectionName?.trim().orEmpty()
+                val targetSecKey = userProfile.sectionKey?.takeIf { it.isNotBlank() }
+                    ?: if (targetSec.isNotBlank()) ArabicNormalizer.normalizeSectionKey(targetSec) else ""
+
+                val changed = nextXp != prevXp ||
+                    nextStreak != prevStreak ||
+                    nextRounds != prevRounds ||
+                    nextRoundId != prevLastRound ||
+                    cleanName != prevName ||
+                    targetYear != prevYear ||
+                    targetSecKey != prevSecKey
+
+                if (changed) {
+                    val patch = mutableMapOf<String, Any>(
+                        "displayName" to cleanName,
+                        "totalXp" to nextXp,
+                        "streakCount" to nextStreak,
+                        "roundsCompleted" to nextRounds,
+                        "lastRoundId" to nextRoundId,
+                        "updatedAtMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (!userProfile.departmentId.isNullOrBlank()) patch["departmentId"] = userProfile.departmentId
+                    if (!userProfile.departmentName.isNullOrBlank()) patch["departmentName"] = InputValidator.sanitizeText(userProfile.departmentName).take(80)
+                    if (targetYear.isNotBlank()) patch["academicYear"] = InputValidator.sanitizeText(targetYear).take(40)
+                    if (targetSec.isNotBlank()) {
+                        patch["sectionName"] = InputValidator.sanitizeText(targetSec).take(40)
+                        patch["sectionKey"] = targetSecKey
+                    }
+                    docRef.update(patch).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "leaderboard_entries/$uid")
             Result.failure(e)
         }
     }
