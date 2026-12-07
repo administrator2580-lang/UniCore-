@@ -9,8 +9,31 @@ const COURSE_BLOB_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const QUIZ_IMAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const DRIVE_INDEX_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const HOME_SUMMARY_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const DEPARTMENTS_CACHE_KEY = 'unicore_departments_v1';
+export const SECTIONS_CACHE_KEY = 'unicore_sections_v1';
 
 const memoryCache = new Map();
+const queryTtlMemoryCache = new Map();
+
+export function readMemoryTtl(key, ttlMs = HOME_SUMMARY_TTL_MS) {
+  const entry = queryTtlMemoryCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.savedAt > ttlMs) {
+    queryTtlMemoryCache.delete(key);
+    return null;
+  }
+  recordCacheHit(1);
+  return entry.data;
+}
+
+export function writeMemoryTtl(key, data) {
+  queryTtlMemoryCache.set(key, { savedAt: Date.now(), data });
+}
+
+export function clearMemoryTtl() {
+  queryTtlMemoryCache.clear();
+}
 
 function touchMemoryEntry(key, value) {
   if (memoryCache.has(key)) {
@@ -280,9 +303,12 @@ export function writeTtlJson(storageKey, data) {
 
 export async function clearAllBlobCaches() {
   memoryCache.clear();
+  queryTtlMemoryCache.clear();
   try {
     localStorage.removeItem('unicore_drive_index_v1');
     localStorage.removeItem('unicore_public_settings_v1');
+    localStorage.removeItem(DEPARTMENTS_CACHE_KEY);
+    localStorage.removeItem(SECTIONS_CACHE_KEY);
   } catch {
     // Non-fatal
   }

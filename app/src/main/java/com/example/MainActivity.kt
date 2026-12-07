@@ -520,6 +520,7 @@ private fun UniCoreAuthenticatedShell(
     }
 
     LaunchedEffect(selectedTab, userRole) {
+        viewModel.updateActiveTab(selectedTab.name)
         if (selectedTab != UniCoreTab.CHALLENGES) {
             isTakingQuiz = false
         }
@@ -585,6 +586,9 @@ private fun UniCoreAuthenticatedShell(
     val isProbingJitsi by viewModel.isProbingJitsi.collectAsStateWithLifecycle()
     var showStudentQrScanner by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(showStudentQrScanner) {
+        viewModel.setQrScannerOpen(showStudentQrScanner)
+    }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(userProfile?.banUntilMillis) {

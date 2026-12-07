@@ -47,14 +47,19 @@ import {
 } from '../utils/arabicNormalize';
 import {
   clearAllBlobCaches,
+  DEPARTMENTS_CACHE_KEY,
   getCachedCourseBytes,
   getCachedQuizImage,
+  HOME_SUMMARY_TTL_MS,
   invalidateCourseCache,
   invalidateQuizCache,
   putCachedCourseBytes,
   putCachedQuizImage,
+  readMemoryTtl,
   readTtlJson,
+  SECTIONS_CACHE_KEY,
   SETTINGS_CACHE_TTL_MS,
+  writeMemoryTtl,
   writeTtlJson
 } from './webCacheService';
 import {
@@ -360,9 +365,28 @@ export async function fetchPublicSystemSettings(db, fromServer = false) {
   return cached;
 }
 
+function emitRefCacheUpdated(target, payload = null) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(new CustomEvent('unicore:ref-updated', { detail: { target, payload } }));
+  } catch {
+    // Non-fatal
+  }
+}
+
+function removeLocalCacheKey(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function forceRefreshServerCache(db) {
   await clearAllBlobCaches();
-  return fetchPublicSystemSettings(db, true);
+  const settings = await fetchPublicSystemSettings(db, true);
+  emitRefCacheUpdated('all', settings);
+  return settings;
 }
 
 export function isValidJitsiRoomName(roomName) {
@@ -646,23 +670,44 @@ export function subscribeUserProfile(db, uid, onData, onError) {
 }
 
 export function subscribeSystemSettings(db, onData) {
-  return trackedSnapshot(
-    'system_settings',
-    doc(db, 'system_settings', 'global'),
-    (snap) => {
-      const merged = snap.exists()
-        ? {
-            ...DEFAULT_SYSTEM_SETTINGS,
-            ...snap.data(),
-            creditsTypewriterEnabled: snap.data()?.creditsTypewriterEnabled !== false,
-            creditsPlacements: normalizeCreditsPlacements(snap.data()?.creditsPlacements)
-          }
-        : { ...DEFAULT_SYSTEM_SETTINGS };
-      cachePublicSystemSettings(merged);
-      onData(merged);
-    },
-    () => {}
-  );
+  let active = true;
+  const fresh = readTtlJson(PUBLIC_SETTINGS_CACHE_KEY, SETTINGS_CACHE_TTL_MS);
+  if (fresh && typeof fresh === 'object') {
+    onData({
+      ...DEFAULT_SYSTEM_SETTINGS,
+      ...fresh,
+      creditsTypewriterEnabled: fresh.creditsTypewriterEnabled !== false,
+      creditsPlacements: normalizeCreditsPlacements(fresh.creditsPlacements)
+    });
+  } else {
+    fetchPublicSystemSettings(db, false)
+      .then((settings) => {
+        if (active && settings) onData(settings);
+      })
+      .catch(() => {});
+  }
+  const onRefUpdate = (ev) => {
+    const target = ev?.detail?.target;
+    if (target !== 'system_settings' && target !== 'all') return;
+    if (ev?.detail?.payload) {
+      onData(ev.detail.payload);
+      return;
+    }
+    fetchPublicSystemSettings(db, true)
+      .then((settings) => {
+        if (active && settings) onData(settings);
+      })
+      .catch(() => {});
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('unicore:ref-updated', onRefUpdate);
+  }
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('unicore:ref-updated', onRefUpdate);
+    }
+  };
 }
 
 export function subscribeCourses(db, isAdmin, studentYear, onData, onError) {
@@ -687,18 +732,45 @@ export function subscribeCourses(db, isAdmin, studentYear, onData, onError) {
   );
 }
 
+async function fetchDepartmentsOneShot(db, forceServer = false) {
+  if (!forceServer) {
+    const cached = readTtlJson(DEPARTMENTS_CACHE_KEY, SETTINGS_CACHE_TTL_MS);
+    if (Array.isArray(cached)) return cached;
+  }
+  const snap = await getDocs(query(collection(db, 'departments'), limit(50)));
+  recordRead('departments', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => timestampSec(a.createdAt) - timestampSec(b.createdAt));
+  writeTtlJson(DEPARTMENTS_CACHE_KEY, list);
+  return list;
+}
+
 export function subscribeDepartments(db, onData, onError) {
-  return trackedSnapshot(
-    'departments',
-    query(collection(db, 'departments'), limit(50)),
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => timestampSec(a.createdAt) - timestampSec(b.createdAt));
-      onData(list);
-    },
-    onError
-  );
+  let active = true;
+  fetchDepartmentsOneShot(db, false)
+    .then((list) => {
+      if (active) onData(list);
+    })
+    .catch((err) => onError?.(err));
+  const onRefUpdate = (ev) => {
+    const target = ev?.detail?.target;
+    if (target !== 'departments' && target !== 'all') return;
+    fetchDepartmentsOneShot(db, true)
+      .then((list) => {
+        if (active) onData(list);
+      })
+      .catch((err) => onError?.(err));
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('unicore:ref-updated', onRefUpdate);
+  }
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('unicore:ref-updated', onRefUpdate);
+    }
+  };
 }
 
 export function subscribeDriveFolders(db, isAdmin, studentYear, onData, onError) {
@@ -719,6 +791,7 @@ export function subscribeDriveFolders(db, isAdmin, studentYear, onData, onError)
 }
 
 export function subscribeQuizzes(db, isAdmin, studentYear, onData, onError) {
+  const cacheKey = `quizzes_${isAdmin}_${String(studentYear || '').trim()}`;
   const q = isAdmin
     ? query(collection(db, 'quizzes'), limit(100))
     : query(
@@ -734,13 +807,38 @@ export function subscribeQuizzes(db, isAdmin, studentYear, onData, onError) {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
 }
 
+export async function loadQuizzesTtl(db, isAdmin, studentYear, force = false) {
+  const cacheKey = `quizzes_${isAdmin}_${String(studentYear || '').trim()}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isAdmin
+    ? query(collection(db, 'quizzes'), limit(100))
+    : query(
+        collection(db, 'quizzes'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(100)
+      );
+  const snap = await getDocs(q);
+  recordRead('quizzes', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => timestampSec(b.createdAt) - timestampSec(a.createdAt));
+  writeMemoryTtl(cacheKey, list);
+  return list;
+}
+
 export function subscribeQuizAttempts(db, uid, isAdmin, onData, onError) {
+  const cacheKey = `quiz_attempts_${uid}_${isAdmin}`;
   const q = isAdmin
     ? query(collection(db, 'quiz_attempts'), limit(120))
     : query(collection(db, 'quiz_attempts'), where('userId', '==', uid), limit(120));
@@ -751,10 +849,29 @@ export function subscribeQuizAttempts(db, uid, isAdmin, onData, onError) {
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => timestampSec(b.updatedAt) - timestampSec(a.updatedAt));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadQuizAttemptsTtl(db, uid, isAdmin, force = false) {
+  const cacheKey = `quiz_attempts_${uid}_${isAdmin}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isAdmin
+    ? query(collection(db, 'quiz_attempts'), limit(120))
+    : query(collection(db, 'quiz_attempts'), where('userId', '==', uid), limit(120));
+  const snap = await getDocs(q);
+  recordRead('quiz_attempts', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => timestampSec(b.updatedAt) - timestampSec(a.updatedAt));
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 export function subscribeVerifiedFiles(db, uid, onData, onError) {
@@ -1256,32 +1373,63 @@ export async function saveDepartment(db, auth, { existingDeptId, name, years }) 
     `departments/${deptId}`,
     `${existingDeptId ? 'Updated' : 'Created'} department '${nRes.value}' (${cleanYears.length} levels).`
   );
+  removeLocalCacheKey(DEPARTMENTS_CACHE_KEY);
+  emitRefCacheUpdated('departments');
 }
 
 export async function deleteDepartment(db, auth, deptId) {
   if (!isValidId(deptId)) throw new UserValidationError('Invalid department ID.');
   await deleteDoc(doc(db, 'departments', deptId));
   await logAuditEvent(db, auth, 'DEPARTMENT_UPDATED', 'INFO', `departments/${deptId}`, 'Deleted academic department.');
+  removeLocalCacheKey(DEPARTMENTS_CACHE_KEY);
+  emitRefCacheUpdated('departments');
 }
 
 // --- Managed Academic Sections (SUPER_ADMIN CRUD) ---
 
+async function fetchAcademicSectionsOneShot(db, forceServer = false) {
+  if (!forceServer) {
+    const cached = readTtlJson(SECTIONS_CACHE_KEY, SETTINGS_CACHE_TTL_MS);
+    if (Array.isArray(cached)) return cached;
+  }
+  const snap = await getDocs(query(collection(db, 'academic_sections'), limit(80)));
+  recordRead('academic_sections', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort(
+      (a, b) =>
+        (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  writeTtlJson(SECTIONS_CACHE_KEY, list);
+  return list;
+}
+
 export function subscribeAcademicSections(db, onData, onError) {
-  return trackedSnapshot(
-    'academic_sections',
-    query(collection(db, 'academic_sections'), limit(80)),
-    (snap) => {
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort(
-          (a, b) =>
-            (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0) ||
-            String(a.name || '').localeCompare(String(b.name || ''))
-        );
-      onData(list);
-    },
-    onError
-  );
+  let active = true;
+  fetchAcademicSectionsOneShot(db, false)
+    .then((list) => {
+      if (active) onData(list);
+    })
+    .catch((err) => onError?.(err));
+  const onRefUpdate = (ev) => {
+    const target = ev?.detail?.target;
+    if (target !== 'academic_sections' && target !== 'all') return;
+    fetchAcademicSectionsOneShot(db, true)
+      .then((list) => {
+        if (active) onData(list);
+      })
+      .catch((err) => onError?.(err));
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('unicore:ref-updated', onRefUpdate);
+  }
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('unicore:ref-updated', onRefUpdate);
+    }
+  };
 }
 
 export async function upsertAcademicSection(
@@ -1321,6 +1469,8 @@ export async function upsertAcademicSection(
       `academic_sections/${existingSectionId}`,
       `Updated managed section '${nRes.value}' (${sectionKey}).`
     );
+    removeLocalCacheKey(SECTIONS_CACHE_KEY);
+    emitRefCacheUpdated('academic_sections');
     return existingSectionId;
   }
 
@@ -1347,6 +1497,8 @@ export async function upsertAcademicSection(
     `academic_sections/${sectionId}`,
     `Created managed section '${nRes.value}' (${sectionKey}).`
   );
+  removeLocalCacheKey(SECTIONS_CACHE_KEY);
+  emitRefCacheUpdated('academic_sections');
   return sectionId;
 }
 
@@ -1361,6 +1513,8 @@ export async function deleteAcademicSection(db, auth, sectionId) {
     `academic_sections/${sectionId}`,
     'Deleted managed academic section.'
   );
+  removeLocalCacheKey(SECTIONS_CACHE_KEY);
+  emitRefCacheUpdated('academic_sections');
 }
 
 // --- Drive Folders ---
@@ -2616,7 +2770,7 @@ export async function updateSystemSettingsAsSuperAdmin(
     updatedAt: serverTimestamp()
   });
 
-  cachePublicSystemSettings({
+  const updatedMerged = {
     dailyAiLimitPerUser: aiCap,
     dailyWriteLimitPerUser: writeCap,
     aiEnabled: Boolean(aiEnabled),
@@ -2633,7 +2787,9 @@ export async function updateSystemSettingsAsSuperAdmin(
     footerDirectedBy: cleanDirectedBy,
     creditsTypewriterEnabled: Boolean(creditsTypewriterEnabled),
     creditsPlacements: cleanPlacements
-  });
+  };
+  cachePublicSystemSettings(updatedMerged);
+  emitRefCacheUpdated('system_settings', { ...DEFAULT_SYSTEM_SETTINGS, ...updatedMerged });
 
   await logAuditEvent(
     db,
@@ -3171,6 +3327,7 @@ export async function deleteAssignment(db, assignmentId) {
 }
 
 export function subscribeAssignmentSubmissions(db, uid, isStaff, onData, onError) {
+  const cacheKey = `submissions_${uid}_${isStaff}`;
   const q = isStaff
     ? query(collection(db, 'assignment_submissions'), limit(120))
     : query(collection(db, 'assignment_submissions'), where('userId', '==', uid), limit(120));
@@ -3181,10 +3338,29 @@ export function subscribeAssignmentSubmissions(db, uid, isStaff, onData, onError
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => timestampSec(b.updatedAt) - timestampSec(a.updatedAt));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadAssignmentSubmissionsTtl(db, uid, isStaff, force = false) {
+  const cacheKey = `submissions_${uid}_${isStaff}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isStaff
+    ? query(collection(db, 'assignment_submissions'), limit(120))
+    : query(collection(db, 'assignment_submissions'), where('userId', '==', uid), limit(120));
+  const snap = await getDocs(q);
+  recordRead('assignment_submissions', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => timestampSec(b.updatedAt) - timestampSec(a.updatedAt));
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 export async function submitAssignmentWork(db, auth, { assignment, answerText, attachmentFile = null }) {
@@ -3298,6 +3474,7 @@ export async function gradeAssignmentSubmission(
 // --- Per-Section Weekly Schedule ---
 
 export function subscribeScheduleItems(db, isAdmin, studentYear, onData, onError) {
+  const cacheKey = `schedule_${isAdmin}_${String(studentYear || '').trim()}`;
   const q = isAdmin
     ? query(collection(db, 'schedule_items'), limit(150))
     : query(
@@ -3321,10 +3498,42 @@ export function subscribeScheduleItems(db, isAdmin, studentYear, onData, onError
             dayNum(a.dayOfWeek) - dayNum(b.dayOfWeek) ||
             String(a.startTimeText || '').localeCompare(String(b.startTimeText || ''))
         );
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadScheduleItemsTtl(db, isAdmin, studentYear, force = false) {
+  const cacheKey = `schedule_${isAdmin}_${String(studentYear || '').trim()}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isAdmin
+    ? query(collection(db, 'schedule_items'), limit(150))
+    : query(
+        collection(db, 'schedule_items'),
+        where('published', '==', true),
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(150)
+      );
+  const dayNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const snap = await getDocs(q);
+  recordRead('schedule_items', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort(
+      (a, b) =>
+        dayNum(a.dayOfWeek) - dayNum(b.dayOfWeek) ||
+        String(a.startTimeText || '').localeCompare(String(b.startTimeText || ''))
+    );
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 export async function createScheduleItem(
@@ -3449,6 +3658,7 @@ export async function deleteScheduleItem(db, id) {
 // --- Smart Dynamic 20s QR Attendance (30s token TTL + 8s grace) ---
 
 export function subscribeAttendanceSessions(db, isStaff, studentYear, onData, onError) {
+  const cacheKey = `att_sessions_${isStaff}_${String(studentYear || '').trim()}`;
   const q = isStaff
     ? query(collection(db, 'attendance_sessions'), limit(100))
     : query(
@@ -3463,10 +3673,33 @@ export function subscribeAttendanceSessions(db, isStaff, studentYear, onData, on
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => (Number(b.startedAtMillis) || 0) - (Number(a.startedAtMillis) || 0));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadAttendanceSessionsTtl(db, isStaff, studentYear, force = false) {
+  const cacheKey = `att_sessions_${isStaff}_${String(studentYear || '').trim()}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isStaff
+    ? query(collection(db, 'attendance_sessions'), limit(100))
+    : query(
+        collection(db, 'attendance_sessions'),
+        where('academicYear', 'in', allowedStudentYears(studentYear)),
+        limit(100)
+      );
+  const snap = await getDocs(q);
+  recordRead('attendance_sessions', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (Number(b.startedAtMillis) || 0) - (Number(a.startedAtMillis) || 0));
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 export function subscribeSessionAttendanceRecords(db, sessionId, onData, onError) {
@@ -3488,6 +3721,7 @@ export function subscribeSessionAttendanceRecords(db, sessionId, onData, onError
 }
 
 export function subscribeAllAttendanceRecords(db, uid, isStaff, onData, onError) {
+  const cacheKey = `att_records_${uid}_${isStaff}`;
   const q = isStaff
     ? query(collectionGroup(db, 'records'), limit(100))
     : query(collectionGroup(db, 'records'), where('userId', '==', uid), limit(100));
@@ -3498,10 +3732,29 @@ export function subscribeAllAttendanceRecords(db, uid, isStaff, onData, onError)
       const list = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => (Number(b.checkInMillis) || 0) - (Number(a.checkInMillis) || 0));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadAllAttendanceRecordsTtl(db, uid, isStaff, force = false) {
+  const cacheKey = `att_records_${uid}_${isStaff}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isStaff
+    ? query(collectionGroup(db, 'records'), limit(100))
+    : query(collectionGroup(db, 'records'), where('userId', '==', uid), limit(100));
+  const snap = await getDocs(q);
+  recordRead('attendance_records', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (Number(b.checkInMillis) || 0) - (Number(a.checkInMillis) || 0));
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 export async function fetchUserEmailForReport(db, uid) {
@@ -4032,6 +4285,7 @@ export async function recordLectureAttendance(db, auth, lecture) {
 }
 
 export function subscribeLectureAttendances(db, uid, isStaff, onData, onError) {
+  const cacheKey = `lecture_att_${uid}_${isStaff}`;
   const q = isStaff
     ? query(collectionGroup(db, 'attendance'), limit(100))
     : query(collectionGroup(db, 'attendance'), where('userId', '==', uid), limit(100));
@@ -4040,10 +4294,27 @@ export function subscribeLectureAttendances(db, uid, isStaff, onData, onError) {
     q,
     (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      writeMemoryTtl(cacheKey, list);
       onData(list);
     },
     onError
   );
+}
+
+export async function loadLectureAttendancesTtl(db, uid, isStaff, force = false) {
+  const cacheKey = `lecture_att_${uid}_${isStaff}`;
+  if (!force) {
+    const cached = readMemoryTtl(cacheKey, HOME_SUMMARY_TTL_MS);
+    if (cached) return cached;
+  }
+  const q = isStaff
+    ? query(collectionGroup(db, 'attendance'), limit(100))
+    : query(collectionGroup(db, 'attendance'), where('userId', '==', uid), limit(100));
+  const snap = await getDocs(q);
+  recordRead('lecture_attendance', snap.size, Boolean(snap.metadata?.fromCache));
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  writeMemoryTtl(cacheKey, list);
+  return list;
 }
 
 // --- Instructions for Everyone ("تعليمات للكل") ---
@@ -4408,7 +4679,7 @@ export async function syncMyLeaderboardEntry(
   const uid = auth.currentUser?.uid;
   if (!uid || !isValidId(uid)) return;
   const role = normalizeUserRole(userProfile?.role);
-  if (role !== 'STUDENT' && role !== 'SUPER_ADMIN') return;
+  if (role !== 'STUDENT') return;
 
   let displayName = sanitizeText(userProfile?.displayName || userProfile?.name || auth.currentUser?.displayName || 'Student').slice(0, 60);
   if (displayName.length < 2) displayName = 'Student';
@@ -4416,21 +4687,22 @@ export async function syncMyLeaderboardEntry(
   const docRef = doc(db, 'leaderboard_entries', uid);
   const existingSnap = await getDoc(docRef);
   recordRead('leaderboard_entries', 1, Boolean(existingSnap.metadata?.fromCache));
-  const nowMillis = Date.now();
-  const isSuper = role === 'SUPER_ADMIN';
+  const nowMillis = estimatedServerNowMillis();
+  const maxRoundBound = Math.floor(nowMillis / 43_200_000) + 1;
 
   if (!existingSnap.exists()) {
     const reqXp = Math.max(0, Math.round(Number(totalXp) || 0));
     const reqStreak = Math.max(0, Math.round(Number(streakCount) || 0));
     const reqRounds = Math.max(0, Math.round(Number(roundsCompleted) || 0));
+    const reqLastRound = Math.min(maxRoundBound, Math.max(-1, Math.round(Number(lastRoundId) ?? -1)));
     const payload = {
       userId: uid,
       displayName,
-      role,
-      totalXp: isSuper ? Math.min(reqXp, 1_000_000) : Math.min(reqXp, 120),
-      streakCount: isSuper ? Math.min(reqStreak, 3650) : Math.min(reqStreak, 5),
-      roundsCompleted: isSuper ? Math.min(reqRounds, 10_000) : Math.min(reqRounds, 2),
-      lastRoundId: Math.max(-1, Math.round(Number(lastRoundId) ?? -1)),
+      role: 'STUDENT',
+      totalXp: Math.min(reqXp, 75),
+      streakCount: Math.min(reqStreak, 4),
+      roundsCompleted: Math.min(reqRounds, 1),
+      lastRoundId: reqLastRound,
       updatedAtMillis: nowMillis,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -4462,13 +4734,16 @@ export async function syncMyLeaderboardEntry(
     const reqXp = Math.max(0, Math.round(Number(totalXp) || 0));
     const reqStreak = Math.max(0, Math.round(Number(streakCount) || 0));
     const reqRounds = Math.max(0, Math.round(Number(roundsCompleted) || 0));
-    const reqLastRound = Math.max(-1, Math.round(Number(lastRoundId) ?? -1));
+    const reqLastRound = Math.min(maxRoundBound, Math.max(-1, Math.round(Number(lastRoundId) ?? -1)));
 
-    const safeRounds = isSuper ? Math.min(reqRounds, 10_000) : Math.max(prevRounds, Math.min(reqRounds, prevRounds + 1));
-    const safeLastRound = Math.max(prevLastRound, reqLastRound);
-    const maxDelta = safeRounds > prevRounds ? 75 : 35;
-    const safeXp = isSuper ? Math.min(reqXp, 1_000_000) : Math.max(prevXp, Math.min(reqXp, prevXp + maxDelta));
-    const safeStreak = isSuper ? Math.min(reqStreak, 3650) : reqStreak === 0 ? 0 : Math.min(reqStreak, prevStreak + 1);
+    const safeLastRound = Math.min(maxRoundBound, Math.max(prevLastRound, reqLastRound));
+    const canAdvanceRound = prevRounds === 0 || safeLastRound > prevLastRound;
+    const safeRounds = canAdvanceRound ? Math.max(prevRounds, Math.min(reqRounds, prevRounds + 1)) : prevRounds;
+    const maxDelta = safeRounds > prevRounds ? 40 : 15;
+    const roundXpCeiling = (safeRounds + 1) * 185;
+    const safeXp = Math.max(prevXp, Math.min(reqXp, prevXp + maxDelta, roundXpCeiling));
+    const roundStreakCeiling = (safeRounds + 1) * 10;
+    const safeStreak = reqStreak === 0 ? 0 : Math.min(reqStreak, prevStreak + 1, roundStreakCeiling);
 
     const patch = {
       displayName,

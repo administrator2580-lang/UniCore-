@@ -2,6 +2,8 @@ package com.example.data.cache
 
 import android.content.Context
 import android.util.LruCache
+import com.example.data.model.AcademicDepartment
+import com.example.data.model.AcademicSection
 import com.example.data.model.SystemSettings
 import com.example.security.FirestoreQuotaTracker
 import com.google.firebase.firestore.FirebaseFirestore
@@ -25,6 +27,10 @@ object UniCoreCacheManager {
     private const val SETTINGS_PREFS = "unicore_settings_snapshot_v1"
     private const val KEY_SETTINGS_JSON = "global_settings_json"
     private const val KEY_SETTINGS_SAVED_AT = "global_settings_saved_at"
+    private const val KEY_DEPARTMENTS_JSON = "departments_snapshot_json"
+    private const val KEY_DEPARTMENTS_SAVED_AT = "departments_snapshot_saved_at"
+    private const val KEY_SECTIONS_JSON = "sections_snapshot_json"
+    private const val KEY_SECTIONS_SAVED_AT = "sections_snapshot_saved_at"
 
     private val configuredInstances = ConcurrentHashMap.newKeySet<Int>()
 
@@ -171,6 +177,11 @@ object UniCoreCacheManager {
             quizMemoryCache.evictAll()
             quizImageCacheDir(context).listFiles()?.forEach { it.delete() }
             File(context.applicationContext.filesDir, "drive_index.json").delete()
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
         }
     }
 
@@ -249,6 +260,157 @@ object UniCoreCacheManager {
                 jitsiFallbackDomain = obj.optString("jitsiFallbackDomain").ifBlank { "meet.ffmuc.net" }
             )
         }.getOrNull()
+    }
+
+    fun invalidateSystemSettingsSnapshot(context: Context) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SETTINGS_JSON)
+                .remove(KEY_SETTINGS_SAVED_AT)
+                .apply()
+        }
+    }
+
+    fun saveDepartmentsSnapshot(context: Context, list: List<AcademicDepartment>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { dept ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", dept.id)
+                        put("name", dept.name)
+                        put("years", JSONArray(dept.years))
+                        put("createdBy", dept.createdBy)
+                    }
+                )
+            }
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DEPARTMENTS_JSON, arr.toString())
+                .putLong(KEY_DEPARTMENTS_SAVED_AT, System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    fun loadDepartmentsSnapshot(context: Context): List<AcademicDepartment>? {
+        return runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+            val savedAt = prefs.getLong(KEY_DEPARTMENTS_SAVED_AT, 0L)
+            if (savedAt <= 0L || (System.currentTimeMillis() - savedAt) > SETTINGS_TTL_MILLIS) {
+                prefs.edit().remove(KEY_DEPARTMENTS_JSON).remove(KEY_DEPARTMENTS_SAVED_AT).apply()
+                return null
+            }
+            val raw = prefs.getString(KEY_DEPARTMENTS_JSON, null) ?: return null
+            val arr = JSONArray(raw)
+            val result = mutableListOf<AcademicDepartment>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val yearsArr = obj.optJSONArray("years")
+                val years = mutableListOf<String>()
+                if (yearsArr != null) {
+                    for (j in 0 until yearsArr.length()) {
+                        yearsArr.optString(j)?.takeIf { it.isNotBlank() }?.let { years.add(it) }
+                    }
+                }
+                result.add(
+                    AcademicDepartment(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        years = years,
+                        createdBy = obj.optString("createdBy")
+                    )
+                )
+            }
+            FirestoreQuotaTracker.recordCacheHit(1L)
+            result
+        }.getOrNull()
+    }
+
+    fun invalidateDepartmentsSnapshot(context: Context) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_DEPARTMENTS_JSON)
+                .remove(KEY_DEPARTMENTS_SAVED_AT)
+                .apply()
+        }
+    }
+
+    fun saveAcademicSectionsSnapshot(context: Context, list: List<AcademicSection>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { sec ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", sec.id)
+                        put("name", sec.name)
+                        put("sectionKey", sec.sectionKey)
+                        put("departmentId", sec.departmentId ?: "")
+                        put("departmentName", sec.departmentName ?: "")
+                        put("academicYear", sec.academicYear ?: "")
+                        put("orderIndex", sec.orderIndex)
+                        put("createdBy", sec.createdBy)
+                        put("updatedBy", sec.updatedBy)
+                    }
+                )
+            }
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SECTIONS_JSON, arr.toString())
+                .putLong(KEY_SECTIONS_SAVED_AT, System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    fun loadAcademicSectionsSnapshot(context: Context): List<AcademicSection>? {
+        return runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .let { it }
+            val savedAt = prefs.getLong(KEY_SECTIONS_SAVED_AT, 0L)
+            if (savedAt <= 0L || (System.currentTimeMillis() - savedAt) > SETTINGS_TTL_MILLIS) {
+                prefs.edit().remove(KEY_SECTIONS_JSON).remove(KEY_SECTIONS_SAVED_AT).apply()
+                return null
+            }
+            val raw = prefs.getString(KEY_SECTIONS_JSON, null) ?: return null
+            val arr = JSONArray(raw)
+            val result = mutableListOf<AcademicSection>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                result.add(
+                    AcademicSection(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        sectionKey = obj.optString("sectionKey"),
+                        departmentId = obj.optString("departmentId").takeIf { it.isNotBlank() },
+                        departmentName = obj.optString("departmentName").takeIf { it.isNotBlank() },
+                        academicYear = obj.optString("academicYear").takeIf { it.isNotBlank() },
+                        orderIndex = obj.optLong("orderIndex", 0L),
+                        createdBy = obj.optString("createdBy"),
+                        updatedBy = obj.optString("updatedBy")
+                    )
+                )
+            }
+            FirestoreQuotaTracker.recordCacheHit(1L)
+            result
+        }.getOrNull()
+    }
+
+    fun invalidateAcademicSectionsSnapshot(context: Context) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SECTIONS_JSON)
+                .remove(KEY_SECTIONS_SAVED_AT)
+                .apply()
+        }
     }
 
     internal fun pruneDirectoryLru(

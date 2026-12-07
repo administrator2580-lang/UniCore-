@@ -208,6 +208,23 @@ class UniCoreViewModel(
     private val _isRefreshingCache = MutableStateFlow(false)
     val isRefreshingCache: StateFlow<Boolean> = _isRefreshingCache.asStateFlow()
 
+    private val _activeTab = MutableStateFlow("HOME")
+    private val _qrScannerOpen = MutableStateFlow(false)
+    private val _homeSummaryRefreshTick = MutableStateFlow(0L)
+
+    fun updateActiveTab(tabName: String) {
+        val clean = tabName.trim().uppercase()
+        if (clean.isNotBlank() && _activeTab.value != clean) {
+            _activeTab.value = clean
+        }
+    }
+
+    fun setQrScannerOpen(open: Boolean) {
+        if (_qrScannerOpen.value != open) {
+            _qrScannerOpen.value = open
+        }
+    }
+
     private val _aiChallengeGenState = MutableStateFlow<AiChallengeGenState>(AiChallengeGenState.Idle)
     val aiChallengeGenState: StateFlow<AiChallengeGenState> = _aiChallengeGenState.asStateFlow()
 
@@ -340,14 +357,21 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val driveFoldersState: StateFlow<UiState<List<DriveFolderLink>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            listOf(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
-                if (!active) flowOf(UiState.Loading)
-                else governance.observeDriveFolders(isAdmin, year).asUiState("drive_folders")
+            .flatMapLatest { values ->
+                val active = values[0] as Boolean
+                val isAdmin = values[1] as Boolean
+                val year = values[2] as String
+                val tab = values[3] as String
+                if (!active || tab !in setOf("COURSES", "AI_TUTOR", "CHALLENGES")) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    governance.observeDriveFolders(isAdmin, year).asUiState("drive_folders")
+                }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val departmentsState: StateFlow<UiState<List<AcademicDepartment>>> =
         isActiveSessionFlow
@@ -557,30 +581,59 @@ class UniCoreViewModel(
         return governance.buildChatRoomId(deptId, yearIdx, profile.sectionName)
     }
 
+    private data class TabSessionParams(
+        val active: Boolean,
+        val isStaff: Boolean,
+        val year: String,
+        val tab: String
+    )
+
     val quizzesState: StateFlow<UiState<List<Quiz>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
-                if (!active) flowOf(UiState.Loading)
-                else repository.observeQuizzes(isAdmin, year).asUiState("quizzes")
+            .flatMapLatest { p ->
+                when {
+                    !p.active -> flowOf(UiState.Loading)
+                    p.tab in setOf("COURSES", "CHALLENGES", "STUDENTS") ->
+                        repository.observeQuizzes(p.isStaff, p.year).asUiState("quizzes")
+                    p.tab == "HOME" ->
+                        _homeSummaryRefreshTick.flatMapLatest {
+                            repository.fetchQuizzesCached(p.isStaff, p.year)
+                        }.asUiState("quizzes")
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val attemptsState: StateFlow<UiState<List<QuizAttempt>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
-                if (!active) flowOf(UiState.Loading)
-                else repository.observeQuizAttempts(isAdmin).asUiState("quiz_attempts")
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role != UserRole.STUDENT, tab)
+        }
+            .flatMapLatest { (active, isStaff, tab) ->
+                when {
+                    !active -> flowOf(UiState.Loading)
+                    tab in setOf("COURSES", "CHALLENGES", "STUDENTS") ->
+                        repository.observeQuizAttempts(isStaff).asUiState("quiz_attempts")
+                    tab == "HOME" ->
+                        _homeSummaryRefreshTick.flatMapLatest {
+                            repository.fetchQuizAttemptsCached(isStaff)
+                        }.asUiState("quiz_attempts")
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
-    val verifiedFilesState: StateFlow<UiState<List<VerifiedFileRecord>>> = isActiveSessionFlow
-        .flatMapLatest { active ->
-            if (!active) flowOf(UiState.Loading)
-            else repository.observeVerifiedFiles(currentUserId).asUiState("verified_files")
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+    val verifiedFilesState: StateFlow<UiState<List<VerifiedFileRecord>>> =
+        combine(isActiveSessionFlow, _activeTab) { active, tab -> active to tab }
+            .flatMapLatest { (active, tab) ->
+                if (!active || tab !in setOf("COURSES", "AI_TUTOR", "CHALLENGES")) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeVerifiedFiles(currentUserId).asUiState("verified_files")
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val availableAiSources: StateFlow<List<StudyMaterialMatcher.Candidate>> =
         combine(coursesState, driveFilesState, verifiedFilesState) { coursesUi, driveUi, vaultUi ->
@@ -601,44 +654,55 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val supportMessagesState: StateFlow<UiState<List<SupportMessage>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to role }
-            .flatMapLatest { (active, role) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role, tab)
+        }
+            .flatMapLatest { (active, role, tab) ->
+                if (!active || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
                 else governance.observeSupportMessages(role).asUiState("support_messages")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val usersDirectoryState: StateFlow<UiState<List<UserProfile>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role -> active to (role != UserRole.STUDENT) }
-            .flatMapLatest { (active, isAdmin) ->
-                if (!active || !isAdmin) flowOf(UiState.Success(emptyList()))
-                else governance.observeAllUsers().asUiState("users")
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role != UserRole.STUDENT, tab)
+        }
+            .flatMapLatest { (active, isStaff, tab) ->
+                if (!active || !isStaff || (tab != "ACCOUNT" && tab != "STUDENTS")) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    governance.observeAllUsers().asUiState("users")
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val roleInvitesState: StateFlow<UiState<List<RoleInvite>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role ->
-            active to (role == UserRole.ADMIN || role == UserRole.SUPER_ADMIN)
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role == UserRole.ADMIN || role == UserRole.SUPER_ADMIN, tab)
         }
-            .flatMapLatest { (active, isAdmin) ->
-                if (!active || !isAdmin) flowOf(UiState.Success(emptyList()))
+            .flatMapLatest { (active, isAdmin, tab) ->
+                if (!active || !isAdmin || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
                 else governance.observeRoleInvites().asUiState("role_invites")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     // Strictly restricted to SUPER_ADMIN only (hidden from both Students & Regular Admins)
     val auditLogsState: StateFlow<UiState<List<AuditLog>>> =
-        combine(_sessionReady, _userRole) { ready, role -> ready to (role == UserRole.SUPER_ADMIN) }
-            .flatMapLatest { (ready, isSuperAdmin) ->
-                if (!ready || !isSuperAdmin) flowOf(UiState.Success(emptyList()))
+        combine(_sessionReady, _userRole, _activeTab) { ready, role, tab ->
+            Triple(ready, role == UserRole.SUPER_ADMIN, tab)
+        }
+            .flatMapLatest { (ready, isSuperAdmin, tab) ->
+                if (!ready || !isSuperAdmin || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
                 else governance.observeAuditLogs().asUiState("audit_logs")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val adminsState: StateFlow<UiState<List<AdminRecord>>> =
-        combine(_sessionReady, _userRole) { ready, role -> ready to (role == UserRole.SUPER_ADMIN) }
-            .flatMapLatest { (ready, isSuperAdmin) ->
-                if (!ready || !isSuperAdmin) flowOf(UiState.Success(emptyList()))
+        combine(_sessionReady, _userRole, _activeTab) { ready, role, tab ->
+            Triple(ready, role == UserRole.SUPER_ADMIN, tab)
+        }
+            .flatMapLatest { (ready, isSuperAdmin, tab) ->
+                if (!ready || !isSuperAdmin || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
                 else governance.observeAdmins().asUiState("admins")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
@@ -648,27 +712,30 @@ class UniCoreViewModel(
         val role: UserRole,
         val profile: UserProfile?,
         val roomId: String,
-        val departments: List<AcademicDepartment>
+        val departments: List<AcademicDepartment>,
+        val tab: String
     )
 
     val chatMessagesState: StateFlow<UiState<List<StudyChatMessage>>> =
         combine(
-            isActiveSessionFlow,
-            _userRole,
-            userProfile,
-            _selectedChatRoomId,
-            departmentsState
-        ) { active, role, profile, roomId, deptsUi ->
+            combine(isActiveSessionFlow, _userRole, userProfile) { active, role, profile ->
+                Triple(active, role, profile)
+            },
+            combine(_selectedChatRoomId, departmentsState, _activeTab) { roomId, deptsUi, tab ->
+                Triple(roomId, (deptsUi as? UiState.Success)?.data.orEmpty(), tab)
+            }
+        ) { left, right ->
             ChatQueryParams(
-                active = active,
-                role = role,
-                profile = profile,
-                roomId = roomId,
-                departments = (deptsUi as? UiState.Success)?.data.orEmpty()
+                active = left.first,
+                role = left.second,
+                profile = left.third,
+                roomId = right.first,
+                departments = right.second,
+                tab = right.third
             )
         }
             .flatMapLatest { params ->
-                if (!params.active) {
+                if (!params.active || params.tab != "CHAT") {
                     flowOf(UiState.Success(emptyList()))
                 } else if (params.role == UserRole.STUDENT) {
                     val p = params.profile
@@ -711,22 +778,28 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val assignmentSubmissionsState: StateFlow<UiState<List<AssignmentSubmission>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role ->
-            active to (role != UserRole.STUDENT)
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role != UserRole.STUDENT, tab)
         }
-            .flatMapLatest { (active, isStaff) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
+            .flatMapLatest { (active, isStaff, tab) ->
+                if (!active || (tab != "DUE" && tab != "STUDENTS")) flowOf(UiState.Success(emptyList()))
                 else repository.observeAssignmentSubmissions(isStaff).asUiState("assignment_submissions")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val scheduleItemsState: StateFlow<UiState<List<ScheduleItem>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
-                if (!active) flowOf(UiState.Loading)
-                else repository.observeScheduleItems(isAdmin, year).asUiState("schedule_items")
+            .flatMapLatest { p ->
+                when {
+                    !p.active -> flowOf(UiState.Loading)
+                    p.tab == "CAMPUS" -> repository.observeScheduleItems(p.isStaff, p.year).asUiState("schedule_items")
+                    p.tab == "HOME" -> _homeSummaryRefreshTick.flatMapLatest {
+                        repository.fetchScheduleItemsCached(p.isStaff, p.year)
+                    }.asUiState("schedule_items")
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
@@ -741,60 +814,94 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val lectureAttendancesState: StateFlow<UiState<List<LectureAttendance>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role ->
-            active to (role != UserRole.STUDENT)
+        combine(isActiveSessionFlow, _userRole, _activeTab) { active, role, tab ->
+            Triple(active, role != UserRole.STUDENT, tab)
         }
-            .flatMapLatest { (active, isStaff) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
+            .flatMapLatest { (active, isStaff, tab) ->
+                if (!active || tab != "STUDENTS") flowOf(UiState.Success(emptyList()))
                 else repository.observeLectureAttendances(isStaff).asUiState("lecture_attendances")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val instructionsState: StateFlow<UiState<List<InstructionNotice>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
-                if (!active) flowOf(UiState.Loading)
-                else repository.observeInstructions(isAdmin, year).asUiState("instructions")
+            .flatMapLatest { p ->
+                if (!p.active || p.tab != "CAMPUS") flowOf(UiState.Success(emptyList()))
+                else repository.observeInstructions(p.isStaff, p.year).asUiState("instructions")
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val sectionMessagesState: StateFlow<UiState<List<SectionMessage>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isAdmin, year) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeSectionMessages(isAdmin, year).asUiState("section_messages")
+            .flatMapLatest { p ->
+                if (!p.active || p.tab != "CHAT") flowOf(UiState.Success(emptyList()))
+                else repository.observeSectionMessages(p.isStaff, p.year).asUiState("section_messages")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val studentRosterState: StateFlow<UiState<List<StudentRosterEntry>>> =
-        combine(_sessionReady, _userRole) { ready, role -> ready to (role == UserRole.SUPER_ADMIN) }
-            .flatMapLatest { (ready, isSuper) ->
-                if (!ready || !isSuper) flowOf(UiState.Success(emptyList()))
+        combine(_sessionReady, _userRole, _activeTab) { ready, role, tab ->
+            Triple(ready, role == UserRole.SUPER_ADMIN, tab)
+        }
+            .flatMapLatest { (ready, isSuper, tab) ->
+                if (!ready || !isSuper || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
                 else governance.observeStudentRoster().asUiState("student_roster")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
+    private data class AttendanceFlowParams(
+        val active: Boolean,
+        val isStaff: Boolean,
+        val year: String,
+        val tab: String,
+        val liveModalOpen: Boolean
+    )
+
+    private val attendanceLiveModalOpenFlow: Flow<Boolean> =
+        combine(_qrScannerOpen, _activeHostAttendanceSessionId) { qrOpen, hostId ->
+            qrOpen || !hostId.isNullOrBlank()
+        }.distinctUntilChanged()
+
     val attendanceSessionsState: StateFlow<UiState<List<AttendanceSession>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(
+            combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
+                Triple(active, role != UserRole.STUDENT, year)
+            },
+            combine(_activeTab, attendanceLiveModalOpenFlow) { tab, modalOpen -> tab to modalOpen }
+        ) { left, right ->
+            AttendanceFlowParams(left.first, left.second, left.third, right.first, right.second)
         }
-            .flatMapLatest { (active, isStaff, year) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeAttendanceSessions(isStaff, year).asUiState("attendance_sessions")
+            .flatMapLatest { p ->
+                val isLive = p.tab in setOf("CAMPUS", "COURSES", "STUDENTS") || p.liveModalOpen
+                when {
+                    !p.active -> flowOf(UiState.Success(emptyList()))
+                    isLive -> repository.observeAttendanceSessions(p.isStaff, p.year).asUiState("attendance_sessions")
+                    p.tab == "HOME" -> _homeSummaryRefreshTick.flatMapLatest {
+                        repository.fetchAttendanceSessionsCached(p.isStaff, p.year)
+                    }.asUiState("attendance_sessions")
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val allAttendanceRecordsState: StateFlow<UiState<List<AttendanceRecord>>> =
-        combine(isActiveSessionFlow, _userRole) { active, role ->
-            active to (role != UserRole.STUDENT)
+        combine(isActiveSessionFlow, _userRole, _activeTab, attendanceLiveModalOpenFlow) { active, role, tab, modalOpen ->
+            AttendanceFlowParams(active, role != UserRole.STUDENT, "", tab, modalOpen)
         }
-            .flatMapLatest { (active, isStaff) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeAllAttendanceRecords(isStaff).asUiState("attendance_records")
+            .flatMapLatest { p ->
+                val isLive = p.tab in setOf("CAMPUS", "COURSES", "STUDENTS") || p.liveModalOpen
+                when {
+                    !p.active -> flowOf(UiState.Success(emptyList()))
+                    isLive -> repository.observeAllAttendanceRecords(p.isStaff).asUiState("attendance_records")
+                    p.tab == "HOME" -> _homeSummaryRefreshTick.flatMapLatest {
+                        repository.fetchAllAttendanceRecordsCached(p.isStaff)
+                    }.asUiState("attendance_records")
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -813,22 +920,22 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     val challengeQuestionsState: StateFlow<UiState<List<ChallengeQuestion>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isStaff, year) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeChallengeQuestions(isStaff, year).asUiState("challenge_questions")
+            .flatMapLatest { p ->
+                if (!p.active || (p.tab != "CHALLENGES" && p.tab != "CAMPUS")) flowOf(UiState.Success(emptyList()))
+                else repository.observeChallengeQuestions(p.isStaff, p.year).asUiState("challenge_questions")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val leaderboardState: StateFlow<UiState<List<LeaderboardEntry>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
-            Triple(active, role != UserRole.STUDENT, year)
+        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
+            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
         }
-            .flatMapLatest { (active, isStaff, year) ->
-                if (!active) flowOf(UiState.Success(emptyList()))
-                else repository.observeLeaderboardEntries(isStaff, year).asUiState("leaderboard_entries")
+            .flatMapLatest { p ->
+                if (!p.active || p.tab != "CHALLENGES") flowOf(UiState.Success(emptyList()))
+                else repository.observeLeaderboardEntries(p.isStaff, p.year).asUiState("leaderboard_entries")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -1345,6 +1452,8 @@ class UniCoreViewModel(
                     isStaff = _userRole.value != UserRole.STUDENT,
                     studentYear = userProfile.value?.academicYear.orEmpty()
                 )
+                governance.refreshReferenceCaches()
+                _homeSummaryRefreshTick.value += 1L
                 val folders = (driveFoldersState.value as? UiState.Success)?.data.orEmpty()
                 if (folders.isNotEmpty()) {
                     refreshDriveFiles(folders)
@@ -3074,7 +3183,7 @@ class UniCoreViewModel(
             val users = (usersDirectoryState.value as? UiState.Success)?.data.orEmpty()
             val matchedStudent = users.firstOrNull {
                 ArabicNormalizer.normalizeStudentCode(it.studentCode.orEmpty()) == normCode
-            }
+            } ?: repository.findStudentProfileByCode(normCode)
             val res = repository.upsertManualAttendanceRecord(
                 session = session,
                 targetStudent = matchedStudent,

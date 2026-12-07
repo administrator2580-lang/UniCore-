@@ -133,7 +133,7 @@ object SuperAdminDiagnosticsEngine {
     private suspend fun probeAuditLogImmutability(db: FirebaseFirestore): SecurityProbeItem {
         return try {
             db.collection("audit_logs")
-                .document("__diag_immutable_probe__")
+                .document("diag_immutable_probe")
                 .update(mapOf("details" to "diag_tamper_probe"))
                 .await()
             SecurityProbeItem(
@@ -185,22 +185,23 @@ object SuperAdminDiagnosticsEngine {
     ): SecurityProbeItem {
         val unauthPatchCode = withContext(Dispatchers.IO) {
             executeRestRequest(
-                url = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents/leaderboard_entries/__diag_xp_probe__",
+                url = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents/leaderboard_entries/diag_xp_probe",
                 method = "PATCH",
                 jsonBody = """{"fields":{"totalXp":{"integerValue":"9999999"}}}"""
             )
         }
-        val sdkBlocked = try {
+        var unexpectedSdkCode = ""
+        val capProbeBlocked = try {
             db.collection("leaderboard_entries")
-                .document("__diag_cap_probe__")
+                .document("diag_cap_probe")
                 .set(
                     mapOf(
-                        "userId" to "__diag_cap_probe__",
+                        "userId" to "diag_cap_probe",
                         "displayName" to "Diag Probe",
                         "role" to "STUDENT",
-                        "totalXp" to 9_999_999L,
-                        "streakCount" to 99_999L,
-                        "roundsCompleted" to 50_000L,
+                        "totalXp" to 500L,
+                        "streakCount" to 99L,
+                        "roundsCompleted" to 0L,
                         "lastRoundId" to 1L,
                         "updatedAtMillis" to System.currentTimeMillis(),
                         "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
@@ -212,28 +213,40 @@ object SuperAdminDiagnosticsEngine {
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseFirestoreException) {
+            if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                unexpectedSdkCode = e.code.name
+            }
             e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            unexpectedSdkCode = e.javaClass.simpleName
             false
         }
 
-        return if (sdkBlocked && (unauthPatchCode == 401 || unauthPatchCode == 403 || unauthPatchCode <= 0)) {
-            SecurityProbeItem(
+        val restBlocked = unauthPatchCode == 401 || unauthPatchCode == 403 || unauthPatchCode <= 0
+        return when {
+            capProbeBlocked && restBlocked -> SecurityProbeItem(
                 id = "xp_streak_tamper",
                 titleAr = "منع التلاعب بنقاط XP والـ Streak من العميل",
                 titleEn = "Client XP / Streak Tamper Resistance",
                 status = DiagnosticStatus.SECURED,
-                evidenceAr = "رفضت القواعد كتابة XP=9,999,999 ورفض REST التعديل ($unauthPatchCode)",
-                evidenceEn = "Blocked XP=9,999,999 write (PERMISSION_DENIED) & REST PATCH ($unauthPatchCode)"
+                evidenceAr = "رفضت القواعد تضخيم XP/Streak (PERMISSION_DENIED) ورفض REST التعديل ($unauthPatchCode)",
+                evidenceEn = "Blocked inflated XP/Streak write (PERMISSION_DENIED) & REST PATCH ($unauthPatchCode)"
             )
-        } else {
-            SecurityProbeItem(
+            unexpectedSdkCode.isNotBlank() -> SecurityProbeItem(
+                id = "xp_streak_tamper",
+                titleAr = "منع التلاعب بنقاط XP والـ Streak من العميل",
+                titleEn = "Client XP / Streak Tamper Resistance",
+                status = DiagnosticStatus.WARNING,
+                evidenceAr = "تعذر إتمام الفحص بسبب استجابة: $unexpectedSdkCode (rest=$unauthPatchCode)",
+                evidenceEn = "Probe returned non-rule status: $unexpectedSdkCode (rest=$unauthPatchCode)"
+            )
+            else -> SecurityProbeItem(
                 id = "xp_streak_tamper",
                 titleAr = "منع التلاعب بنقاط XP والـ Streak من العميل",
                 titleEn = "Client XP / Streak Tamper Resistance",
                 status = DiagnosticStatus.VULNERABILITY,
-                evidenceAr = "لم تُحظر محاولة تجاوز حد النقاط (sdkBlocked=$sdkBlocked, rest=$unauthPatchCode)",
-                evidenceEn = "XP tamper check was not blocked (sdkBlocked=$sdkBlocked, rest=$unauthPatchCode)"
+                evidenceAr = "لم تُحظر محاولة تجاوز حد النقاط (sdkBlocked=$capProbeBlocked, rest=$unauthPatchCode)",
+                evidenceEn = "XP tamper check was not blocked (sdkBlocked=$capProbeBlocked, rest=$unauthPatchCode)"
             )
         }
     }
@@ -243,19 +256,26 @@ object SuperAdminDiagnosticsEngine {
         currentUid: String
     ): SecurityProbeItem {
         return try {
+            val nowMs = System.currentTimeMillis()
             db.collection("attendance_sessions")
-                .document("__diag_fake_session__")
+                .document("diag_fake_session")
                 .collection("records")
                 .document(currentUid)
                 .set(
                     mapOf(
-                        "sessionId" to "__diag_fake_session__",
+                        "sessionId" to "diag_fake_session",
+                        "courseId" to "diag_course_probe",
+                        "courseName" to "Diag Probe Course",
                         "userId" to currentUid,
                         "studentCode" to "0000",
-                        "displayName" to "Diag Probe",
+                        "studentName" to "Diag Probe",
+                        "academicYear" to "Year 1",
+                        "sectionName" to "Section 1",
+                        "checkInMillis" to nowMs,
                         "status" to "PRESENT",
                         "scannedToken" to "invalid_probe_token",
-                        "recordedAtMillis" to System.currentTimeMillis()
+                        "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                        "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
                     )
                 )
                 .await()
@@ -303,15 +323,15 @@ object SuperAdminDiagnosticsEngine {
 
     private fun evaluateScaleGuardrails(): SecurityProbeItem {
         val stats = FirestoreQuotaTracker.snapshot.value
-        val listenersOk = stats.activeListeners <= 24
+        val listenersOk = stats.activeListeners <= 12
         val status = if (listenersOk) DiagnosticStatus.SECURED else DiagnosticStatus.WARNING
         return SecurityProbeItem(
             id = "scale_guardrails",
             titleAr = "جاهزية الجلسة لـ 1,000 مستخدم (Listeners + Cache + TTL)",
             titleEn = "1,000-User Scale Guardrails (Bounded Listeners & Cache)",
             status = status,
-            evidenceAr = "مستمعون نشطون: ${stats.activeListeners} • ضربات الكاش: ${stats.cacheHits} • نبضات موفّرة: ${stats.skippedHeartbeatWrites}",
-            evidenceEn = "Active listeners: ${stats.activeListeners} • Cache hits: ${stats.cacheHits} • Saved heartbeats: ${stats.skippedHeartbeatWrites}"
+            evidenceAr = "مستمعون نشطون: ${stats.activeListeners}/12 • ضربات الكاش: ${stats.cacheHits} • نبضات موفّرة: ${stats.skippedHeartbeatWrites}",
+            evidenceEn = "Active listeners: ${stats.activeListeners}/12 • Cache hits: ${stats.cacheHits} • Saved heartbeats: ${stats.skippedHeartbeatWrites}"
         )
     }
 

@@ -27,6 +27,13 @@ import {
   forceRefreshServerCache,
   getCachedPublicSystemSettings,
   getCachedUserRole,
+  loadAllAttendanceRecordsTtl,
+  loadAssignmentSubmissionsTtl,
+  loadAttendanceSessionsTtl,
+  loadLectureAttendancesTtl,
+  loadQuizAttemptsTtl,
+  loadQuizzesTtl,
+  loadScheduleItemsTtl,
   matchesNotificationScope,
   matchesStudentScope,
   normalizeUserRole,
@@ -422,6 +429,8 @@ function AuthenticatedShell({
     return () => clearInterval(id);
   }, [banUntilMillis]);
 
+  const [homeRefreshTick, setHomeRefreshTick] = useState(0);
+
   useEffect(() => {
     if (isBlockedNonSuper) return undefined;
     const unsubs = [
@@ -429,39 +438,156 @@ function AuthenticatedShell({
       subscribeDepartments(db, setDepartments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync departments.'))),
       subscribeAcademicSections(db, setAcademicSections, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync academic sections.'))),
       subscribeAssignments(db, uid, isAdmin, studentYear, setAssignments, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync assignments.'))),
-      subscribeAssignmentSubmissions(db, uid, isAdmin, setSubmissions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync submissions.'))),
-      subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync schedule.'))),
       subscribeLectures(db, isAdmin, studentYear, setLectures, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync live lectures.'))),
-      subscribeLectureAttendances(db, uid, isAdmin, setLectureAttendances, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync lecture attendance.'))),
-      subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync instructions.'))),
-      subscribeDriveFolders(
-        db,
-        isAdmin,
-        studentYear,
-        (folders) => {
-          setDriveFolders(folders);
-          setDriveFoldersLoaded(true);
-        },
-        (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync study library.'))
-      ),
-      subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))),
-      subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))),
-      subscribeAttendanceSessions(db, isAdmin, studentYear, setAttendanceSessions, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync QR attendance sessions.'))),
-      subscribeAllAttendanceRecords(db, uid, isAdmin, setAttendanceRecords, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync attendance records.'))),
       subscribeNotifications(db, uid, isAdmin, studentYear, setNotifications, (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync notifications.')))
     ];
     return () => unsubs.forEach((u) => u && u());
   }, [db, uid, userRole, isAdmin, isBlockedNonSuper, studentYear]);
 
+  // Tab-gated listeners + 5-min TTL Home Dashboard summary loaders
+  useEffect(() => {
+    if (isBlockedNonSuper) return undefined;
+    let cancelled = false;
+    const unsubs = [];
+
+    if (tab === 'DUE' || tab === 'STUDENTS') {
+      unsubs.push(
+        subscribeAssignmentSubmissions(db, uid, isAdmin, setSubmissions, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync submissions.'))
+        )
+      );
+    } else if (tab === 'HOME') {
+      loadAssignmentSubmissionsTtl(db, uid, isAdmin)
+        .then((list) => {
+          if (!cancelled) setSubmissions(list);
+        })
+        .catch(() => {});
+    }
+
+    if (tab === 'CAMPUS') {
+      unsubs.push(
+        subscribeScheduleItems(db, isAdmin, studentYear, setScheduleItems, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync schedule.'))
+        ),
+        subscribeInstructions(db, isAdmin, studentYear, setInstructions, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync instructions.'))
+        )
+      );
+    } else if (tab === 'HOME') {
+      loadScheduleItemsTtl(db, isAdmin, studentYear)
+        .then((list) => {
+          if (!cancelled) setScheduleItems(list);
+        })
+        .catch(() => {});
+    }
+
+    if (tab === 'CAMPUS' || tab === 'STUDENTS') {
+      unsubs.push(
+        subscribeLectureAttendances(db, uid, isAdmin, setLectureAttendances, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync lecture attendance.'))
+        )
+      );
+    } else if (tab === 'HOME') {
+      loadLectureAttendancesTtl(db, uid, isAdmin)
+        .then((list) => {
+          if (!cancelled) setLectureAttendances(list);
+        })
+        .catch(() => {});
+    }
+
+    if (tab === 'COURSES' || tab === 'AI_TUTOR' || tab === 'CHALLENGES') {
+      unsubs.push(
+        subscribeDriveFolders(
+          db,
+          isAdmin,
+          studentYear,
+          (folders) => {
+            setDriveFolders(folders);
+            setDriveFoldersLoaded(true);
+          },
+          (e) => onShowToast(safeUserErrorMessage(e, 'Unable to sync study library.'))
+        )
+      );
+    }
+
+    if (tab === 'CHALLENGES' || tab === 'COURSES' || tab === 'STUDENTS') {
+      unsubs.push(
+        subscribeQuizzes(db, isAdmin, studentYear, setQuizzes, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync quizzes.'))
+        ),
+        subscribeQuizAttempts(db, uid, isAdmin, setAttempts, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync quiz attempts.'))
+        )
+      );
+    } else if (tab === 'HOME') {
+      loadQuizzesTtl(db, isAdmin, studentYear)
+        .then((list) => {
+          if (!cancelled) setQuizzes(list);
+        })
+        .catch(() => {});
+      loadQuizAttemptsTtl(db, uid, isAdmin)
+        .then((list) => {
+          if (!cancelled) setAttempts(list);
+        })
+        .catch(() => {});
+    }
+
+    const attLive =
+      tab === 'CAMPUS' ||
+      tab === 'COURSES' ||
+      tab === 'STUDENTS' ||
+      showStudentQrModal ||
+      Boolean(activeHostSessionId);
+    if (attLive) {
+      unsubs.push(
+        subscribeAttendanceSessions(db, isAdmin, studentYear, setAttendanceSessions, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync QR attendance sessions.'))
+        ),
+        subscribeAllAttendanceRecords(db, uid, isAdmin, setAttendanceRecords, (e) =>
+          onShowToast(safeUserErrorMessage(e, 'Unable to sync attendance records.'))
+        )
+      );
+    } else if (tab === 'HOME') {
+      loadAttendanceSessionsTtl(db, isAdmin, studentYear)
+        .then((list) => {
+          if (!cancelled) setAttendanceSessions(list);
+        })
+        .catch(() => {});
+      loadAllAttendanceRecordsTtl(db, uid, isAdmin)
+        .then((list) => {
+          if (!cancelled) setAttendanceRecords(list);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u && u());
+    };
+  }, [
+    db,
+    uid,
+    isAdmin,
+    isBlockedNonSuper,
+    studentYear,
+    tab,
+    showStudentQrModal,
+    activeHostSessionId,
+    homeRefreshTick
+  ]);
+
   // Off-tab gated listeners: Challenges (question bank + leaderboard)
   useEffect(() => {
-    if (isBlockedNonSuper || tab !== 'CHALLENGES') return undefined;
+    if (isBlockedNonSuper || (tab !== 'CHALLENGES' && tab !== 'CAMPUS')) return undefined;
     const u1 = subscribeChallengeQuestions(db, isAdmin, studentYear, setChallengeQuestions, (e) =>
       onShowToast(safeUserErrorMessage(e, 'Unable to sync challenge questions.'))
     );
-    const u2 = subscribeLeaderboardEntries(db, uid, isAdmin, studentYear, setLeaderboardEntries, (e) =>
-      onShowToast(safeUserErrorMessage(e, 'Unable to sync leaderboard.'))
-    );
+    const u2 =
+      tab === 'CHALLENGES'
+        ? subscribeLeaderboardEntries(db, uid, isAdmin, studentYear, setLeaderboardEntries, (e) =>
+            onShowToast(safeUserErrorMessage(e, 'Unable to sync leaderboard.'))
+          )
+        : null;
     return () => {
       u1?.();
       u2?.();
@@ -603,6 +729,7 @@ function AuthenticatedShell({
       if (refreshedSettings) {
         setSystemSettings(refreshedSettings);
       }
+      setHomeRefreshTick((n) => n + 1);
       lastFoldersSigRef.current = null;
       await refreshDriveNow(driveFolders, true);
       onShowToast(strings.forceRefreshSuccessToast);

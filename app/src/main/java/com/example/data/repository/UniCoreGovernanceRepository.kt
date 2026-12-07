@@ -39,11 +39,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
@@ -52,12 +56,27 @@ import kotlinx.coroutines.tasks.await
 import java.util.Locale
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class UniCoreGovernanceRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
     private val appContext: Context? = null
 ) {
     private val emailRegex = Regex("^[a-z0-9_.+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")
+    private val _settingsRefreshTick = MutableStateFlow(0L)
+    private val _departmentsRefreshTick = MutableStateFlow(0L)
+    private val _sectionsRefreshTick = MutableStateFlow(0L)
+
+    fun refreshReferenceCaches() {
+        appContext?.let { ctx ->
+            UniCoreCacheManager.invalidateSystemSettingsSnapshot(ctx)
+            UniCoreCacheManager.invalidateDepartmentsSnapshot(ctx)
+            UniCoreCacheManager.invalidateAcademicSectionsSnapshot(ctx)
+        }
+        _settingsRefreshTick.value += 1L
+        _departmentsRefreshTick.value += 1L
+        _sectionsRefreshTick.value += 1L
+    }
 
     private fun countBillableChanges(snap: QuerySnapshot): Int =
         snap.documentChanges.count {
@@ -69,32 +88,31 @@ class UniCoreGovernanceRepository(
             ?: throw IllegalStateException("User must be signed in before accessing governance endpoints.")
     }
 
-    fun observeSystemSettings(): Flow<SystemSettings> = flow {
-        val uid = requireUserId()
-        val path = "system_settings/global"
-        appContext?.let { ctx ->
-            UniCoreCacheManager.loadSystemSettingsSnapshot(ctx)?.let {
-                FirestoreQuotaTracker.recordCacheHit(1L)
-                emit(it)
+    fun observeSystemSettings(): Flow<SystemSettings> = _settingsRefreshTick.flatMapLatest {
+        flow {
+            val uid = requireUserId()
+            val path = "system_settings/global"
+            val cached = appContext?.let { UniCoreCacheManager.loadSystemSettingsSnapshot(it) }
+            if (cached != null) {
+                emit(cached)
+                return@flow
+            }
+            try {
+                val ref = db.collection("system_settings").document("global")
+                val snap = runCatching { ref.get(Source.SERVER).await() }
+                    .getOrElse { ref.get().await() }
+                FirestoreQuotaTracker.recordRead("system_settings", if (snap.exists()) 1L else 0L, snap.metadata.isFromCache)
+                val settings = snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: SystemSettings()
+                appContext?.let { ctx -> UniCoreCacheManager.saveSystemSettingsSnapshot(ctx, settings) }
+                emit(settings)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                unwrapAndLog(error, OperationType.GET, path, uid)
+                emit(SystemSettings())
             }
         }
-        emitAll(
-            db.collection("system_settings").document("global")
-                .snapshots()
-                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
-                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
-                .map { snap ->
-                    FirestoreQuotaTracker.recordRead("system_settings", if (snap.exists()) 1L else 0L, snap.metadata.isFromCache)
-                    val settings = snap.toObject(SystemSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?: SystemSettings()
-                    appContext?.let { ctx -> UniCoreCacheManager.saveSystemSettingsSnapshot(ctx, settings) }
-                    settings
-                }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.GET, path, uid)
-                    throw error
-                }
-        )
     }
 
     suspend fun fetchPublicGlobalSettings(): SystemSettings? {
@@ -280,46 +298,58 @@ class UniCoreGovernanceRepository(
         )
     }
 
-    fun observeDepartments(): Flow<List<AcademicDepartment>> = flow {
-        val uid = requireUserId()
-        val path = "departments"
-        emitAll(
-            db.collection(path)
-                .limit(50)
-                .snapshots()
-                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
-                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
-                .map { snap ->
-                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
-                    snap.toObjects(AcademicDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
-                }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, uid)
-                    throw error
-                }
-        )
+    fun observeDepartments(): Flow<List<AcademicDepartment>> = _departmentsRefreshTick.flatMapLatest {
+        flow {
+            val uid = requireUserId()
+            val path = "departments"
+            val cached = appContext?.let { UniCoreCacheManager.loadDepartmentsSnapshot(it) }
+            if (cached != null) {
+                emit(cached)
+                return@flow
+            }
+            try {
+                val query = db.collection(path).limit(50)
+                val snap = runCatching { query.get(Source.SERVER).await() }
+                    .getOrElse { query.get().await() }
+                FirestoreQuotaTracker.recordRead(path, snap.size().toLong(), snap.metadata.isFromCache)
+                val list = snap.toObjects(AcademicDepartment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                appContext?.let { ctx -> UniCoreCacheManager.saveDepartmentsSnapshot(ctx, list) }
+                emit(list)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                unwrapAndLog(error, OperationType.LIST, path, uid)
+                throw error
+            }
+        }
     }
 
-    fun observeAcademicSections(): Flow<List<AcademicSection>> = flow {
-        val uid = requireUserId()
-        val path = "academic_sections"
-        emitAll(
-            db.collection(path)
-                .limit(80)
-                .snapshots()
-                .onStart { FirestoreQuotaTracker.recordListenerOpened() }
-                .onCompletion { FirestoreQuotaTracker.recordListenerClosed() }
-                .map { snap ->
-                    FirestoreQuotaTracker.recordSnapshot(path, snap.size(), countBillableChanges(snap), snap.metadata.isFromCache)
-                    snap.toObjects(AcademicSection::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
-                }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, uid)
-                    throw error
-                }
-        )
+    fun observeAcademicSections(): Flow<List<AcademicSection>> = _sectionsRefreshTick.flatMapLatest {
+        flow {
+            val uid = requireUserId()
+            val path = "academic_sections"
+            val cached = appContext?.let { UniCoreCacheManager.loadAcademicSectionsSnapshot(it) }
+            if (cached != null) {
+                emit(cached)
+                return@flow
+            }
+            try {
+                val query = db.collection(path).limit(80)
+                val snap = runCatching { query.get(Source.SERVER).await() }
+                    .getOrElse { query.get().await() }
+                FirestoreQuotaTracker.recordRead(path, snap.size().toLong(), snap.metadata.isFromCache)
+                val list = snap.toObjects(AcademicSection::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+                appContext?.let { ctx -> UniCoreCacheManager.saveAcademicSectionsSnapshot(ctx, list) }
+                emit(list)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                unwrapAndLog(error, OperationType.LIST, path, uid)
+                throw error
+            }
+        }
     }
 
     fun observeSupportMessages(role: UserRole): Flow<List<SupportMessage>> = flow {
@@ -1000,6 +1030,8 @@ class UniCoreGovernanceRepository(
                 targetPath = docPath,
                 details = "${if (existingDeptId.isNullOrBlank()) "Created" else "Updated"} department '$cleanName' (${cleanYears.size} levels)."
             )
+            appContext?.let { UniCoreCacheManager.invalidateDepartmentsSnapshot(it) }
+            _departmentsRefreshTick.value += 1L
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1024,6 +1056,8 @@ class UniCoreGovernanceRepository(
                 targetPath = docPath,
                 details = "Deleted academic department."
             )
+            appContext?.let { UniCoreCacheManager.invalidateDepartmentsSnapshot(it) }
+            _departmentsRefreshTick.value += 1L
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1085,6 +1119,8 @@ class UniCoreGovernanceRepository(
                 targetPath = docPath,
                 details = "${if (existingSectionId.isNullOrBlank()) "Added" else "Updated"} section '$cleanName' ($sectionKey)."
             )
+            appContext?.let { UniCoreCacheManager.invalidateAcademicSectionsSnapshot(it) }
+            _sectionsRefreshTick.value += 1L
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1109,6 +1145,8 @@ class UniCoreGovernanceRepository(
                 targetPath = docPath,
                 details = "Super Admin deleted academic section."
             )
+            appContext?.let { UniCoreCacheManager.invalidateAcademicSectionsSnapshot(it) }
+            _sectionsRefreshTick.value += 1L
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1797,6 +1835,8 @@ class UniCoreGovernanceRepository(
                 targetPath = docPath,
                 details = "Super Admin updated settings: aiLimit=$dailyAiLimit, pomodoro=${safeFocusMins}m/${safeBreakMins}m, jitsi=$cleanJitsiPrimary"
             )
+            appContext?.let { UniCoreCacheManager.invalidateSystemSettingsSnapshot(it) }
+            _settingsRefreshTick.value += 1L
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

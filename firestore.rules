@@ -2212,7 +2212,9 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() && isActiveAccount() &&
         isValidId(userId) &&
+        isOwner(userId) &&
         incoming().userId == userId &&
+        incoming().role == 'STUDENT' &&
         incoming().keys().hasAll([
           'userId', 'displayName', 'role', 'totalXp', 'streakCount',
           'roundsCompleted', 'lastRoundId', 'updatedAtMillis', 'createdAt', 'updatedAt'
@@ -2223,42 +2225,48 @@ service cloud.firestore {
           'totalXp', 'streakCount', 'roundsCompleted', 'lastRoundId', 'updatedAtMillis',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidLeaderboardEntry(incoming()) && (
-          isSuperAdmin() || (
-            isOwner(userId) &&
-            incoming().role == 'STUDENT' &&
-            incoming().totalXp <= 120 &&
-            incoming().streakCount <= 5 &&
-            incoming().roundsCompleted <= 2
-          )
-        );
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().totalXp <= 75 &&
+        incoming().streakCount <= 4 &&
+        incoming().roundsCompleted <= 1 &&
+        incoming().lastRoundId <= int(request.time.toMillis() / 43200000) + 1 &&
+        incoming().updatedAtMillis <= request.time.toMillis() + 60000 &&
+        (!('academicYear' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().academicYear == get(/databases/$(database)/documents/users/$(userId)).data.get('academicYear', incoming().academicYear)) &&
+        (!('sectionKey' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().sectionKey == get(/databases/$(database)/documents/users/$(userId)).data.get('sectionKey', incoming().sectionKey));
       allow update: if isSignedIn() && isActiveAccount() &&
         isValidId(userId) &&
+        isOwner(userId) &&
         isValidLeaderboardEntry(incoming()) &&
         incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt && (
-          isSuperAdmin() || (
-            isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().updatedAtMillis >= existing().updatedAtMillis &&
-            incoming().totalXp >= existing().totalXp &&
-            (
-              incoming().roundsCompleted == existing().roundsCompleted
-                ? incoming().totalXp <= existing().totalXp + 35
-                : incoming().totalXp <= existing().totalXp + 75
-            ) &&
-            (incoming().streakCount == 0 || incoming().streakCount <= existing().streakCount + 1) &&
-            incoming().roundsCompleted >= existing().roundsCompleted &&
-            incoming().roundsCompleted <= existing().roundsCompleted + 1 &&
-            incoming().lastRoundId >= existing().lastRoundId &&
-            (!('academicYear' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().academicYear == get(/databases/$(database)/documents/users/$(userId)).data.get('academicYear', incoming().academicYear)) &&
-            (!('sectionKey' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().sectionKey == get(/databases/$(database)/documents/users/$(userId)).data.get('sectionKey', incoming().sectionKey)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
-              'totalXp', 'streakCount', 'roundsCompleted', 'lastRoundId', 'updatedAtMillis', 'updatedAt'
-            ])
-          )
-        );
+        incoming().createdAt == existing().createdAt &&
+        incoming().role == existing().role &&
+        incoming().role == 'STUDENT' &&
+        incoming().updatedAtMillis >= existing().updatedAtMillis &&
+        incoming().updatedAtMillis <= request.time.toMillis() + 60000 &&
+        incoming().totalXp >= existing().totalXp &&
+        (
+          incoming().roundsCompleted == existing().roundsCompleted
+            ? incoming().totalXp <= existing().totalXp + 15
+            : incoming().totalXp <= existing().totalXp + 40
+        ) &&
+        incoming().totalXp <= (incoming().roundsCompleted + 1) * 185 &&
+        (incoming().streakCount == 0 || incoming().streakCount <= existing().streakCount + 1) &&
+        incoming().streakCount <= (incoming().roundsCompleted + 1) * 10 &&
+        incoming().roundsCompleted >= existing().roundsCompleted &&
+        incoming().roundsCompleted <= existing().roundsCompleted + 1 &&
+        incoming().lastRoundId >= existing().lastRoundId &&
+        incoming().lastRoundId <= int(request.time.toMillis() / 43200000) + 1 &&
+        (
+          existing().roundsCompleted == 0 ||
+          incoming().roundsCompleted == existing().roundsCompleted ||
+          incoming().lastRoundId > existing().lastRoundId
+        ) &&
+        (!('academicYear' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().academicYear == get(/databases/$(database)/documents/users/$(userId)).data.get('academicYear', incoming().academicYear)) &&
+        (!('sectionKey' in incoming()) || !exists(/databases/$(database)/documents/users/$(userId)) || incoming().sectionKey == get(/databases/$(database)/documents/users/$(userId)).data.get('sectionKey', incoming().sectionKey)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'departmentId', 'departmentName', 'academicYear', 'sectionName', 'sectionKey',
+          'totalXp', 'streakCount', 'roundsCompleted', 'lastRoundId', 'updatedAtMillis', 'updatedAt'
+        ]);
       allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(userId);
     }
   }

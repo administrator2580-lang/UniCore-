@@ -3809,6 +3809,43 @@ test("37. Leaderboard entries: active students can read rankings and safely sync
     })
   );
 
+  // Anti-cheat: Alice CANNOT exceed cumulative round XP/streak ceiling or fake future roundId,
+  // nor advance roundsCompleted again without advancing lastRoundId
+  await assertFails(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 90,
+      roundsCompleted: 2,
+      lastRoundId: 100,
+      updatedAtMillis: Date.now() + 60,
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("leaderboard_entries").doc(STUDENT_A).update({
+      totalXp: 70,
+      roundsCompleted: 2,
+      lastRoundId: 99999999,
+      updatedAtMillis: Date.now() + 60,
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // Super Admin CANNOT bypass anti-cheat on arbitrary or oversized leaderboard writes
+  await assertFails(
+    superDb.collection("leaderboard_entries").doc("diag_cap_probe").set({
+      userId: "diag_cap_probe",
+      displayName: "Diag Probe",
+      role: "STUDENT",
+      totalXp: 500,
+      streakCount: 99,
+      roundsCompleted: 0,
+      lastRoundId: 100,
+      updatedAtMillis: Date.now(),
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
   // Cross-year isolation: Bob (Year 2) CANNOT list unfiltered leaderboard or get Alice (Year 1),
   // but CAN query Year 2 leaderboard; Super Admin can read all and delete
   await assertFails(bobDb.collection("leaderboard_entries").get());

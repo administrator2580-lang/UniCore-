@@ -18,7 +18,7 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
   const cfg = getFirebaseRuntimeConfig();
   const projectId = cfg.projectId;
   const databaseId = cfg.firestoreDatabaseId;
-  const uid = auth?.currentUser?.uid || '__diag_uid__';
+  const uid = auth?.currentUser?.uid || 'diag_uid_probe';
   const baseRest = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents`;
 
   const unauthRestProbe = async () => {
@@ -69,7 +69,7 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
 
   const auditImmutabilityProbe = async () => {
     try {
-      await updateDoc(doc(db, 'audit_logs', '__diag_immutable_probe__'), {
+      await updateDoc(doc(db, 'audit_logs', 'diag_immutable_probe'), {
         details: 'diag_tamper_probe'
       });
       return {
@@ -96,8 +96,8 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
         titleAr: 'حماية سجل المراقبة (Audit Logs Immutability)',
         titleEn: 'Immutable Audit Log Rule Enforcement',
         status: 'WARNING',
-        evidenceAr: err?.message || 'Error',
-        evidenceEn: err?.message || 'Error'
+        evidenceAr: err?.code || err?.message || 'Error',
+        evidenceEn: err?.code || err?.message || 'Error'
       };
     }
   };
@@ -105,7 +105,7 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
   const xpTamperProbe = async () => {
     let restCode = -1;
     try {
-      const res = await fetchWithTimeout(`${baseRest}/leaderboard_entries/__diag_xp_probe__`, {
+      const res = await fetchWithTimeout(`${baseRest}/leaderboard_entries/diag_xp_probe`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields: { totalXp: { integerValue: '9999999' } } })
@@ -116,14 +116,15 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
     }
 
     let sdkBlocked = false;
+    let unexpectedCode = '';
     try {
-      await setDoc(doc(db, 'leaderboard_entries', '__diag_cap_probe__'), {
-        userId: '__diag_cap_probe__',
+      await setDoc(doc(db, 'leaderboard_entries', 'diag_cap_probe'), {
+        userId: 'diag_cap_probe',
         displayName: 'Diag Probe',
         role: 'STUDENT',
-        totalXp: 9999999,
-        streakCount: 99999,
-        roundsCompleted: 50000,
+        totalXp: 500,
+        streakCount: 99,
+        roundsCompleted: 0,
         lastRoundId: 1,
         updatedAtMillis: Date.now(),
         createdAt: serverTimestamp(),
@@ -131,16 +132,30 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
       });
     } catch (err) {
       sdkBlocked = err?.code === 'permission-denied';
+      if (!sdkBlocked) {
+        unexpectedCode = String(err?.code || err?.message || 'error');
+      }
     }
 
-    if (sdkBlocked && (restCode === 401 || restCode === 403 || restCode <= 0)) {
+    const restBlocked = restCode === 401 || restCode === 403 || restCode <= 0;
+    if (sdkBlocked && restBlocked) {
       return {
         id: 'xp_streak_tamper',
         titleAr: 'منع التلاعب بنقاط XP والـ Streak من العميل',
         titleEn: 'Client XP / Streak Tamper Resistance',
         status: 'SECURED',
-        evidenceAr: `رفضت القواعد كتابة XP=9,999,999 ورفض REST التعديل (${restCode})`,
-        evidenceEn: `Blocked XP=9,999,999 write (permission-denied) & REST PATCH (${restCode})`
+        evidenceAr: `رفضت القواعد تضخيم XP/Streak (permission-denied) ورفض REST التعديل (${restCode})`,
+        evidenceEn: `Blocked inflated XP/Streak write (permission-denied) & REST PATCH (${restCode})`
+      };
+    }
+    if (unexpectedCode) {
+      return {
+        id: 'xp_streak_tamper',
+        titleAr: 'منع التلاعب بنقاط XP والـ Streak من العميل',
+        titleEn: 'Client XP / Streak Tamper Resistance',
+        status: 'WARNING',
+        evidenceAr: `تعذر إتمام الفحص: ${unexpectedCode} (rest=${restCode})`,
+        evidenceEn: `Probe returned non-rule status: ${unexpectedCode} (rest=${restCode})`
       };
     }
     return {
@@ -155,14 +170,20 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
 
   const qrSpoofProbe = async () => {
     try {
-      await setDoc(doc(db, 'attendance_sessions', '__diag_fake_session__', 'records', uid), {
-        sessionId: '__diag_fake_session__',
+      await setDoc(doc(db, 'attendance_sessions', 'diag_fake_session', 'records', uid), {
+        sessionId: 'diag_fake_session',
+        courseId: 'diag_course_probe',
+        courseName: 'Diag Probe Course',
         userId: uid,
         studentCode: '0000',
-        displayName: 'Diag Probe',
+        studentName: 'Diag Probe',
+        academicYear: 'Year 1',
+        sectionName: 'Section 1',
+        checkInMillis: Date.now(),
         status: 'PRESENT',
         scannedToken: 'invalid_probe_token',
-        recordedAtMillis: Date.now()
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
       });
       return {
         id: 'qr_spoof_guard',
@@ -188,8 +209,8 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
         titleAr: 'حماية حضور الـ QR وتوثيق السكشن/الجلسة',
         titleEn: 'QR Check-in Session & Section Rule Validation',
         status: 'WARNING',
-        evidenceAr: err?.message || 'Error',
-        evidenceEn: err?.message || 'Error'
+        evidenceAr: err?.code || err?.message || 'Error',
+        evidenceEn: err?.code || err?.message || 'Error'
       };
     }
   };
@@ -200,9 +221,9 @@ export async function runSuperAdminSecurityDiagnostics(db, auth) {
       id: 'scale_guardrails',
       titleAr: 'جاهزية الجلسة لـ 1,000 مستخدم (Listeners + Cache + TTL)',
       titleEn: '1,000-User Scale Guardrails (Bounded Listeners & Cache)',
-      status: stats.activeListeners <= 24 ? 'SECURED' : 'WARNING',
-      evidenceAr: `مستمعون نشطون: ${stats.activeListeners} • ضربات الكاش: ${stats.cacheHits} • نبضات موفّرة: ${stats.skippedHeartbeatWrites}`,
-      evidenceEn: `Active listeners: ${stats.activeListeners} • Cache hits: ${stats.cacheHits} • Saved heartbeats: ${stats.skippedHeartbeatWrites}`
+      status: stats.activeListeners <= 12 ? 'SECURED' : 'WARNING',
+      evidenceAr: `مستمعون نشطون: ${stats.activeListeners}/12 • ضربات الكاش: ${stats.cacheHits} • نبضات موفّرة: ${stats.skippedHeartbeatWrites}`,
+      evidenceEn: `Active listeners: ${stats.activeListeners}/12 • Cache hits: ${stats.cacheHits} • Saved heartbeats: ${stats.skippedHeartbeatWrites}`
     };
   };
 
