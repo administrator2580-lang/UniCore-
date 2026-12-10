@@ -1,0 +1,242 @@
+import { expandSectionScopeKeys, normalizeSectionKey } from '../utils/arabicNormalize.js';
+
+export const OFFICIAL_RENEWABLE_TIMETABLE_ID = 're_year1_2026_2027';
+export const OFFICIAL_RENEWABLE_DEPT = 'طاقة متجددة';
+export const OFFICIAL_RENEWABLE_YEAR = 'الفرقة الأولى';
+export const OFFICIAL_RENEWABLE_SEASON = '2026–2027';
+export const OFFICIAL_RENEWABLE_SECTION_SCOPE = 'Sec 1 – Sec 8';
+export const OFFICIAL_RENEWABLE_TITLE = 'الجدول الدراسي للفرقة الأولى (1st Year) — قسم الطاقة المتجددة (2026–2027)';
+export const OFFICIAL_RENEWABLE_SUBTITLE = 'جامعة القاهرة الجديدة التكنولوجية — كلية تكنولوجيا الصناعة والطاقة (Sec 1 – Sec 8)';
+
+export const OFFICIAL_RENEWABLE_ENTRIES = [
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 0,
+    dayName: 'Saturday',
+    slotType: 'SECTION',
+    subject: 'Renewable Energy',
+    instructorName: 'Eng. Asmaa Hamada / Eng. Sara Naiem',
+    roomOrLab: 'RE Lab / Lab A208',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 0
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 0,
+    dayName: 'Saturday',
+    slotType: 'SECTION',
+    subject: 'PUM',
+    instructorName: 'Eng. Marwa A. Ali / Eng. Asmaa',
+    roomOrLab: 'A 305 / Lab A 304 / Lab A 301',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 1
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 0,
+    dayName: 'Saturday',
+    slotType: 'SECTION',
+    subject: 'CAD',
+    instructorName: 'Eng. Sara Hellal',
+    roomOrLab: 'Lab A 208',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 2
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 1,
+    dayName: 'Sunday',
+    slotType: 'LECTURE',
+    subject: 'Mathematics',
+    instructorName: 'Prof. Dr. Khaled Sharkawy / Eng. Doaa',
+    roomOrLab: 'C 208 / B 201 / B 403',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 3
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 1,
+    dayName: 'Sunday',
+    slotType: 'LECTURE',
+    subject: 'Electrical and Electronic Principles',
+    instructorName: 'Dr. Hazem',
+    roomOrLab: 'C 204',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 4
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 1,
+    dayName: 'Sunday',
+    slotType: 'SECTION',
+    subject: 'PUM / English / Renewable Energy',
+    instructorName: 'Eng. Asmaa / Ms. Rahma / Eng. Sara Naiem',
+    roomOrLab: 'Lab A 305 / C 208 / A 103',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 5
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 2,
+    dayName: 'Monday',
+    slotType: 'LECTURE',
+    subject: 'English',
+    instructorName: 'Dr. Eman Magdy / Ms. Donia',
+    roomOrLab: 'A 103 / A 101',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 6
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 2,
+    dayName: 'Monday',
+    slotType: 'SECTION',
+    subject: 'CAD / Mathematics',
+    instructorName: 'Eng. Mohamed Reda / Eng. Maha / Eng. Doaa',
+    roomOrLab: 'Lab A 208 / Lab A 305 / B 303',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 7
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 3,
+    dayName: 'Tuesday',
+    slotType: 'LECTURE',
+    subject: 'Renewable Energy',
+    instructorName: 'Dr. Shady',
+    roomOrLab: 'C 208',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 8
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 3,
+    dayName: 'Tuesday',
+    slotType: 'SECTION',
+    subject: 'EEP-T Lab / English',
+    instructorName: 'Eng. Ahmed / Ms. Donia',
+    roomOrLab: 'A 205 / B 404',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 9
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 4,
+    dayName: 'Wednesday',
+    slotType: 'LECTURE',
+    subject: 'PUM',
+    instructorName: 'Prof. Dr. Tamer Abouelnaga',
+    roomOrLab: 'C 204',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 10
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 4,
+    dayName: 'Wednesday',
+    slotType: 'SECTION',
+    subject: 'EEP-T Lab / English / Mathematics',
+    instructorName: 'Eng. Aliaa / Ms. Rahma / Eng. Morsy',
+    roomOrLab: 'B 302 / B 303 / B 302',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 11
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'محاضرة عامة / السكاشن',
+    sectionKey: 'ALL',
+    dayOfWeek: 5,
+    dayName: 'Thursday',
+    slotType: 'LECTURE',
+    subject: 'CAD for Engineering',
+    instructorName: 'Dr. Shady',
+    roomOrLab: 'A 104',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 12
+  },
+  {
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    sectionScope: 'Sec 1 – Sec 8',
+    sectionKey: 'sec_1_8',
+    dayOfWeek: 5,
+    dayName: 'Thursday',
+    slotType: 'SECTION',
+    subject: 'EEP-T Lab / Renewable Energy / Mathematics',
+    instructorName: 'Eng. Sara Naiem / Eng. Seif / Eng. Morsy',
+    roomOrLab: 'A 205 / A 102 / A 309',
+    startTimeText: '',
+    endTimeText: '',
+    orderIndex: 13
+  }
+];
+
+export function buildOfficialRenewable2026Timetable() {
+  return {
+    id: OFFICIAL_RENEWABLE_TIMETABLE_ID,
+    title: OFFICIAL_RENEWABLE_TITLE,
+    universitySubtitle: OFFICIAL_RENEWABLE_SUBTITLE,
+    departmentName: OFFICIAL_RENEWABLE_DEPT,
+    academicYear: OFFICIAL_RENEWABLE_YEAR,
+    academicSeason: OFFICIAL_RENEWABLE_SEASON,
+    sectionScope: OFFICIAL_RENEWABLE_SECTION_SCOPE,
+    sectionKey: normalizeSectionKey(OFFICIAL_RENEWABLE_SECTION_SCOPE),
+    allowedScopeKeys: expandSectionScopeKeys(OFFICIAL_RENEWABLE_YEAR, OFFICIAL_RENEWABLE_SECTION_SCOPE),
+    entries: OFFICIAL_RENEWABLE_ENTRIES,
+    totalPeriods: OFFICIAL_RENEWABLE_ENTRIES.length,
+    version: 1,
+    published: true,
+    updatedByName: 'Official 2026-2027 Timetable',
+    isBundledFallback: true
+  };
+}

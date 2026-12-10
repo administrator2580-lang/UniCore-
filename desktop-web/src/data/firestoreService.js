@@ -38,13 +38,23 @@ import {
   validateSelectedUploadFile
 } from '../security/validators';
 import {
+  departmentsMatch,
+  expandSectionScopeKeys,
   normalizeArabicName,
   normalizeSectionKey,
   normalizeStudentCode,
   parseQrAttendancePayload,
   sectionsMatch,
-  sha256HexString
+  sha256HexString,
+  yearsMatch
 } from '../utils/arabicNormalize';
+import {
+  buildOfficialRenewable2026Timetable,
+  OFFICIAL_RENEWABLE_DEPT,
+  OFFICIAL_RENEWABLE_SECTION_SCOPE,
+  OFFICIAL_RENEWABLE_TIMETABLE_ID,
+  OFFICIAL_RENEWABLE_YEAR
+} from './timetablePreset';
 import {
   clearAllBlobCaches,
   DEPARTMENTS_CACHE_KEY,
@@ -53,13 +63,16 @@ import {
   HOME_SUMMARY_TTL_MS,
   invalidateCourseCache,
   invalidateQuizCache,
+  invalidateTimetableCaches,
   putCachedCourseBytes,
   putCachedQuizImage,
   readMemoryTtl,
+  readTimetableCache,
   readTtlJson,
   SECTIONS_CACHE_KEY,
   SETTINGS_CACHE_TTL_MS,
   writeMemoryTtl,
+  writeTimetableCache,
   writeTtlJson
 } from './webCacheService';
 import {
@@ -3653,6 +3666,281 @@ export async function bulkImportScheduleItems(db, auth, rows, departments = [], 
 export async function deleteScheduleItem(db, id) {
   if (!isValidId(id)) throw new UserValidationError('Invalid schedule item ID.');
   await deleteDoc(doc(db, 'schedule_items', id));
+}
+
+// --- Consolidated Cohort Weekly Timetable (1 Read/Cohort + 60m Persistent Cache) ---
+
+function matchesStudentTimetableScope(userProfile, timetable) {
+  if (!userProfile || !userProfile.placementCompleted) return true;
+  const studentDeptId = String(userProfile.departmentId || '').trim();
+  const studentDeptName = String(userProfile.departmentName || '').trim();
+  const studentYear = String(userProfile.academicYear || '').trim();
+  const itemDeptId = String(timetable.departmentId || '').trim();
+  const itemDeptName = String(timetable.departmentName || '').trim();
+  const itemYear = String(timetable.academicYear || '').trim();
+
+  const deptMatches =
+    (!itemDeptId && !itemDeptName) ||
+    itemDeptId.toUpperCase() === 'ALL' ||
+    itemDeptName.toUpperCase() === 'ALL' ||
+    (!studentDeptId && !studentDeptName) ||
+    (studentDeptId && studentDeptId === itemDeptId) ||
+    (studentDeptName && departmentsMatch(studentDeptName, itemDeptName));
+
+  const yearMatches =
+    !itemYear ||
+    itemYear.toUpperCase() === 'ALL' ||
+    !studentYear ||
+    yearsMatch(studentYear, itemYear);
+
+  return Boolean(deptMatches && yearMatches);
+}
+
+export async function fetchScheduleTimetables(
+  db,
+  { isStaff = false, userProfile = null, forceServer = false } = {}
+) {
+  const cleanYear = String(userProfile?.academicYear || '').trim();
+  const cleanSectionKey = String(userProfile?.sectionKey || '').trim();
+  const cleanSectionName = String(userProfile?.sectionName || '').trim();
+  const cleanDeptName = String(userProfile?.departmentName || '').trim();
+
+  const cacheScopeKey = isStaff
+    ? 'staff'
+    : `${cleanYear || 'ALL'}_${cleanDeptName || 'ALL'}_${cleanSectionKey || normalizeSectionKey(cleanSectionName)}`;
+
+  if (!forceServer) {
+    const cached = readTimetableCache(cacheScopeKey);
+    if (cached) {
+      return {
+        bundles: cached.bundles,
+        isFromCache: true,
+        isBundledFallback: cached.bundles.some((b) => b.isBundledFallback),
+        cachedAtMillis: cached.cachedAtMillis
+      };
+    }
+  }
+
+  let bundles = [];
+  if (isStaff) {
+    const snap = await getDocs(query(collection(db, 'schedule_timetables'), limit(20)));
+    recordRead('schedule_timetables', snap.size, Boolean(snap.metadata?.fromCache));
+    bundles = snap.docs.map((d) => ({ id: d.id, ...d.data(), isBundledFallback: false }));
+  } else if (cleanYear) {
+    const scopeToken = cleanSectionKey ? `${cleanYear}__${cleanSectionKey}` : `${cleanYear}__ALL`;
+    const snap = await getDocs(
+      query(
+        collection(db, 'schedule_timetables'),
+        where('allowedScopeKeys', 'array-contains', scopeToken),
+        limit(10)
+      )
+    );
+    recordRead('schedule_timetables', snap.size, Boolean(snap.metadata?.fromCache));
+    bundles = snap.docs
+      .map((d) => ({ id: d.id, ...d.data(), isBundledFallback: false }))
+      .filter((tt) => tt.published === true && matchesStudentTimetableScope(userProfile, tt));
+  }
+
+  const nowMs = Date.now();
+  if (bundles.length > 0) {
+    writeTimetableCache(cacheScopeKey, bundles);
+    return {
+      bundles,
+      isFromCache: false,
+      isBundledFallback: false,
+      cachedAtMillis: nowMs
+    };
+  }
+
+  const eligibleForOfficialFallback =
+    isStaff ||
+    !userProfile?.placementCompleted ||
+    (yearsMatch(cleanYear || OFFICIAL_RENEWABLE_YEAR, OFFICIAL_RENEWABLE_YEAR) &&
+      (!cleanDeptName || departmentsMatch(cleanDeptName, OFFICIAL_RENEWABLE_DEPT)) &&
+      (!cleanSectionName || sectionsMatch(cleanSectionName, OFFICIAL_RENEWABLE_SECTION_SCOPE)));
+
+  const fallbackBundles = eligibleForOfficialFallback ? [buildOfficialRenewable2026Timetable()] : [];
+  if (fallbackBundles.length > 0) {
+    writeTimetableCache(cacheScopeKey, fallbackBundles);
+  }
+  return {
+    bundles: fallbackBundles,
+    isFromCache: false,
+    isBundledFallback: fallbackBundles.length > 0,
+    cachedAtMillis: nowMs
+  };
+}
+
+export async function publishScheduleTimetableAsSuperAdmin(
+  db,
+  auth,
+  {
+    timetableId = OFFICIAL_RENEWABLE_TIMETABLE_ID,
+    title,
+    universitySubtitle = '',
+    departmentId = null,
+    departmentName,
+    academicYear,
+    academicSeason = '2026–2027',
+    sectionScope = 'ALL',
+    entries = [],
+    updatedByName = 'Super Admin',
+    published = true
+  }
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new UserValidationError('Not authenticated.');
+  const safeId =
+    String(timetableId || OFFICIAL_RENEWABLE_TIMETABLE_ID)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 64) || OFFICIAL_RENEWABLE_TIMETABLE_ID;
+
+  const tRes = validateBoundedText(title, 'Timetable title', 2, 160);
+  if (!tRes.valid) throw new UserValidationError(tRes.reason);
+  const dRes = validateBoundedText(departmentName, 'Department', 2, 80);
+  if (!dRes.valid) throw new UserValidationError(dRes.reason);
+  const yRes = validateBoundedText(academicYear, 'Academic year', 1, 40);
+  if (!yRes.valid) throw new UserValidationError(yRes.reason);
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new UserValidationError('الجدول لا يحتوي على أي حصص أو محاضرات صالحة.');
+  }
+
+  const cleanSeason = sanitizeText(academicSeason).slice(0, 30) || '2026–2027';
+  const cleanScope = sanitizeText(sectionScope).slice(0, 60) || 'ALL';
+  const cleanSubtitle = sanitizeText(universitySubtitle).slice(0, 180);
+  const cleanUpdater = sanitizeText(updatedByName).slice(0, 80) || 'Super Admin';
+  const sectionKey = normalizeSectionKey(cleanScope);
+
+  const boundedSlots = entries.slice(0, 120).map((slot, idx) => {
+    const scopeText = sanitizeText(slot.sectionScope || 'ALL').slice(0, 60) || 'ALL';
+    return {
+      academicYear: sanitizeText(slot.academicYear || yRes.value).slice(0, 40) || yRes.value,
+      departmentName: sanitizeText(slot.departmentName || dRes.value).slice(0, 80) || dRes.value,
+      sectionScope: scopeText,
+      sectionKey: normalizeSectionKey(scopeText),
+      dayOfWeek: Math.max(0, Math.min(6, Number(slot.dayOfWeek) || 0)),
+      dayName: String(slot.dayName || 'Saturday').slice(0, 20),
+      slotType: ['LECTURE', 'SECTION', 'ASSIGNMENT', 'EXAM'].includes(slot.slotType) ? slot.slotType : 'LECTURE',
+      subject: sanitizeText(slot.subject || '').slice(0, 120) || 'Course',
+      instructorName: sanitizeText(slot.instructorName || '-').slice(0, 100) || '-',
+      roomOrLab: sanitizeText(slot.roomOrLab || '-').slice(0, 100) || '-',
+      startTimeText: sanitizeText(slot.startTimeText || '').slice(0, 30),
+      endTimeText: sanitizeText(slot.endTimeText || '').slice(0, 30),
+      orderIndex: idx
+    };
+  });
+
+  const scopeSet = new Set();
+  if (published) {
+    expandSectionScopeKeys(yRes.value, cleanScope).forEach((k) => {
+      if (scopeSet.size < 30) scopeSet.add(k);
+    });
+    boundedSlots.forEach((slot) => {
+      if (scopeSet.size < 30) {
+        expandSectionScopeKeys(yRes.value, slot.sectionScope).forEach((k) => {
+          if (scopeSet.size < 30) scopeSet.add(k);
+        });
+      }
+    });
+  }
+  const allowedScopeKeys = Array.from(scopeSet);
+
+  const docRef = doc(db, 'schedule_timetables', safeId);
+  const existingSnap = await getDoc(docRef);
+  recordRead('schedule_timetables', existingSnap.exists() ? 1 : 0, Boolean(existingSnap.metadata?.fromCache));
+  const nextVersion = existingSnap.exists() ? (Number(existingSnap.data()?.version) || 1) + 1 : 1;
+
+  if (existingSnap.exists()) {
+    const updatePayload = {
+      title: tRes.value,
+      universitySubtitle: cleanSubtitle,
+      departmentName: dRes.value,
+      academicYear: yRes.value,
+      academicSeason: cleanSeason,
+      sectionScope: cleanScope,
+      sectionKey,
+      allowedScopeKeys,
+      entries: boundedSlots,
+      totalPeriods: boundedSlots.length,
+      version: nextVersion,
+      published: Boolean(published),
+      updatedBy: uid,
+      updatedByName: cleanUpdater,
+      updatedAt: serverTimestamp()
+    };
+    if (departmentId && isValidId(departmentId)) updatePayload.departmentId = departmentId;
+    await updateDoc(docRef, updatePayload);
+  } else {
+    const createPayload = {
+      title: tRes.value,
+      universitySubtitle: cleanSubtitle,
+      departmentName: dRes.value,
+      academicYear: yRes.value,
+      academicSeason: cleanSeason,
+      sectionScope: cleanScope,
+      sectionKey,
+      allowedScopeKeys,
+      entries: boundedSlots,
+      totalPeriods: boundedSlots.length,
+      version: nextVersion,
+      published: Boolean(published),
+      createdBy: uid,
+      updatedBy: uid,
+      updatedByName: cleanUpdater,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (departmentId && isValidId(departmentId)) createPayload.departmentId = departmentId;
+    await setDoc(docRef, createPayload);
+  }
+  recordWrite(1);
+  invalidateTimetableCaches();
+  await incrementDailyCounter(db, uid, false);
+  await logAuditEvent(
+    db,
+    auth,
+    'TIMETABLE_UPDATED',
+    'INFO',
+    `schedule_timetables/${safeId}`,
+    `Published cohort timetable '${yRes.value} / ${dRes.value}' (${boundedSlots.length} periods, v${nextVersion}).`
+  );
+
+  return {
+    id: safeId,
+    title: tRes.value,
+    universitySubtitle: cleanSubtitle,
+    departmentId: departmentId || null,
+    departmentName: dRes.value,
+    academicYear: yRes.value,
+    academicSeason: cleanSeason,
+    sectionScope: cleanScope,
+    sectionKey,
+    allowedScopeKeys,
+    entries: boundedSlots,
+    totalPeriods: boundedSlots.length,
+    version: nextVersion,
+    published: Boolean(published),
+    createdBy: existingSnap.exists() ? existingSnap.data()?.createdBy || uid : uid,
+    updatedBy: uid,
+    updatedByName: cleanUpdater,
+    isBundledFallback: false
+  };
+}
+
+export async function deleteScheduleTimetableAsSuperAdmin(db, auth, timetableId) {
+  if (!isValidId(timetableId)) throw new UserValidationError('Invalid timetable ID.');
+  await deleteDoc(doc(db, 'schedule_timetables', timetableId));
+  recordWrite(1);
+  invalidateTimetableCaches();
+  await logAuditEvent(
+    db,
+    auth,
+    'TIMETABLE_DELETED',
+    'WARN',
+    `schedule_timetables/${timetableId}`,
+    `Deleted cohort timetable '${timetableId}'.`
+  );
 }
 
 // --- Smart Dynamic 20s QR Attendance (30s token TTL + 8s grace) ---

@@ -11,7 +11,12 @@ import android.util.Xml
 import androidx.core.content.FileProvider
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
+import com.example.data.model.RenewableEnergyTimetablePreset
 import com.example.data.model.ScheduleItemType
+import com.example.data.model.ScheduleTimetable
+import com.example.data.model.TimetableSlot
+import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
@@ -47,6 +52,16 @@ data class ImportedScheduleRow(
     val academicYear: String?,
     val sectionName: String?,
     val videoUrl: String?
+)
+
+data class ParsedTimetablePayload(
+    val title: String,
+    val universitySubtitle: String,
+    val departmentName: String,
+    val academicYear: String,
+    val academicSeason: String,
+    val sectionScope: String,
+    val entries: List<TimetableSlot>
 )
 
 object XlsxHelper {
@@ -319,33 +334,66 @@ object XlsxHelper {
         return out.distinctBy { it.studentCode }
     }
 
+    private fun findScheduleHeaderRowIndex(rawRows: List<List<String>>): Int {
+        val scanLimit = minOf(10, rawRows.size)
+        for (idx in 0 until scanLimit) {
+            val cols = rawRows[idx].map { ArabicNormalizer.normalizeArabicName(it) }
+            val hasDay = cols.any { it.contains("اليوم") || it == "day" || it.contains("day") }
+            val hasSubject = cols.any {
+                it.contains("الماده") || it.contains("المقرر") || it.contains("title") ||
+                    it.contains("course") || it.contains("subject")
+            }
+            val hasSection = cols.any { it.contains("السكشن") || it.contains("النطاق") || it.contains("section") }
+            val hasLocation = cols.any { it.contains("القاعه") || it.contains("المدرج") || it.contains("room") || it.contains("hall") }
+            val hasInstructor = cols.any { it.contains("المحاضر") || it.contains("الدكتور") || it.contains("المعيد") || it.contains("instructor") }
+            val score = listOf(hasDay, hasSubject, hasSection, hasLocation, hasInstructor).count { it }
+            if (score >= 2) return idx
+        }
+        return -1
+    }
+
+    private fun isSummaryOrFooterRow(row: List<String>): Boolean {
+        val joined = ArabicNormalizer.normalizeArabicName(row.joinToString(" "))
+        return joined.contains("اجمالي الفترات") ||
+            joined.contains("اجمالي الحصص") ||
+            joined.contains("total periods") ||
+            joined.contains("فتره دراسيه")
+    }
+
     fun parseScheduleRows(rawRows: List<List<String>>): List<ImportedScheduleRow> {
         if (rawRows.isEmpty()) return emptyList()
-        val header = rawRows.first().map { ArabicNormalizer.normalizeArabicName(it) }
-        fun findCol(vararg aliases: String): Int {
-            return header.indexOfFirst { col -> aliases.any { alias -> col == alias || col.contains(alias) } }
-        }
-        val titleIdx = findCol("الماده", "المادة", "العنوان", "المقرر", "title", "course", "subject")
-        val typeIdx = findCol("النوع", "نوع الحصه", "type")
-        val dayIdx = findCol("اليوم", "day")
-        val startIdx = findCol("من", "البدايه", "البداية", "وقت البدء", "start")
-        val endIdx = findCol("الي", "إلى", "النهايه", "النهاية", "وقت الانتهاء", "end")
-        val locIdx = findCol("المدرج", "المعمل", "المكان", "القاعه", "القاعة", "location", "hall", "room")
-        val instIdx = findCol("الدكتور", "المحاضر", "المعيد", "instructor", "doctor", "lecturer", "ta")
-        val deptIdx = findCol("القسم", "التخصص", "department", "dept")
-        val yearIdx = findCol("الفرقه", "الفرقة", "year", "academicyear")
-        val secIdx = findCol("السكشن", "الشعبه", "الشعبة", "section")
-        val urlIdx = findCol("الرابط", "رابط", "link", "url")
+        val headerRowIdx = findScheduleHeaderRowIndex(rawRows)
+        val hasHeader = headerRowIdx >= 0
+        val header = if (hasHeader) rawRows[headerRowIdx].map { ArabicNormalizer.normalizeArabicName(it) } else emptyList()
 
-        val hasHeader = titleIdx >= 0 || dayIdx >= 0 || startIdx >= 0
-        val startRow = if (hasHeader) 1 else 0
+        fun findColExcluding(excluded: Set<Int>, vararg aliases: String): Int {
+            return header.indexOfFirst { col ->
+                aliases.any { alias -> col == alias || col.contains(alias) }
+            }.takeIf { it !in excluded } ?: header.indices.firstOrNull { i ->
+                i !in excluded && aliases.any { alias -> header[i] == alias || header[i].contains(alias) }
+            } ?: -1
+        }
+
+        val dayIdx = if (hasHeader) findColExcluding(emptySet(), "اليوم", "day") else -1
+        val secIdx = if (hasHeader) findColExcluding(setOf(dayIdx), "السكشن", "النطاق", "الشعبه", "section", "scope") else -1
+        val titleIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx), "الماده", "العنوان", "المقرر", "title", "course", "subject") else -1
+        val typeIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx, titleIdx), "النوع", "نوع الحصه", "type") else -1
+        val instIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx, titleIdx, typeIdx), "الدكتور", "المحاضر", "المعيد", "instructor", "doctor", "lecturer", "ta") else -1
+        val locIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx, titleIdx, typeIdx, instIdx), "القاعه", "المدرج", "المعمل", "المكان", "location", "hall", "room", "lab") else -1
+        val startIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx, titleIdx), "من", "البدايه", "وقت البدء", "start") else -1
+        val endIdx = if (hasHeader) findColExcluding(setOf(dayIdx, secIdx, titleIdx), "الي", "النهايه", "وقت الانتهاء", "end") else -1
+        val deptIdx = if (hasHeader) findColExcluding(setOf(titleIdx), "القسم", "التخصص", "department", "dept") else -1
+        val yearIdx = if (hasHeader) findColExcluding(setOf(titleIdx), "الفرقه", "السنه", "year", "academicyear") else -1
+        val urlIdx = if (hasHeader) findColExcluding(emptySet(), "الرابط", "رابط", "link", "url") else -1
+
+        val startRow = if (hasHeader) headerRowIdx + 1 else 0
         val cTitle = if (titleIdx >= 0) titleIdx else 0
         val cType = if (typeIdx >= 0) typeIdx else if (hasHeader) -1 else 1
         val cDay = if (dayIdx >= 0) dayIdx else 2
-        val cStart = if (startIdx >= 0) startIdx else 3
-        val cEnd = if (endIdx >= 0) endIdx else 4
-        val cLoc = if (locIdx >= 0) locIdx else 5
-        val cInst = if (instIdx >= 0) instIdx else 6
+        val cStart = if (startIdx >= 0) startIdx else if (hasHeader) -1 else 3
+        val cEnd = if (endIdx >= 0) endIdx else if (hasHeader) -1 else 4
+        val cLoc = if (locIdx >= 0) locIdx else if (hasHeader) -1 else 5
+        val cInst = if (instIdx >= 0) instIdx else if (hasHeader) -1 else 6
         val cDept = if (deptIdx >= 0) deptIdx else if (hasHeader) -1 else 7
         val cYear = if (yearIdx >= 0) yearIdx else if (hasHeader) -1 else 8
         val cSec = if (secIdx >= 0) secIdx else if (hasHeader) -1 else 9
@@ -354,18 +402,25 @@ object XlsxHelper {
         val out = mutableListOf<ImportedScheduleRow>()
         for (i in startRow until rawRows.size) {
             val r = rawRows[i]
+            if (isSummaryOrFooterRow(r)) continue
             val title = r.getOrNull(cTitle).orEmpty().trim()
             if (title.length < 2) continue
+            val rawDay = r.getOrNull(cDay).orEmpty()
+            val dayOfWeek = parseDayOfWeekOrNull(rawDay) ?: if (hasHeader) continue else 0
+            val sec = if (cSec >= 0) r.getOrNull(cSec)?.trim()?.takeIf { it.isNotBlank() }?.take(60) else null
             val rawType = if (cType >= 0) r.getOrNull(cType).orEmpty() else ""
-            val itemType = parseScheduleType(rawType)
-            val dayOfWeek = parseDayOfWeek(r.getOrNull(cDay).orEmpty())
-            val startTime = ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cStart).orEmpty()).trim().ifBlank { "09:00" }
-            val endTime = ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cEnd).orEmpty()).trim().ifBlank { "11:00" }
-            val loc = r.getOrNull(cLoc).orEmpty().trim().ifBlank { if (itemType == ScheduleItemType.SECTION) "معمل / سكشن" else "مدرج" }
-            val inst = r.getOrNull(cInst)?.trim()?.takeIf { it.isNotBlank() }?.take(80)
+            val locRaw = if (cLoc >= 0) r.getOrNull(cLoc).orEmpty().trim() else ""
+            val itemType = if (rawType.isNotBlank()) {
+                parseScheduleType(rawType)
+            } else {
+                inferSlotType(sec, title, locRaw)
+            }
+            val startTime = if (cStart >= 0) ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cStart).orEmpty()).trim() else ""
+            val endTime = if (cEnd >= 0) ArabicNormalizer.normalizeArabicDigits(r.getOrNull(cEnd).orEmpty()).trim() else ""
+            val loc = locRaw.ifBlank { if (itemType == ScheduleItemType.SECTION) "معمل / سكشن" else "مدرج" }
+            val inst = if (cInst >= 0) r.getOrNull(cInst)?.trim()?.takeIf { it.isNotBlank() }?.take(100) else null
             val dept = if (cDept >= 0) r.getOrNull(cDept)?.trim()?.takeIf { it.isNotBlank() }?.take(80) else null
             val year = if (cYear >= 0) r.getOrNull(cYear)?.trim()?.takeIf { it.isNotBlank() }?.take(40) else null
-            val sec = if (cSec >= 0) r.getOrNull(cSec)?.trim()?.takeIf { it.isNotBlank() }?.take(40) else null
             val url = if (cUrl >= 0) r.getOrNull(cUrl)?.trim()?.takeIf { it.startsWith("https://") } else null
             out.add(
                 ImportedScheduleRow(
@@ -386,6 +441,262 @@ object XlsxHelper {
         return out
     }
 
+    fun parseTimetableInput(
+        rawText: String,
+        defaultDepartment: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        defaultYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        defaultSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        defaultSectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ): ParsedTimetablePayload {
+        val trimmed = rawText.trim().removePrefix("\uFEFF")
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return parseTimetableJsonText(trimmed, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
+        }
+        val rows = parseCsvBytes(trimmed.toByteArray(Charsets.UTF_8))
+        return parseTimetableFromRows(rows, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
+    }
+
+    fun parseTimetableFromRows(
+        rawRows: List<List<String>>,
+        defaultDepartment: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        defaultYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        defaultSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        defaultSectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ): ParsedTimetablePayload {
+        val headerIdx = findScheduleHeaderRowIndex(rawRows)
+        val bannerLines = if (headerIdx > 0) {
+            rawRows.take(headerIdx).mapNotNull { row ->
+                row.firstOrNull { it.isNotBlank() }?.trim()
+            }
+        } else {
+            emptyList()
+        }
+        val parsedTitle = bannerLines.getOrNull(0)?.takeIf { it.length >= 4 }
+            ?: "الجدول الدراسي — $defaultYear ($defaultDepartment)"
+        val parsedSubtitle = bannerLines.getOrNull(1).orEmpty()
+
+        val parsedRows = parseScheduleRows(rawRows).take(120)
+        val inferredDept = parsedRows.firstNotNullOfOrNull { it.departmentName } ?: defaultDepartment
+        val inferredYear = parsedRows.firstNotNullOfOrNull { it.academicYear } ?: defaultYear
+        val nonAllScopes = parsedRows.mapNotNull { it.sectionName }
+            .filter { ArabicNormalizer.normalizeSectionKey(it) != "ALL" }
+            .distinct()
+        val inferredSectionScope = when {
+            nonAllScopes.size == 1 -> nonAllScopes.first()
+            nonAllScopes.isNotEmpty() -> nonAllScopes.first()
+            else -> defaultSectionScope
+        }
+
+        val slots = parsedRows.mapIndexed { idx, item ->
+            val scopeText = item.sectionName?.takeIf { it.isNotBlank() } ?: "ALL"
+            TimetableSlot(
+                academicYear = item.academicYear ?: inferredYear,
+                departmentName = item.departmentName ?: inferredDept,
+                sectionScope = scopeText,
+                sectionKey = ArabicNormalizer.normalizeSectionKey(scopeText),
+                dayOfWeek = item.dayOfWeek,
+                dayName = dayNameEnglish(item.dayOfWeek),
+                slotType = item.itemType.name,
+                subject = item.title,
+                instructorName = item.instructorName.orEmpty().ifBlank { "-" },
+                roomOrLab = item.locationOrMode.ifBlank { "-" },
+                startTimeText = item.startTimeText,
+                endTimeText = item.endTimeText,
+                orderIndex = idx
+            )
+        }
+        return ParsedTimetablePayload(
+            title = parsedTitle.take(160),
+            universitySubtitle = parsedSubtitle.take(180),
+            departmentName = inferredDept.take(80),
+            academicYear = inferredYear.take(40),
+            academicSeason = defaultSeason.take(30),
+            sectionScope = inferredSectionScope.take(60),
+            entries = slots
+        )
+    }
+
+    fun parseTimetableJsonText(
+        rawJson: String,
+        defaultDepartment: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        defaultYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        defaultSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        defaultSectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ): ParsedTimetablePayload {
+        val trimmed = rawJson.trim().removePrefix("\uFEFF")
+        val rootObj: JSONObject?
+        val arr: JSONArray
+        if (trimmed.startsWith("[")) {
+            rootObj = null
+            arr = JSONArray(trimmed)
+        } else {
+            rootObj = JSONObject(trimmed)
+            arr = rootObj.optJSONArray("entries")
+                ?: rootObj.optJSONArray("periods")
+                ?: rootObj.optJSONArray("slots")
+                ?: rootObj.optJSONArray("schedule")
+                ?: JSONArray()
+        }
+        val dept = rootObj?.optString("departmentName")?.takeIf { it.isNotBlank() } ?: defaultDepartment
+        val year = rootObj?.optString("academicYear")?.takeIf { it.isNotBlank() } ?: defaultYear
+        val season = rootObj?.optString("academicSeason")?.takeIf { it.isNotBlank() } ?: defaultSeason
+        val rootSectionScope = rootObj?.optString("sectionScope")?.takeIf { it.isNotBlank() } ?: defaultSectionScope
+        val title = rootObj?.optString("title")?.takeIf { it.isNotBlank() }
+            ?: "الجدول الدراسي — $year ($dept)"
+        val subtitle = rootObj?.optString("universitySubtitle").orEmpty()
+
+        val slots = mutableListOf<TimetableSlot>()
+        for (i in 0 until minOf(arr.length(), 120)) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val subject = obj.optString("subject")
+                .ifBlank { obj.optString("title") }
+                .ifBlank { obj.optString("course") }
+                .trim()
+            if (subject.length < 2) continue
+            val dayRaw = obj.opt("dayOfWeek")?.toString()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+                ?: obj.optString("dayName").ifBlank { obj.optString("day") }
+            val dayIdx = parseDayOfWeek(dayRaw)
+            val secScope = obj.optString("sectionScope")
+                .ifBlank { obj.optString("sectionName") }
+                .ifBlank { obj.optString("section") }
+                .ifBlank { "ALL" }
+                .trim()
+            val instructor = obj.optString("instructorName")
+                .ifBlank { obj.optString("instructor") }
+                .ifBlank { obj.optString("doctor") }
+                .trim()
+                .ifBlank { "-" }
+            val room = obj.optString("roomOrLab")
+                .ifBlank { obj.optString("locationOrMode") }
+                .ifBlank { obj.optString("room") }
+                .ifBlank { obj.optString("hall") }
+                .trim()
+                .ifBlank { "-" }
+            val rawType = obj.optString("slotType").ifBlank { obj.optString("type") }
+            val slotType = if (rawType.isNotBlank()) parseScheduleType(rawType) else inferSlotType(secScope, subject, room)
+            slots.add(
+                TimetableSlot(
+                    academicYear = obj.optString("academicYear").ifBlank { year }.take(40),
+                    departmentName = obj.optString("departmentName").ifBlank { dept }.take(80),
+                    sectionScope = secScope.take(60),
+                    sectionKey = ArabicNormalizer.normalizeSectionKey(secScope),
+                    dayOfWeek = dayIdx,
+                    dayName = dayNameEnglish(dayIdx),
+                    slotType = slotType.name,
+                    subject = subject.take(120),
+                    instructorName = instructor.take(100),
+                    roomOrLab = room.take(100),
+                    startTimeText = obj.optString("startTimeText").ifBlank { obj.optString("start") }.take(30),
+                    endTimeText = obj.optString("endTimeText").ifBlank { obj.optString("end") }.take(30),
+                    orderIndex = obj.optInt("orderIndex", i)
+                )
+            )
+        }
+        return ParsedTimetablePayload(
+            title = title.take(160),
+            universitySubtitle = subtitle.take(180),
+            departmentName = dept.take(80),
+            academicYear = year.take(40),
+            academicSeason = season.take(30),
+            sectionScope = rootSectionScope.take(60),
+            entries = slots
+        )
+    }
+
+    fun serializeTimetableToJson(timetable: ScheduleTimetable): String {
+        fun esc(s: String): String = buildString(s.length + 8) {
+            append('"')
+            for (ch in s) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> append(ch)
+                }
+            }
+            append('"')
+        }
+        return buildString {
+            appendLine("{")
+            appendLine("  \"title\": ${esc(timetable.title)},")
+            if (timetable.universitySubtitle.isNotBlank()) {
+                appendLine("  \"universitySubtitle\": ${esc(timetable.universitySubtitle)},")
+            }
+            appendLine("  \"departmentName\": ${esc(timetable.departmentName)},")
+            appendLine("  \"academicYear\": ${esc(timetable.academicYear)},")
+            appendLine("  \"academicSeason\": ${esc(timetable.academicSeason)},")
+            appendLine("  \"sectionScope\": ${esc(timetable.sectionScope)},")
+            appendLine("  \"entries\": [")
+            timetable.entries.forEachIndexed { idx, slot ->
+                appendLine("    {")
+                appendLine("      \"academicYear\": ${esc(slot.academicYear)},")
+                appendLine("      \"departmentName\": ${esc(slot.departmentName)},")
+                appendLine("      \"sectionScope\": ${esc(slot.sectionScope)},")
+                appendLine("      \"dayOfWeek\": ${slot.dayOfWeek},")
+                appendLine("      \"dayName\": ${esc(slot.dayName)},")
+                appendLine("      \"slotType\": ${esc(slot.slotType)},")
+                appendLine("      \"subject\": ${esc(slot.subject)},")
+                appendLine("      \"instructorName\": ${esc(slot.instructorName)},")
+                append("      \"roomOrLab\": ${esc(slot.roomOrLab)}")
+                if (slot.startTimeText.isNotBlank()) {
+                    appendLine(",")
+                    append("      \"startTimeText\": ${esc(slot.startTimeText)}")
+                }
+                if (slot.endTimeText.isNotBlank()) {
+                    appendLine(",")
+                    append("      \"endTimeText\": ${esc(slot.endTimeText)}")
+                }
+                appendLine()
+                append("    }")
+                if (idx < timetable.entries.lastIndex) append(",")
+                appendLine()
+            }
+            appendLine("  ]")
+            append("}")
+        }
+    }
+
+    fun serializeTimetableToCsv(timetable: ScheduleTimetable): String = buildString {
+        fun q(v: String): String = if (v.contains(',') || v.contains('"') || v.contains('\n')) {
+            "\"${v.replace("\"", "\"\"")}\""
+        } else {
+            v
+        }
+        appendLine("${q(timetable.title)},,,,")
+        if (timetable.universitySubtitle.isNotBlank()) {
+            appendLine("${q(timetable.universitySubtitle)},,,,")
+        }
+        appendLine("اليوم,السكشن / النطاق,المادة / المعمل,المحاضر / المعيد,القاعة / المعمل")
+        timetable.entries.forEach { slot ->
+            appendLine("${q(slot.dayName)},${q(slot.sectionScope)},${q(slot.subject)},${q(slot.instructorName)},${q(slot.roomOrLab)}")
+        }
+        append("إجمالي الفترات الدراسية,,,,${timetable.entries.size} فترة دراسية")
+    }
+
+    private fun inferSlotType(sectionScope: String?, subject: String, location: String): ScheduleItemType {
+        val secKey = ArabicNormalizer.normalizeSectionKey(sectionScope)
+        val combined = ArabicNormalizer.normalizeArabicName("$subject $location")
+        return when {
+            secKey == "ALL" -> ScheduleItemType.LECTURE
+            ArabicNormalizer.parseSectionRange(sectionScope) != null || secKey.startsWith("sec_") -> ScheduleItemType.SECTION
+            combined.contains("lab") || combined.contains("معمل") -> ScheduleItemType.SECTION
+            else -> ScheduleItemType.LECTURE
+        }
+    }
+
+    private fun dayNameEnglish(dayOfWeek: Int): String = when (dayOfWeek) {
+        0 -> "Saturday"
+        1 -> "Sunday"
+        2 -> "Monday"
+        3 -> "Tuesday"
+        4 -> "Wednesday"
+        5 -> "Thursday"
+        else -> "Friday"
+    }
+
     private fun parseScheduleType(raw: String): ScheduleItemType {
         val norm = ArabicNormalizer.normalizeArabicName(raw)
         return when {
@@ -396,7 +707,7 @@ object XlsxHelper {
         }
     }
 
-    private fun parseDayOfWeek(raw: String): Int {
+    private fun parseDayOfWeekOrNull(raw: String): Int? {
         val norm = ArabicNormalizer.normalizeArabicName(raw)
         norm.toIntOrNull()?.let { if (it in 0..6) return it }
         return when {
@@ -407,9 +718,11 @@ object XlsxHelper {
             norm.contains("اربع") || norm.contains("wed") -> 4
             norm.contains("خميس") || norm.contains("thu") -> 5
             norm.contains("جمع") || norm.contains("fri") -> 6
-            else -> 0
+            else -> null
         }
     }
+
+    private fun parseDayOfWeek(raw: String): Int = parseDayOfWeekOrNull(raw) ?: 0
 
     fun writeXlsxFile(
         targetFile: File,

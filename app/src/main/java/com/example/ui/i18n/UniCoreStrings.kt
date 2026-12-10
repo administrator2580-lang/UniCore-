@@ -669,6 +669,51 @@ Wishing you continued success 🎓✨"""
         get() = if (language == AppLanguage.ARABIC) "يطلب مشرف (Moderator)" else "Moderator Login"
     val jitsiHostDownBadge: String
         get() = if (language == AppLanguage.ARABIC) "متوقف / بطيء" else "Down / Timeout"
+
+    val weeklyTimetableTitle: String
+        get() = if (language == AppLanguage.ARABIC) "جدول المحاضرات والسكاشن الأسبوعي" else "Weekly Lectures & Sections"
+    val refreshTimetableAction: String
+        get() = if (language == AppLanguage.ARABIC) "تحديث" else "Refresh"
+    val cacheTtl60Badge: String
+        get() = if (language == AppLanguage.ARABIC) "كاش محلي 60د" else "60m Cache"
+    val liveServerBadge: String
+        get() = if (language == AppLanguage.ARABIC) "محدّث الآن" else "Server Fresh"
+    val bundledPresetBadge: String
+        get() = if (language == AppLanguage.ARABIC) "الجدول الرسمي 2026-2027" else "Official 2026–2027"
+    val quickTimetableImportAction: String
+        get() = if (language == AppLanguage.ARABIC) "استيراد / تحديث JSON أو CSV" else "Quick Import JSON / CSV"
+    val publishOfficial2026Btn: String
+        get() = if (language == AppLanguage.ARABIC) "نشر جدول طاقة متجددة (الفرقة الأولى 2026-2027)" else "Publish Renewable Energy Y1 (2026–2027)"
+    val allDaysFilter: String
+        get() = if (language == AppLanguage.ARABIC) "كل الأيام" else "All Days"
+    val mySectionAndGeneralFilter: String
+        get() = if (language == AppLanguage.ARABIC) "جدولي (عام + سكشني)" else "My Schedule"
+    val generalLecturesOnlyFilter: String
+        get() = if (language == AppLanguage.ARABIC) "محاضرة عامة" else "General Lectures"
+    val instructorRoleLabel: String
+        get() = if (language == AppLanguage.ARABIC) "المحاضر / المعيد" else "Lecturer / TA"
+    val hallOrLabLabel: String
+        get() = if (language == AppLanguage.ARABIC) "القاعة / المعمل" else "Hall / Lab"
+    val sectionScopeLabel: String
+        get() = if (language == AppLanguage.ARABIC) "السكشن / النطاق" else "Section / Scope"
+    val academicYearLabel: String
+        get() = if (language == AppLanguage.ARABIC) "الفرقة" else "Academic Year"
+    val timetableJsonCsvHint: String
+        get() = if (language == AppLanguage.ARABIC) {
+            "ارفع ملف CSV أو JSON أو Excel، أو الصق بيانات الجدول مباشرة لتحديث الفرقة بضغطة واحدة (قراءة واحدة فقط في Firestore)."
+        } else {
+            "Upload CSV, JSON, or Excel, or paste raw CSV/JSON below to update the cohort timetable in one click (1 Firestore doc)."
+        }
+    val copyJsonAction: String
+        get() = if (language == AppLanguage.ARABIC) "نسخ JSON" else "Copy JSON"
+    val copyCsvAction: String
+        get() = if (language == AppLanguage.ARABIC) "نسخ CSV" else "Copy CSV"
+    val publishTimetableAction: String
+        get() = if (language == AppLanguage.ARABIC) "حفظ ونشر الجدول" else "Save & Publish"
+    val deleteTimetableAction: String
+        get() = if (language == AppLanguage.ARABIC) "حذف النسخة المنشورة" else "Delete Published"
+    val periodsCountSuffix: String
+        get() = if (language == AppLanguage.ARABIC) "فترة دراسية" else "periods"
 }
 
 @Immutable

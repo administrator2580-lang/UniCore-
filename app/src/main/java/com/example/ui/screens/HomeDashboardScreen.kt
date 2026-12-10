@@ -92,7 +92,9 @@ import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.OrangeFlame
 import com.example.ui.theme.SleekDarkBorder
 import com.example.ui.viewmodel.UiState
+import com.example.ui.viewmodel.UniCoreViewModel
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -126,6 +128,7 @@ fun HomeDashboardScreen(
     quizzesState: UiState<List<Quiz>>,
     attemptsState: UiState<List<QuizAttempt>>,
     scheduleItemsState: UiState<List<ScheduleItem>>,
+    scheduleTimetableState: UniCoreViewModel.ScheduleTimetableUiState = UniCoreViewModel.ScheduleTimetableUiState(),
     lecturesState: UiState<List<Lecture>>,
     attendanceSessionsState: UiState<List<AttendanceSession>> = UiState.Success(emptyList()),
     allAttendanceRecordsState: UiState<List<AttendanceRecord>> = UiState.Success(emptyList()),
@@ -156,6 +159,7 @@ fun HomeDashboardScreen(
     val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
     val attempts = (attemptsState as? UiState.Success)?.data.orEmpty()
     val scheduleItems = (scheduleItemsState as? UiState.Success)?.data.orEmpty()
+    val timetableBundles = scheduleTimetableState.bundles
     val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
     val attendanceSessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
     val attendanceRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
@@ -182,9 +186,12 @@ fun HomeDashboardScreen(
         }
     }
 
-    val lectureRows = remember(lectures, scheduleItems, courses, userProfile, userRole, isAr) {
+    val lectureRows = remember(lectures, scheduleItems, timetableBundles, courses, userProfile, userRole, isAr) {
         val rows = mutableListOf<HomeLectureRow>()
         val timeFmt = SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault())
+        val todayDow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK) % 7
+        val dayLabelsAr = listOf("السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
+        val dayLabelsEn = listOf("Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri")
 
         lectures
             .filter { lec ->
@@ -239,13 +246,57 @@ fun HomeDashboardScreen(
             }
 
         if (rows.size < 4) {
+            timetableBundles
+                .filter { tt ->
+                    AcademicScopeFilter.matchesStudentScope(
+                        userProfile = userProfile,
+                        userRole = userRole,
+                        itemDeptId = tt.departmentId,
+                        itemDeptName = tt.departmentName,
+                        itemYear = tt.academicYear,
+                        itemSection = tt.sectionScope
+                    )
+                }
+                .flatMap { tt ->
+                    tt.entries
+                        .filter { slot ->
+                            AcademicScopeFilter.matchesStudentScope(
+                                userProfile = userProfile,
+                                userRole = userRole,
+                                itemDeptId = tt.departmentId,
+                                itemDeptName = slot.departmentName.ifBlank { tt.departmentName },
+                                itemYear = slot.academicYear.ifBlank { tt.academicYear },
+                                itemSection = slot.sectionScope
+                            )
+                        }
+                        .sortedBy { slot ->
+                            ((slot.dayOfWeek - todayDow + 7) % 7) * 1000 + slot.orderIndex
+                        }
+                }
+                .take(4 - rows.size)
+                .forEachIndexed { idx, slot ->
+                    val dLabel = if (isAr) dayLabelsAr.getOrElse(slot.dayOfWeek) { slot.dayName } else dayLabelsEn.getOrElse(slot.dayOfWeek) { slot.dayName }
+                    rows += HomeLectureRow(
+                        id = "tt_${slot.dayOfWeek}_${slot.orderIndex}_$idx",
+                        title = slot.subject,
+                        courseName = listOf(slot.roomOrLab, slot.sectionScope).filter { it.isNotBlank() && it != "-" }.joinToString(" • "),
+                        doctorName = slot.instructorName.takeUnless { it == "-" }.orEmpty(),
+                        timeText = listOfNotNull(dLabel, slot.startTimeText.takeIf { it.isNotBlank() }).joinToString(" • "),
+                        isLive = false,
+                        sortPriority = 3,
+                        onOpen = onOpenCampus
+                    )
+                }
+        }
+
+        if (rows.size < 4) {
             courses
                 .filter { c ->
                     AcademicScopeFilter.matchesStudentScope(
                         userProfile, userRole, c.departmentId, c.departmentName, c.academicYear, c.sectionName
                     )
                 }
-                .take(4)
+                .take(4 - rows.size)
                 .forEach { c ->
                     rows += HomeLectureRow(
                         id = "course_${c.id}",
@@ -254,7 +305,7 @@ fun HomeDashboardScreen(
                         doctorName = c.instructorName,
                         timeText = c.academicYear.orEmpty(),
                         isLive = false,
-                        sortPriority = 3,
+                        sortPriority = 4,
                         onOpen = onOpenCourses
                     )
                 }

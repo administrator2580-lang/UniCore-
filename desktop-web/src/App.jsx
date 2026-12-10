@@ -23,7 +23,9 @@ import { getFirebaseClients, signOutUnified } from './firebase/config';
 import {
   DEFAULT_SYSTEM_SETTINGS,
   deleteAttendanceSessionAsSuperAdmin,
+  deleteScheduleTimetableAsSuperAdmin,
   ensureUserSessionProfile,
+  fetchScheduleTimetables,
   forceRefreshServerCache,
   getCachedPublicSystemSettings,
   getCachedUserRole,
@@ -38,6 +40,7 @@ import {
   matchesStudentScope,
   normalizeUserRole,
   probeServerClockOffset,
+  publishScheduleTimetableAsSuperAdmin,
   recordLectureAttendance,
   regenerateLectureRoom,
   subscribeAcademicSections,
@@ -79,11 +82,16 @@ import {
   setTestModeEnabled,
   subscribeQuotaStats
 } from './data/sessionQuotaTracker';
-import { DRIVE_INDEX_TTL_MS, readTtlJson, writeTtlJson } from './data/webCacheService';
+import {
+  DRIVE_INDEX_TTL_MS,
+  invalidateTimetableCaches,
+  readTtlJson,
+  writeTtlJson
+} from './data/webCacheService';
 import { currentRoundId, loadFunState } from './data/funTrivia';
 import { stringsFor } from './i18n/strings';
 import { safeUserErrorMessage } from './security/validators';
-import { sectionsMatch } from './utils/arabicNormalize';
+import { departmentsMatch, sectionsMatch } from './utils/arabicNormalize';
 import { playUniCoreChime } from './utils/soundPlayer';
 import AuthView from './components/AuthView';
 import HomeDashboardView from './components/HomeDashboardView';
@@ -310,6 +318,15 @@ function AuthenticatedShell({
   const [assignments, setAssignments] = useState([]);
   const [submissions, setSubmissions] = useState([]);
   const [scheduleItems, setScheduleItems] = useState([]);
+  const [timetableState, setTimetableState] = useState({
+    bundles: [],
+    isLoading: true,
+    isRefreshing: false,
+    isFromCache: false,
+    isBundledFallback: false,
+    cachedAtMillis: 0,
+    error: null
+  });
   const [lectures, setLectures] = useState([]);
   const [lectureAttendances, setLectureAttendances] = useState([]);
   const [activeLecture, setActiveLecture] = useState(null);
@@ -430,6 +447,53 @@ function AuthenticatedShell({
   }, [banUntilMillis]);
 
   const [homeRefreshTick, setHomeRefreshTick] = useState(0);
+
+  const loadTimetableBundles = async (forceServer = false) => {
+    setTimetableState((prev) => ({
+      ...prev,
+      isLoading: prev.bundles.length === 0,
+      isRefreshing: forceServer,
+      error: null
+    }));
+    try {
+      const res = await fetchScheduleTimetables(db, {
+        isStaff: isAdmin,
+        userProfile,
+        forceServer
+      });
+      setTimetableState({
+        bundles: res.bundles,
+        isLoading: false,
+        isRefreshing: false,
+        isFromCache: res.isFromCache,
+        isBundledFallback: res.isBundledFallback,
+        cachedAtMillis: res.cachedAtMillis,
+        error: null
+      });
+    } catch (err) {
+      setTimetableState((prev) => ({
+        ...prev,
+        isLoading: false,
+        isRefreshing: false,
+        error: safeUserErrorMessage(err, 'تعذر تحميل الجدول الدراسي.')
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (isBlockedNonSuper) return;
+    if (tab !== 'HOME' && tab !== 'CAMPUS') return;
+    loadTimetableBundles(false);
+  }, [
+    db,
+    isAdmin,
+    isBlockedNonSuper,
+    tab,
+    userProfile?.academicYear,
+    userProfile?.sectionKey,
+    userProfile?.departmentName,
+    homeRefreshTick
+  ]);
 
   useEffect(() => {
     if (isBlockedNonSuper) return undefined;
@@ -730,6 +794,8 @@ function AuthenticatedShell({
         setSystemSettings(refreshedSettings);
       }
       setHomeRefreshTick((n) => n + 1);
+      invalidateTimetableCaches();
+      await loadTimetableBundles(true);
       lastFoldersSigRef.current = null;
       await refreshDriveNow(driveFolders, true);
       onShowToast(strings.forceRefreshSuccessToast);
@@ -1409,6 +1475,7 @@ function AuthenticatedShell({
                 quizzes={quizzes}
                 attempts={attempts}
                 scheduleItems={scheduleItems}
+                scheduleTimetableBundles={timetableState.bundles}
                 lectures={lectures}
                 lectureAttendances={lectureAttendances}
                 attendanceSessions={attendanceSessions}
@@ -1509,6 +1576,30 @@ function AuthenticatedShell({
                   } catch (err) {
                     onShowToast(safeUserErrorMessage(err, 'Could not delete attendance session.'));
                   }
+                }}
+                timetableState={timetableState}
+                onRefreshTimetable={async () => {
+                  await loadTimetableBundles(true);
+                  onShowToast(strings.liveServerBadge);
+                }}
+                onPublishTimetable={async (payload) => {
+                  const matchedDept = departments.find(
+                    (d) => d.name && payload.departmentName && departmentsMatch(d.name, payload.departmentName)
+                  );
+                  await publishScheduleTimetableAsSuperAdmin(db, auth, {
+                    ...payload,
+                    timetableId: payload.timetableId || payload.id,
+                    departmentId: matchedDept?.id || null,
+                    updatedByName: userProfile?.displayName || 'Super Admin',
+                    published: true
+                  });
+                  await loadTimetableBundles(true);
+                  onShowToast(strings.publishTimetableAction);
+                }}
+                onDeleteTimetable={async (timetableId) => {
+                  await deleteScheduleTimetableAsSuperAdmin(db, auth, timetableId);
+                  await loadTimetableBundles(true);
+                  onShowToast(strings.deleteTimetableAction);
                 }}
                 onShowToast={onShowToast}
               />

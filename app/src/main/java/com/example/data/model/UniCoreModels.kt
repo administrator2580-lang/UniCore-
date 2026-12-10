@@ -797,13 +797,14 @@ object AcademicScopeFilter {
             itemDeptId.equals("ALL", ignoreCase = true) || itemDeptName.equals("ALL", ignoreCase = true) -> true
             profile.departmentId.isNullOrBlank() && profile.departmentName.isNullOrBlank() -> true
             else -> (!profile.departmentId.isNullOrBlank() && profile.departmentId == itemDeptId) ||
-                (!profile.departmentName.isNullOrBlank() && itemDeptName.equals(profile.departmentName, ignoreCase = true))
+                (!profile.departmentName.isNullOrBlank() &&
+                    com.example.util.ArabicNormalizer.departmentsMatch(profile.departmentName, itemDeptName))
         }
         val yearMatches = when {
             itemYear.isNullOrBlank() -> true
             itemYear.equals("ALL", ignoreCase = true) -> true
             profile.academicYear.isNullOrBlank() -> true
-            else -> itemYear.equals(profile.academicYear, ignoreCase = true)
+            else -> com.example.util.ArabicNormalizer.yearsMatch(profile.academicYear, itemYear)
         }
         val sectionMatches = when {
             itemSection.isNullOrBlank() -> true
@@ -913,4 +914,258 @@ data class LeaderboardEntry(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class TimetableSlot(
+    val academicYear: String = "الفرقة الأولى",
+    val departmentName: String = "طاقة متجددة",
+    val sectionScope: String = "ALL",
+    val sectionKey: String = "ALL",
+    val dayOfWeek: Int = 0,
+    val dayName: String = "Saturday",
+    val slotType: String = ScheduleItemType.LECTURE.name,
+    val subject: String = "",
+    val instructorName: String = "",
+    val roomOrLab: String = "",
+    val startTimeText: String = "",
+    val endTimeText: String = "",
+    val orderIndex: Int = 0
+)
 
+@Keep
+@IgnoreExtraProperties
+data class ScheduleTimetable(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val universitySubtitle: String = "",
+    val departmentId: String? = null,
+    val departmentName: String = "",
+    val academicYear: String = "",
+    val academicSeason: String = "",
+    val sectionScope: String = "ALL",
+    val sectionKey: String = "ALL",
+    val allowedScopeKeys: List<String> = emptyList(),
+    val entries: List<TimetableSlot> = emptyList(),
+    val totalPeriods: Int = 0,
+    val version: Long = 1L,
+    val published: Boolean = true,
+    val createdBy: String = "",
+    val updatedBy: String = "",
+    val updatedByName: String = "",
+    val isBundledFallback: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+object RenewableEnergyTimetablePreset {
+    const val DEFAULT_TIMETABLE_ID = "re_year1_2026_2027"
+    const val DEPARTMENT_NAME = "طاقة متجددة"
+    const val ACADEMIC_YEAR = "الفرقة الأولى"
+    const val ACADEMIC_SEASON = "2026–2027"
+    const val SECTION_SCOPE = "Sec 1 – Sec 8"
+    const val TITLE = "الجدول الدراسي للفرقة الأولى (1st Year) — قسم الطاقة المتجددة (2026–2027)"
+    const val UNIVERSITY_SUBTITLE = "جامعة القاهرة الجديدة التكنولوجية — كلية تكنولوجيا الصناعة والطاقة (Sec 1 – Sec 8)"
+
+    val OFFICIAL_ENTRIES: List<TimetableSlot> = listOf(
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 0,
+            dayName = "Saturday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "Renewable Energy",
+            instructorName = "Eng. Asmaa Hamada / Eng. Sara Naiem",
+            roomOrLab = "RE Lab / Lab A208",
+            orderIndex = 0
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 0,
+            dayName = "Saturday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "PUM",
+            instructorName = "Eng. Marwa A. Ali / Eng. Asmaa",
+            roomOrLab = "A 305 / Lab A 304 / Lab A 301",
+            orderIndex = 1
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 0,
+            dayName = "Saturday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "CAD",
+            instructorName = "Eng. Sara Hellal",
+            roomOrLab = "Lab A 208",
+            orderIndex = 2
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 1,
+            dayName = "Sunday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "Mathematics",
+            instructorName = "Prof. Dr. Khaled Sharkawy / Eng. Doaa",
+            roomOrLab = "C 208 / B 201 / B 403",
+            orderIndex = 3
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 1,
+            dayName = "Sunday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "Electrical and Electronic Principles",
+            instructorName = "Dr. Hazem",
+            roomOrLab = "C 204",
+            orderIndex = 4
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 1,
+            dayName = "Sunday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "PUM / English / Renewable Energy",
+            instructorName = "Eng. Asmaa / Ms. Rahma / Eng. Sara Naiem",
+            roomOrLab = "Lab A 305 / C 208 / A 103",
+            orderIndex = 5
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 2,
+            dayName = "Monday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "English",
+            instructorName = "Dr. Eman Magdy / Ms. Donia",
+            roomOrLab = "A 103 / A 101",
+            orderIndex = 6
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 2,
+            dayName = "Monday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "CAD / Mathematics",
+            instructorName = "Eng. Mohamed Reda / Eng. Maha / Eng. Doaa",
+            roomOrLab = "Lab A 208 / Lab A 305 / B 303",
+            orderIndex = 7
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 3,
+            dayName = "Tuesday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "Renewable Energy",
+            instructorName = "Dr. Shady",
+            roomOrLab = "C 208",
+            orderIndex = 8
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 3,
+            dayName = "Tuesday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "EEP-T Lab / English",
+            instructorName = "Eng. Ahmed / Ms. Donia",
+            roomOrLab = "A 205 / B 404",
+            orderIndex = 9
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 4,
+            dayName = "Wednesday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "PUM",
+            instructorName = "Prof. Dr. Tamer Abouelnaga",
+            roomOrLab = "C 204",
+            orderIndex = 10
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 4,
+            dayName = "Wednesday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "EEP-T Lab / English / Mathematics",
+            instructorName = "Eng. Aliaa / Ms. Rahma / Eng. Morsy",
+            roomOrLab = "B 302 / B 303 / B 302",
+            orderIndex = 11
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "محاضرة عامة / السكاشن",
+            sectionKey = "ALL",
+            dayOfWeek = 5,
+            dayName = "Thursday",
+            slotType = ScheduleItemType.LECTURE.name,
+            subject = "CAD for Engineering",
+            instructorName = "Dr. Shady",
+            roomOrLab = "A 104",
+            orderIndex = 12
+        ),
+        TimetableSlot(
+            academicYear = ACADEMIC_YEAR,
+            departmentName = DEPARTMENT_NAME,
+            sectionScope = "Sec 1 – Sec 8",
+            sectionKey = "sec_1_8",
+            dayOfWeek = 5,
+            dayName = "Thursday",
+            slotType = ScheduleItemType.SECTION.name,
+            subject = "EEP-T Lab / Renewable Energy / Mathematics",
+            instructorName = "Eng. Sara Naiem / Eng. Seif / Eng. Morsy",
+            roomOrLab = "A 205 / A 102 / A 309",
+            orderIndex = 13
+        )
+    )
+
+    fun buildDefaultTimetable(): ScheduleTimetable = ScheduleTimetable(
+        id = DEFAULT_TIMETABLE_ID,
+        title = TITLE,
+        universitySubtitle = UNIVERSITY_SUBTITLE,
+        departmentName = DEPARTMENT_NAME,
+        academicYear = ACADEMIC_YEAR,
+        academicSeason = ACADEMIC_SEASON,
+        sectionScope = SECTION_SCOPE,
+        sectionKey = com.example.util.ArabicNormalizer.normalizeSectionKey(SECTION_SCOPE),
+        allowedScopeKeys = com.example.util.ArabicNormalizer.expandSectionScopeKeys(ACADEMIC_YEAR, SECTION_SCOPE),
+        entries = OFFICIAL_ENTRIES,
+        totalPeriods = OFFICIAL_ENTRIES.size,
+        version = 1L,
+        published = true,
+        updatedByName = "Official 2026-2027 Timetable",
+        isBundledFallback = true
+    )
+}

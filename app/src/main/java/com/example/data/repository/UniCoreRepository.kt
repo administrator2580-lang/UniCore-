@@ -27,12 +27,16 @@ import com.example.data.model.Quiz
 import com.example.data.model.QuizAnswerKey
 import com.example.data.model.QuizAttempt
 import com.example.data.model.RoleInvite
+import com.example.data.model.AcademicScopeFilter
+import com.example.data.model.RenewableEnergyTimetablePreset
 import com.example.data.model.ScheduleItem
 import com.example.data.model.ScheduleItemType
+import com.example.data.model.ScheduleTimetable
 import com.example.data.model.SectionMessage
 import com.example.data.model.SectionMessageType
 import com.example.data.model.StudentRosterEntry
 import com.example.data.model.StudyChatMessage
+import com.example.data.model.TimetableSlot
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.model.VerifiedFileRecord
@@ -2330,6 +2334,441 @@ class UniCoreRepository(
             Result.failure(e)
         } catch (e: Exception) {
             Result.failure(UserValidationException("تعذر قراءة الجدول من الرابط. تأكد أن الملف متاح للعامة بصيغة CSV أو Excel."))
+        }
+    }
+
+    // --- Cohort Consolidated Weekly Timetable (Single-Read Spark Optimization + 60m TTL Cache) ---
+
+    data class TimetableLoadResult(
+        val bundles: List<ScheduleTimetable>,
+        val isFromCache: Boolean,
+        val isBundledFallback: Boolean,
+        val cachedAtMillis: Long
+    )
+
+    suspend fun fetchScheduleTimetables(
+        context: Context,
+        isStaff: Boolean,
+        studentProfile: UserProfile?,
+        forceServer: Boolean = false
+    ): Result<TimetableLoadResult> {
+        return try {
+            val uid = requireUserId()
+            val cleanYear = studentProfile?.academicYear?.trim().orEmpty()
+            val cleanSectionKey = studentProfile?.sectionKey?.trim().orEmpty()
+            val cleanSectionName = studentProfile?.sectionName?.trim().orEmpty()
+            val cleanDeptId = studentProfile?.departmentId?.trim().orEmpty()
+            val cleanDeptName = studentProfile?.departmentName?.trim().orEmpty()
+            val cacheScopeKey = if (isStaff) {
+                "staff"
+            } else {
+                val secToken = cleanSectionKey.ifBlank {
+                    ArabicNormalizer.normalizeSectionKey(cleanSectionName)
+                }
+                "${cleanYear.ifBlank { "ALL" }}_${cleanDeptName.ifBlank { "ALL" }}_$secToken"
+            }
+
+            if (!forceServer) {
+                UniCoreCacheManager.loadTimetableSnapshot(context, cacheScopeKey)?.let { cached ->
+                    return Result.success(
+                        TimetableLoadResult(
+                            bundles = cached.bundles,
+                            isFromCache = true,
+                            isBundledFallback = cached.bundles.any { it.isBundledFallback },
+                            cachedAtMillis = cached.cachedAtMillis
+                        )
+                    )
+                }
+            }
+
+            val path = "schedule_timetables"
+            val bundles = if (isStaff) {
+                val snap = db.collection(path).limit(20).get().await()
+                FirestoreQuotaTracker.recordRead(path, snap.size().toLong(), snap.metadata.isFromCache)
+                snap.documents.mapNotNull { doc ->
+                    parseScheduleTimetableDoc(doc)
+                }
+            } else if (cleanYear.isBlank()) {
+                emptyList()
+            } else {
+                val scopeToken = if (cleanSectionKey.isNotBlank()) {
+                    "${cleanYear}__$cleanSectionKey"
+                } else {
+                    "${cleanYear}__ALL"
+                }
+                val snap = db.collection(path)
+                    .whereArrayContains("allowedScopeKeys", scopeToken)
+                    .limit(10)
+                    .get()
+                    .await()
+                FirestoreQuotaTracker.recordRead(path, snap.size().toLong(), snap.metadata.isFromCache)
+                snap.documents.mapNotNull { doc ->
+                    parseScheduleTimetableDoc(doc)
+                }.filter { tt ->
+                    tt.published &&
+                        AcademicScopeFilter.matchesStudentScope(
+                            userProfile = studentProfile,
+                            userRole = UserRole.STUDENT,
+                            itemDeptId = tt.departmentId,
+                            itemDeptName = tt.departmentName,
+                            itemYear = tt.academicYear,
+                            itemSection = "ALL"
+                        )
+                }
+            }
+
+            val nowMs = System.currentTimeMillis()
+            if (bundles.isNotEmpty()) {
+                UniCoreCacheManager.saveTimetableSnapshot(context, cacheScopeKey, bundles, nowMs)
+                return Result.success(
+                    TimetableLoadResult(
+                        bundles = bundles,
+                        isFromCache = false,
+                        isBundledFallback = false,
+                        cachedAtMillis = nowMs
+                    )
+                )
+            }
+
+            val eligibleForOfficialFallback = isStaff ||
+                studentProfile?.placementCompleted != true ||
+                (
+                    ArabicNormalizer.yearsMatch(cleanYear.ifBlank { RenewableEnergyTimetablePreset.ACADEMIC_YEAR }, RenewableEnergyTimetablePreset.ACADEMIC_YEAR) &&
+                        (cleanDeptName.isBlank() || ArabicNormalizer.departmentsMatch(cleanDeptName, RenewableEnergyTimetablePreset.DEPARTMENT_NAME)) &&
+                        (cleanSectionName.isBlank() || ArabicNormalizer.sectionsMatch(cleanSectionName, RenewableEnergyTimetablePreset.SECTION_SCOPE))
+                    )
+            val fallbackBundles = if (eligibleForOfficialFallback) {
+                listOf(RenewableEnergyTimetablePreset.buildDefaultTimetable())
+            } else {
+                emptyList()
+            }
+            if (fallbackBundles.isNotEmpty()) {
+                UniCoreCacheManager.saveTimetableSnapshot(context, cacheScopeKey, fallbackBundles, nowMs)
+            }
+            Result.success(
+                TimetableLoadResult(
+                    bundles = fallbackBundles,
+                    isFromCache = false,
+                    isBundledFallback = fallbackBundles.isNotEmpty(),
+                    cachedAtMillis = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "schedule_timetables")
+            Result.failure(e)
+        }
+    }
+
+    private fun parseScheduleTimetableDoc(doc: DocumentSnapshot): ScheduleTimetable? {
+        if (!doc.exists()) return null
+        val rawEntries = (doc.get("entries") as? List<*>) ?: emptyList<Any?>()
+        val parsedSlots = rawEntries.mapIndexedNotNull { idx, item ->
+            val m = item as? Map<*, *> ?: return@mapIndexedNotNull null
+            val subject = (m["subject"] as? String)?.trim().orEmpty()
+            if (subject.isBlank()) return@mapIndexedNotNull null
+            TimetableSlot(
+                academicYear = (m["academicYear"] as? String).orEmpty(),
+                departmentName = (m["departmentName"] as? String).orEmpty(),
+                sectionScope = (m["sectionScope"] as? String).orEmpty().ifBlank { "ALL" },
+                sectionKey = (m["sectionKey"] as? String).orEmpty().ifBlank {
+                    ArabicNormalizer.normalizeSectionKey(m["sectionScope"] as? String)
+                },
+                dayOfWeek = (m["dayOfWeek"] as? Number)?.toInt() ?: 0,
+                dayName = (m["dayName"] as? String).orEmpty().ifBlank { "Saturday" },
+                slotType = (m["slotType"] as? String).orEmpty().ifBlank { ScheduleItemType.LECTURE.name },
+                subject = subject,
+                instructorName = (m["instructorName"] as? String).orEmpty().ifBlank { "-" },
+                roomOrLab = (m["roomOrLab"] as? String).orEmpty().ifBlank { "-" },
+                startTimeText = (m["startTimeText"] as? String).orEmpty(),
+                endTimeText = (m["endTimeText"] as? String).orEmpty(),
+                orderIndex = (m["orderIndex"] as? Number)?.toInt() ?: idx
+            )
+        }.sortedWith(compareBy<TimetableSlot> { it.dayOfWeek }.thenBy { it.orderIndex })
+
+        val allowedKeys = (doc.get("allowedScopeKeys") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+
+        return ScheduleTimetable(
+            id = doc.id,
+            title = doc.getString("title").orEmpty(),
+            universitySubtitle = doc.getString("universitySubtitle").orEmpty(),
+            departmentId = doc.getString("departmentId")?.takeIf { it.isNotBlank() },
+            departmentName = doc.getString("departmentName").orEmpty(),
+            academicYear = doc.getString("academicYear").orEmpty(),
+            academicSeason = doc.getString("academicSeason").orEmpty(),
+            sectionScope = doc.getString("sectionScope").orEmpty().ifBlank { "ALL" },
+            sectionKey = doc.getString("sectionKey").orEmpty().ifBlank { "ALL" },
+            allowedScopeKeys = allowedKeys,
+            entries = parsedSlots,
+            totalPeriods = (doc.getLong("totalPeriods") ?: parsedSlots.size.toLong()).toInt(),
+            version = doc.getLong("version") ?: 1L,
+            published = doc.getBoolean("published") ?: true,
+            createdBy = doc.getString("createdBy").orEmpty(),
+            updatedBy = doc.getString("updatedBy").orEmpty(),
+            updatedByName = doc.getString("updatedByName").orEmpty(),
+            isBundledFallback = false,
+            createdAt = doc.getTimestamp("createdAt"),
+            updatedAt = doc.getTimestamp("updatedAt")
+        )
+    }
+
+    suspend fun fetchTimetablePayloadFromUrl(
+        rawUrl: String,
+        defaultDepartment: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        defaultYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        defaultSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        defaultSectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ): Result<com.example.util.ParsedTimetablePayload> {
+        val normalizedUrl = XlsxHelper.normalizeScheduleImportUrl(rawUrl)
+        val validUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedUrl)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+                ?: return Result.failure(UserValidationException("أدخل رابط جدول CSV / JSON / Google Sheet أولاً."))
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        return try {
+            val payload = withContext(Dispatchers.IO) {
+                val conn = (java.net.URL(validUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 12_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw UserValidationException("تعذر جلب الجدول من الرابط (HTTP $code).")
+                }
+                val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+                val bytes = conn.inputStream.use { it.readBytes() }
+                val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+                if (isZip || contentType.contains("spreadsheetml") || validUrl.lowercase(Locale.ROOT).endsWith(".xlsx")) {
+                    val rows = XlsxHelper.readSpreadsheetStream(java.io.ByteArrayInputStream(bytes), contentType.ifBlank { validUrl })
+                    XlsxHelper.parseTimetableFromRows(rows, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
+                } else {
+                    val text = bytes.toString(Charsets.UTF_8)
+                    if (text.trimStart().startsWith("<!doctype", ignoreCase = true) ||
+                        text.trimStart().startsWith("<html", ignoreCase = true)
+                    ) {
+                        throw UserValidationException("الرابط يعرض صفحة HTML بدلاً من ملف CSV أو JSON مباشر.")
+                    }
+                    XlsxHelper.parseTimetableInput(text, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
+                }
+            }
+            if (payload.entries.isEmpty()) {
+                Result.failure(UserValidationException("لم يتم العثور على حصص صالحة داخل الملف أو الرابط."))
+            } else {
+                Result.success(payload)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UserValidationException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(UserValidationException("تعذر قراءة الجدول من الرابط. تأكد أن الملف متاح للعامة بصيغة CSV أو JSON أو XLSX."))
+        }
+    }
+
+    suspend fun publishScheduleTimetableAsSuperAdmin(
+        context: Context,
+        timetableId: String = RenewableEnergyTimetablePreset.DEFAULT_TIMETABLE_ID,
+        title: String,
+        universitySubtitle: String,
+        departmentId: String?,
+        departmentName: String,
+        academicYear: String,
+        academicSeason: String,
+        sectionScope: String,
+        entries: List<TimetableSlot>,
+        updatedByName: String,
+        published: Boolean = true,
+        governance: UniCoreGovernanceRepository
+    ): Result<ScheduleTimetable> {
+        val safeId = timetableId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)
+            .ifBlank { RenewableEnergyTimetablePreset.DEFAULT_TIMETABLE_ID }
+        val docPath = "schedule_timetables/$safeId"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Timetable title", 2, 160)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+            val cleanDept = when (val r = InputValidator.validateBoundedText(departmentName, "Department", 2, 80)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+            val cleanYear = when (val r = InputValidator.validateBoundedText(academicYear, "Academic year", 1, 40)) {
+                is InputValidator.ValidationResult.Valid -> r.value
+                is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+            }
+            val cleanSeason = InputValidator.sanitizeText(academicSeason).take(30).ifBlank { "2026–2027" }
+            if (entries.isEmpty()) {
+                return Result.failure(UserValidationException("الجدول لا يحتوي على أي حصص أو محاضرات صالحة."))
+            }
+            val boundedSlots = entries.take(120).mapIndexed { idx, slot ->
+                val scopeText = InputValidator.sanitizeText(slot.sectionScope).take(60).ifBlank { "ALL" }
+                slot.copy(
+                    academicYear = InputValidator.sanitizeText(slot.academicYear).ifBlank { cleanYear }.take(40),
+                    departmentName = InputValidator.sanitizeText(slot.departmentName).ifBlank { cleanDept }.take(80),
+                    sectionScope = scopeText,
+                    sectionKey = ArabicNormalizer.normalizeSectionKey(scopeText),
+                    dayOfWeek = slot.dayOfWeek.coerceIn(0, 6),
+                    subject = InputValidator.sanitizeText(slot.subject).take(120).ifBlank { "Course" },
+                    instructorName = InputValidator.sanitizeText(slot.instructorName).take(100).ifBlank { "-" },
+                    roomOrLab = InputValidator.sanitizeText(slot.roomOrLab).take(100).ifBlank { "-" },
+                    orderIndex = idx
+                )
+            }
+            val cleanScope = InputValidator.sanitizeText(sectionScope).take(60).ifBlank { "ALL" }
+            val scopeUnion = LinkedHashSet<String>()
+            if (published) {
+                scopeUnion.addAll(ArabicNormalizer.expandSectionScopeKeys(cleanYear, cleanScope))
+                boundedSlots.forEach { slot ->
+                    if (scopeUnion.size < 30) {
+                        ArabicNormalizer.expandSectionScopeKeys(cleanYear, slot.sectionScope).forEach { token ->
+                            if (scopeUnion.size < 30) scopeUnion.add(token)
+                        }
+                    }
+                }
+            }
+            val allowedScopeKeys = scopeUnion.toList()
+            val entryMaps = boundedSlots.map { slot ->
+                mapOf(
+                    "academicYear" to slot.academicYear,
+                    "departmentName" to slot.departmentName,
+                    "sectionScope" to slot.sectionScope,
+                    "sectionKey" to slot.sectionKey,
+                    "dayOfWeek" to slot.dayOfWeek,
+                    "dayName" to slot.dayName,
+                    "slotType" to slot.slotType,
+                    "subject" to slot.subject,
+                    "instructorName" to slot.instructorName,
+                    "roomOrLab" to slot.roomOrLab,
+                    "startTimeText" to slot.startTimeText,
+                    "endTimeText" to slot.endTimeText,
+                    "orderIndex" to slot.orderIndex
+                )
+            }
+            val cleanUpdater = InputValidator.sanitizeText(updatedByName).take(80).ifBlank { "Super Admin" }
+            val cleanSubtitle = InputValidator.sanitizeText(universitySubtitle).take(180)
+            val sectionKey = ArabicNormalizer.normalizeSectionKey(cleanScope)
+
+            val docRef = db.collection("schedule_timetables").document(safeId)
+            val existingSnap = docRef.get().await()
+            FirestoreQuotaTracker.recordRead("schedule_timetables", if (existingSnap.exists()) 1L else 0L, existingSnap.metadata.isFromCache)
+            val nextVersion = if (existingSnap.exists()) {
+                (existingSnap.getLong("version") ?: 1L) + 1L
+            } else {
+                1L
+            }
+
+            if (existingSnap.exists()) {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "title" to cleanTitle,
+                    "universitySubtitle" to cleanSubtitle,
+                    "departmentName" to cleanDept,
+                    "academicYear" to cleanYear,
+                    "academicSeason" to cleanSeason,
+                    "sectionScope" to cleanScope,
+                    "sectionKey" to sectionKey,
+                    "allowedScopeKeys" to allowedScopeKeys,
+                    "entries" to entryMaps,
+                    "totalPeriods" to boundedSlots.size,
+                    "version" to nextVersion,
+                    "published" to published,
+                    "updatedBy" to uid,
+                    "updatedByName" to cleanUpdater,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!departmentId.isNullOrBlank()) updatePayload["departmentId"] = departmentId
+                docRef.update(updatePayload).await()
+            } else {
+                val createPayload = mutableMapOf<String, Any>(
+                    "title" to cleanTitle,
+                    "universitySubtitle" to cleanSubtitle,
+                    "departmentName" to cleanDept,
+                    "academicYear" to cleanYear,
+                    "academicSeason" to cleanSeason,
+                    "sectionScope" to cleanScope,
+                    "sectionKey" to sectionKey,
+                    "allowedScopeKeys" to allowedScopeKeys,
+                    "entries" to entryMaps,
+                    "totalPeriods" to boundedSlots.size,
+                    "version" to nextVersion,
+                    "published" to published,
+                    "createdBy" to uid,
+                    "updatedBy" to uid,
+                    "updatedByName" to cleanUpdater,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!departmentId.isNullOrBlank()) createPayload["departmentId"] = departmentId
+                docRef.set(createPayload).await()
+            }
+            FirestoreQuotaTracker.recordWrite(1L)
+            incrementDailyCounter(uid, isAi = false)
+            UniCoreCacheManager.invalidateTimetableSnapshots(context)
+            governance.logAuditEvent(
+                action = "TIMETABLE_UPDATED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Published cohort timetable '$cleanYear / $cleanDept' (${boundedSlots.size} periods, v$nextVersion)."
+            )
+            Result.success(
+                ScheduleTimetable(
+                    id = safeId,
+                    title = cleanTitle,
+                    universitySubtitle = cleanSubtitle,
+                    departmentId = departmentId,
+                    departmentName = cleanDept,
+                    academicYear = cleanYear,
+                    academicSeason = cleanSeason,
+                    sectionScope = cleanScope,
+                    sectionKey = sectionKey,
+                    allowedScopeKeys = allowedScopeKeys,
+                    entries = boundedSlots,
+                    totalPeriods = boundedSlots.size,
+                    version = nextVersion,
+                    published = published,
+                    createdBy = existingSnap.getString("createdBy").orEmpty().ifBlank { uid },
+                    updatedBy = uid,
+                    updatedByName = cleanUpdater,
+                    isBundledFallback = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteScheduleTimetableAsSuperAdmin(
+        context: Context,
+        timetableId: String,
+        governance: UniCoreGovernanceRepository
+    ): Result<Unit> {
+        val safeId = timetableId.trim()
+        if (safeId.isBlank()) return Result.failure(UserValidationException("Invalid timetable ID."))
+        val docPath = "schedule_timetables/$safeId"
+        return try {
+            db.collection("schedule_timetables").document(safeId).delete().await()
+            FirestoreQuotaTracker.recordWrite(1L)
+            UniCoreCacheManager.invalidateTimetableSnapshots(context)
+            governance.logAuditEvent(
+                action = "TIMETABLE_DELETED",
+                severity = AuditSeverity.WARN,
+                targetPath = docPath,
+                details = "Deleted cohort timetable '$safeId'."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
         }
     }
 

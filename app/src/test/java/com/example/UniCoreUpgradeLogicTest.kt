@@ -12,6 +12,7 @@ import com.example.data.model.LeaderboardCalculator
 import com.example.data.model.LeaderboardEntry
 import com.example.data.model.LeaderboardScope
 import com.example.data.model.NotificationScopeFilter
+import com.example.data.model.RenewableEnergyTimetablePreset
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.SectionMessageType
 import com.example.data.model.StudentProgressCalculator
@@ -22,6 +23,7 @@ import com.example.data.model.archiveMonthPair
 import com.example.data.cache.UniCoreCacheManager
 import com.example.security.InputValidator
 import com.example.util.ArabicNormalizer
+import com.example.util.XlsxHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -526,4 +528,69 @@ class UniCoreUpgradeLogicTest {
         )
         assertEquals(listOf("u3", "u2", "u1"), yearRanked.map { it.entry.userId })
     }
+
+    @Test
+    fun sectionRangeMatching_supportsSec1To8AndGeneralLectureAll() {
+        assertEquals("ALL", ArabicNormalizer.normalizeSectionKey("محاضرة عامة / السكاشن"))
+        assertEquals("sec_1_8", ArabicNormalizer.normalizeSectionKey("Sec 1 – Sec 8"))
+        assertTrue(ArabicNormalizer.sectionsMatch("سكشن 1", "Sec 1 – Sec 8"))
+        assertTrue(ArabicNormalizer.sectionsMatch("Section 8", "Sec 1 – Sec 8"))
+        assertFalse(ArabicNormalizer.sectionsMatch("سكشن 9", "Sec 1 – Sec 8"))
+        assertTrue(ArabicNormalizer.sectionsMatch("سكشن 4", "محاضرة عامة / السكاشن"))
+
+        val scopeTokens = ArabicNormalizer.expandSectionScopeKeys("الفرقة الأولى", "Sec 1 – Sec 8")
+        assertTrue(scopeTokens.size <= 30)
+        assertTrue("الفرقة الأولى__sec_1" in scopeTokens)
+        assertTrue("الفرقة الأولى__sec_8" in scopeTokens)
+        assertTrue("Year 1__sec_5" in scopeTokens)
+        assertFalse("الفرقة الأولى__sec_9" in scopeTokens)
+    }
+
+    @Test
+    fun timetableCsvAndJsonParsers_extractOfficial14PeriodsFromMultiHeaderSheet() {
+        val sampleCsv = """
+            الجدول الدراسي للفرقة الأولى (1st Year) — قسم الطاقة المتجددة (2026–2027),,,,
+            جامعة القاهرة الجديدة التكنولوجية — كلية تكنولوجيا الصناعة والطاقة (Sec 1 – Sec 8),,,,
+            ,,,,
+            اليوم,السكشن / النطاق,المادة / المعمل,المحاضر / المعيد,القاعة / المعمل
+            Saturday,Sec 1 – Sec 8,Renewable Energy,Eng. Asmaa Hamada / Eng. Sara Naiem,RE Lab / Lab A208
+            Saturday,Sec 1 – Sec 8,PUM,Eng. Marwa A. Ali / Eng. Asmaa,A 305 / Lab A 304 / Lab A 301
+            Saturday,Sec 1 – Sec 8,CAD,Eng. Sara Hellal,Lab A 208
+            Sunday,محاضرة عامة / السكاشن,Mathematics,Prof. Dr. Khaled Sharkawy / Eng. Doaa,C 208 / B 201 / B 403
+            Sunday,محاضرة عامة / السكاشن,Electrical and Electronic Principles,Dr. Hazem,C 204
+            Sunday,Sec 1 – Sec 8,PUM / English / Renewable Energy,Eng. Asmaa / Ms. Rahma / Eng. Sara Naiem,Lab A 305 / C 208 / A 103
+            Monday,محاضرة عامة / السكاشن,English,Dr. Eman Magdy / Ms. Donia,A 103 / A 101
+            Monday,Sec 1 – Sec 8,CAD / Mathematics,Eng. Mohamed Reda / Eng. Maha / Eng. Doaa,Lab A 208 / Lab A 305 / B 303
+            Tuesday,محاضرة عامة / السكاشن,Renewable Energy,Dr. Shady,C 208
+            Tuesday,Sec 1 – Sec 8,EEP-T Lab / English,Eng. Ahmed / Ms. Donia,A 205 / B 404
+            Wednesday,محاضرة عامة / السكاشن,PUM,Prof. Dr. Tamer Abouelnaga,C 204
+            Wednesday,Sec 1 – Sec 8,EEP-T Lab / English / Mathematics,Eng. Aliaa / Ms. Rahma / Eng. Morsy,B 302 / B 303 / B 302
+            Thursday,محاضرة عامة / السكاشن,CAD for Engineering,Dr. Shady,A 104
+            Thursday,Sec 1 – Sec 8,EEP-T Lab / Renewable Energy / Mathematics,Eng. Sara Naiem / Eng. Seif / Eng. Morsy,A 205 / A 102 / A 309
+            إجمالي الفترات الدراسية,,,,14 فترة دراسية
+        """.trimIndent()
+
+        val parsedCsv = XlsxHelper.parseTimetableInput(sampleCsv)
+        assertEquals(14, parsedCsv.entries.size)
+        assertTrue(parsedCsv.title.contains("الطاقة المتجددة"))
+        assertEquals("Renewable Energy", parsedCsv.entries[0].subject)
+        assertEquals("RE Lab / Lab A208", parsedCsv.entries[0].roomOrLab)
+        assertEquals(ScheduleItemType.SECTION.name, parsedCsv.entries[0].slotType)
+        assertEquals(ScheduleItemType.LECTURE.name, parsedCsv.entries[3].slotType)
+        assertEquals(5, parsedCsv.entries.last().dayOfWeek)
+        assertEquals("EEP-T Lab / Renewable Energy / Mathematics", parsedCsv.entries.last().subject)
+
+        val bundled = RenewableEnergyTimetablePreset.buildDefaultTimetable()
+        assertEquals(14, bundled.entries.size)
+        val roundTripCsv = XlsxHelper.serializeTimetableToCsv(bundled)
+        val parsedRoundTripCsv = XlsxHelper.parseTimetableInput(roundTripCsv)
+        assertEquals(14, parsedRoundTripCsv.entries.size)
+        assertEquals("Electrical and Electronic Principles", parsedRoundTripCsv.entries[4].subject)
+
+        val roundTripJson = XlsxHelper.serializeTimetableToJson(bundled)
+        assertTrue(roundTripJson.contains("\"entries\""))
+        assertTrue(roundTripJson.contains("\"Electrical and Electronic Principles\""))
+        assertTrue(roundTripJson.contains("\"subject\": \"CAD for Engineering\""))
+    }
 }
+

@@ -67,14 +67,51 @@ object ArabicNormalizer {
         "^(?:سيكشن|سكشن|فصل|مجموعه|مجموعة|section|sec|group|grp)[\\s\\-_#:]*([a-z0-9\\u0621-\\u064A]+)$",
         RegexOption.IGNORE_CASE
     )
+    private val SECTION_RANGE_REGEX = Regex(
+        "(?:سيكشن|سكشن|section|sec|group|grp)?[\\s\\-_#:]*(\\d{1,2})\\s*(?:[-–—~]|\\.\\.|الى|إلى|to)\\s*(?:سيكشن|سكشن|section|sec|group|grp)?[\\s\\-_#:]*(\\d{1,2})",
+        RegexOption.IGNORE_CASE
+    )
+    private val SECTION_NUMBER_REGEX = Regex("^(?:sec_)?(\\d{1,2})$", RegexOption.IGNORE_CASE)
     private val NON_SECTION_CHARS = Regex("[^a-z0-9\\u0621-\\u064A_-]")
+
+    private val GENERAL_SECTION_EXACT = setOf(
+        "all", "الكل", "كل", "عام", "عامه", "عامة",
+        "جميع السكاشن", "كل السكاشن",
+        "محاضره عامه", "محاضره عامه / السكاشن", "محاضره عامه / سكاشن",
+        "محاضره عامه للسكاشن", "عام / جميع السكاشن"
+    )
+
+    fun parseSectionRange(raw: String?): IntRange? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val normalized = normalizeArabicName(trimmed)
+        val match = SECTION_RANGE_REGEX.find(normalized) ?: return null
+        val start = match.groupValues[1].toIntOrNull() ?: return null
+        val end = match.groupValues[2].toIntOrNull() ?: return null
+        if (start !in 1..50 || end !in 1..50 || start > end) return null
+        return start..end
+    }
+
+    fun extractSectionNumber(raw: String?): Int? {
+        val key = normalizeSectionKey(raw)
+        if (key == "ALL") return null
+        return SECTION_NUMBER_REGEX.matchEntire(key)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
 
     fun normalizeSectionKey(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isBlank()) return "ALL"
         val normalized = normalizeArabicName(trimmed)
-        if (normalized in setOf("all", "الكل", "كل", "عام", "جميع السكاشن", "كل السكاشن")) {
+        if (normalized in GENERAL_SECTION_EXACT ||
+            (normalized.contains("محاضره عامه") && normalized.contains("سكاشن")) ||
+            normalized.contains("جميع السكاشن") ||
+            normalized.contains("all sections")
+        ) {
             return "ALL"
+        }
+        val range = parseSectionRange(trimmed)
+        if (range != null) {
+            return "sec_${range.first}_${range.last}".take(40)
         }
         val prefixMatch = SECTION_PREFIX_REGEX.matchEntire(normalized)
         if (prefixMatch != null) {
@@ -92,9 +129,96 @@ object ArabicNormalizer {
     fun sectionsMatch(studentSection: String?, itemSection: String?): Boolean {
         val itemKey = normalizeSectionKey(itemSection)
         if (itemKey == "ALL") return true
+        val itemRange = parseSectionRange(itemSection)
+        if (itemRange != null) {
+            val studentRange = parseSectionRange(studentSection)
+            if (studentRange != null) {
+                return studentRange.first >= itemRange.first && studentRange.last <= itemRange.last
+            }
+            val studentNum = extractSectionNumber(studentSection) ?: return false
+            return studentNum in itemRange
+        }
         val studentKey = normalizeSectionKey(studentSection)
         if (studentKey == "ALL") return false
         return studentKey == itemKey
+    }
+
+    private fun isRenewableDepartmentName(raw: String?): Boolean {
+        val norm = normalizeArabicName(raw.orEmpty())
+        return norm in setOf(
+            "طاقه متجدده",
+            "الطاقه المتجدده",
+            "قسم طاقه متجدده",
+            "قسم الطاقه المتجدده",
+            "renewable energy",
+            "re"
+        )
+    }
+
+    fun departmentsMatch(firstDept: String?, secondDept: String?): Boolean {
+        val a = firstDept?.trim().orEmpty()
+        val b = secondDept?.trim().orEmpty()
+        if (a.isBlank() || b.isBlank()) return false
+        if (a.equals("ALL", ignoreCase = true) || b.equals("ALL", ignoreCase = true)) return true
+        if (normalizeArabicName(a) == normalizeArabicName(b)) return true
+        return isRenewableDepartmentName(a) && isRenewableDepartmentName(b)
+    }
+
+    fun isYearOneLabel(raw: String?): Boolean {
+        val norm = normalizeArabicName(raw.orEmpty())
+        return norm in setOf(
+            "الفرقه الاولي",
+            "الفرقه 1",
+            "فرقه اولي",
+            "سنه اولي",
+            "الاولي",
+            "year 1",
+            "1st year",
+            "first year"
+        )
+    }
+
+    fun yearsMatch(firstYear: String?, secondYear: String?): Boolean {
+        val a = firstYear?.trim().orEmpty()
+        val b = secondYear?.trim().orEmpty()
+        if (a.isBlank() || b.isBlank()) return false
+        if (a.equals("ALL", ignoreCase = true) || b.equals("ALL", ignoreCase = true)) return true
+        if (normalizeArabicName(a) == normalizeArabicName(b)) return true
+        return isYearOneLabel(a) && isYearOneLabel(b)
+    }
+
+    /**
+     * Generates composite scope tokens (`{year}__{sectionKey}`) stored in `allowedScopeKeys`
+     * so student Firestore queries need only a single-field `arrayContains` (zero composite indexes).
+     * Stays strictly within Firestore rule's max 30 entries limit.
+     */
+    fun expandSectionScopeKeys(academicYear: String?, sectionScope: String?): List<String> {
+        val cleanYear = academicYear?.trim()?.takeIf { it.isNotBlank() } ?: "ALL"
+        val yearVariants = buildList {
+            add(cleanYear)
+            if (isYearOneLabel(cleanYear)) {
+                listOf("الفرقة الأولى", "Year 1", "1st Year").forEach { alias ->
+                    if (none { it.equals(alias, ignoreCase = true) }) add(alias)
+                }
+            }
+        }
+        val range = parseSectionRange(sectionScope)
+        val normKey = normalizeSectionKey(sectionScope)
+        val sectionTokens = when {
+            range != null -> listOf("ALL") + (range.first..range.last).map { "sec_$it" }
+            normKey == "ALL" -> listOf("ALL") + (1..12).map { "sec_$it" }
+            else -> listOf(normKey)
+        }
+        val combined = LinkedHashSet<String>()
+        for (year in yearVariants) {
+            for (sec in sectionTokens) {
+                val token = "${year}__${sec}"
+                if (combined.size < 30) {
+                    combined.add(token)
+                }
+            }
+        }
+        return combined.toList()
     }
 
     fun sha256Hex(raw: String): String {

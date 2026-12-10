@@ -3903,3 +3903,139 @@ test("38. Security hardening PoC: QR token TTL upper cap & challenge options[2..
   );
 });
 
+test("39. Cohort schedule_timetables: Super Admin write-only, 1-read Year/Section/Dept isolation", async () => {
+  await seedRolesAndBaseData();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore(); // الفرقة الأولى، سيكشن 1
+  const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();   // الفرقة الثانية، سيكشن 2
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(STUDENT_A).update({
+      departmentName: "طاقة متجددة",
+      sectionName: "Sec 1",
+      sectionKey: "sec_1",
+    });
+    await db.collection("users").doc("stu_sec9").set({
+      userId: "stu_sec9",
+      displayName: "Sec 9 Student",
+      role: "STUDENT",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "Sec 9",
+      sectionKey: "sec_9",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-10",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+    await db.collection("users").doc("stu_civil").set({
+      userId: "stu_civil",
+      displayName: "Civil Student",
+      role: "STUDENT",
+      departmentName: "هندسة مدنية",
+      academicYear: "الفرقة الأولى",
+      sectionName: "Sec 1",
+      sectionKey: "sec_1",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-10",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    });
+  });
+
+  const reDocPayload = {
+    title: "الجدول الدراسي للفرقة الأولى (1st Year) — قسم الطاقة المتجددة (2026–2027)",
+    universitySubtitle: "جامعة القاهرة الجديدة التكنولوجية — كلية تكنولوجيا الصناعة والطاقة (Sec 1 – Sec 8)",
+    departmentName: "طاقة متجددة",
+    academicYear: "الفرقة الأولى",
+    academicSeason: "2026-2027",
+    sectionScope: "Sec 1 – Sec 8",
+    sectionKey: "sec_1_8",
+    allowedScopeKeys: [
+      "الفرقة الأولى__ALL",
+      "الفرقة الأولى__sec_1",
+      "الفرقة الأولى__sec_2",
+      "الفرقة الأولى__sec_3",
+      "الفرقة الأولى__sec_4",
+      "الفرقة الأولى__sec_5",
+      "الفرقة الأولى__sec_6",
+      "الفرقة الأولى__sec_7",
+      "الفرقة الأولى__sec_8",
+    ],
+    entries: [
+      {
+        id: "re_y1_1",
+        academicYear: "الفرقة الأولى",
+        sectionScope: "Sec 1 – Sec 8",
+        sectionKey: "sec_1_8",
+        dayOfWeek: 0,
+        dayName: "Saturday",
+        subject: "Renewable Energy",
+        itemType: "SECTION",
+        instructorName: "Eng. Asmaa Hamada / Eng. Sara Naiem",
+        roomOrLab: "RE Lab / Lab A208",
+        periodOrder: 1,
+      },
+      {
+        id: "re_y1_4",
+        academicYear: "الفرقة الأولى",
+        sectionScope: "محاضرة عامة / السكاشن",
+        sectionKey: "ALL",
+        dayOfWeek: 1,
+        dayName: "Sunday",
+        subject: "Mathematics",
+        itemType: "LECTURE",
+        instructorName: "Prof. Dr. Khaled Sharkawy / Eng. Doaa",
+        roomOrLab: "C 208 / B 201 / B 403",
+        periodOrder: 4,
+      },
+    ],
+    totalPeriods: 2,
+    version: 1,
+    published: true,
+    createdBy: SUPER_ADMIN_UID,
+    updatedBy: SUPER_ADMIN_UID,
+    updatedByName: "Super Dave",
+    createdAt: pastDate(),
+    updatedAt: pastDate(),
+  };
+
+  // Regular Admin & Student CANNOT create/publish schedule_timetables
+  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").set({ ...reDocPayload, createdBy: ADMIN_UID, updatedBy: ADMIN_UID }));
+  await assertFails(aliceDb.collection("schedule_timetables").doc("re_y1_2026_2027").set({ ...reDocPayload, createdBy: STUDENT_A, updatedBy: STUDENT_A }));
+
+  // Super Admin publishes in 1 single document write
+  await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").set(reDocPayload));
+
+  // Alice (Year 1, Sec 1, Renewable Energy) reads in 1 single get/list query
+  await assertSucceeds(aliceDb.collection("schedule_timetables").doc("re_y1_2026_2027").get());
+  await assertSucceeds(
+    aliceDb.collection("schedule_timetables").where("allowedScopeKeys", "array-contains", "الفرقة الأولى__sec_1").get()
+  );
+
+  // Alice CANNOT query another section or another year
+  await assertFails(
+    aliceDb.collection("schedule_timetables").where("allowedScopeKeys", "array-contains", "الفرقة الأولى__sec_2").get()
+  );
+  await assertFails(
+    aliceDb.collection("schedule_timetables").where("allowedScopeKeys", "array-contains", "الفرقة الثانية__sec_1").get()
+  );
+
+  // Bob (Year 2) & Sec 9 student & Civil student are all blocked
+  await assertFails(bobDb.collection("schedule_timetables").doc("re_y1_2026_2027").get());
+  const sec9Db = testEnv.authenticatedContext("stu_sec9").firestore();
+  await assertFails(sec9Db.collection("schedule_timetables").doc("re_y1_2026_2027").get());
+  const civilDb = testEnv.authenticatedContext("stu_civil").firestore();
+  await assertFails(civilDb.collection("schedule_timetables").doc("re_y1_2026_2027").get());
+
+  // Regular Admin and Student cannot update or delete; Super Admin can update & delete
+  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").update({ version: 2, updatedBy: ADMIN_UID, updatedAt: pastDate(5) }));
+  await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").update({ version: 2, updatedAt: pastDate(5) }));
+  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").delete());
+  await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").delete());
+});
+

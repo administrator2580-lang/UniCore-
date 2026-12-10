@@ -533,7 +533,27 @@ Wishing you continued success 🎓✨`,
   autoFailoverNotice: 'Current server stalled — auto-switched to:',
   jitsiHostOpenBadge: 'Open & Ready',
   jitsiHostModeratorBadge: 'Moderator Login',
-  jitsiHostDownBadge: 'Down / Timeout'
+  jitsiHostDownBadge: 'Down / Timeout',
+  weeklyTimetableTitle: 'Weekly Lectures & Sections Timetable',
+  refreshTimetableAction: 'Refresh',
+  cacheTtl60Badge: 'Cached (60m TTL)',
+  liveServerBadge: 'Server Fresh',
+  bundledPresetBadge: 'Official 2026–2027',
+  quickTimetableImportAction: 'Quick Import / Update (JSON / CSV)',
+  publishOfficial2026Btn: 'Publish Renewable Energy Y1 (2026–2027)',
+  allDaysFilter: 'All Days',
+  mySectionAndGeneralFilter: 'My Schedule',
+  generalLecturesOnlyFilter: 'General Lectures',
+  instructorRoleLabel: 'Lecturer / TA',
+  hallOrLabLabel: 'Hall / Lab',
+  sectionScopeLabel: 'Section / Scope',
+  academicYearLabel: 'Year',
+  timetableJsonCsvHint: 'Upload a CSV, JSON, or Excel file, or paste raw CSV/JSON text below to update the cohort timetable in one click (1 Firestore doc).',
+  copyJsonAction: 'Copy JSON',
+  copyCsvAction: 'Copy CSV',
+  publishTimetableAction: 'Save & Publish Timetable',
+  deleteTimetableAction: 'Delete Published',
+  periodsCountSuffix: 'periods'
 };
 
 export const ArabicStrings = {
@@ -1071,7 +1091,27 @@ export const ArabicStrings = {
   autoFailoverNotice: 'تأخر السيرفر الحالي، تم التحويل تلقائياً إلى:',
   jitsiHostOpenBadge: 'يعمل ومفتوح',
   jitsiHostModeratorBadge: 'يطلب مشرف (Moderator)',
-  jitsiHostDownBadge: 'متوقف / بطيء'
+  jitsiHostDownBadge: 'متوقف / بطيء',
+  weeklyTimetableTitle: 'جدول المحاضرات والسكاشن الأسبوعي',
+  refreshTimetableAction: 'تحديث الجدول',
+  cacheTtl60Badge: 'كاش محلي 60د',
+  liveServerBadge: 'محدّث من السيرفر',
+  bundledPresetBadge: 'الجدول الرسمي 2026-2027',
+  quickTimetableImportAction: 'استيراد / تحديث سريع (JSON / CSV)',
+  publishOfficial2026Btn: 'نشر جدول طاقة متجددة (الفرقة الأولى 2026-2027)',
+  allDaysFilter: 'كل الأيام',
+  mySectionAndGeneralFilter: 'جدولي (عام + سكشني)',
+  generalLecturesOnlyFilter: 'محاضرة عامة',
+  instructorRoleLabel: 'المحاضر / المعيد',
+  hallOrLabLabel: 'القاعة / المعمل',
+  sectionScopeLabel: 'السكشن / النطاق',
+  academicYearLabel: 'الفرقة',
+  timetableJsonCsvHint: 'ارفع ملف CSV أو JSON أو Excel، أو الصق محتوى CSV/JSON مباشرة لتحديث جدول الفرقة بضغطة واحدة.',
+  copyJsonAction: 'نسخ JSON',
+  copyCsvAction: 'نسخ CSV',
+  publishTimetableAction: 'حفظ ونشر الجدول',
+  deleteTimetableAction: 'حذف النسخة المنشورة',
+  periodsCountSuffix: 'فترة دراسية'
 };
 
 export function stringsFor(lang) {

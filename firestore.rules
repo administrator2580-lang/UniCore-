@@ -229,6 +229,39 @@ service cloud.firestore {
       );
     }
 
+    function userProfileDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function matchesStudentDepartment(data) {
+      return (
+        !('departmentId' in data) &&
+        !('departmentName' in data)
+      ) || (
+        data.get('departmentId', '__NONE__') == 'ALL' ||
+        data.get('departmentName', '__NONE__') in ['ALL', 'الكل', '']
+      ) || !exists(/databases/$(database)/documents/users/$(request.auth.uid)) || (
+        !('departmentId' in userProfileDoc()) && !('departmentName' in userProfileDoc())
+      ) || (
+        'departmentId' in userProfileDoc() &&
+        userProfileDoc().departmentId is string &&
+        userProfileDoc().departmentId.size() >= 1 &&
+        'departmentId' in data &&
+        data.departmentId == userProfileDoc().departmentId
+      ) || (
+        'departmentName' in userProfileDoc() &&
+        userProfileDoc().departmentName is string &&
+        userProfileDoc().departmentName.size() >= 1 &&
+        'departmentName' in data && (
+          data.departmentName == userProfileDoc().departmentName ||
+          (
+            userProfileDoc().departmentName in ['طاقة متجددة', 'الطاقة المتجددة', 'قسم الطاقة المتجددة', 'Renewable Energy'] &&
+            data.departmentName in ['طاقة متجددة', 'الطاقة المتجددة', 'قسم الطاقة المتجددة', 'Renewable Energy']
+          )
+        )
+      );
+    }
+
     function matchesNotificationYear(data) {
       return ('targetYear' in data) && (
         data.targetYear == 'ALL' ||
@@ -522,6 +555,39 @@ service cloud.firestore {
         (!('dueAtMillis' in data) || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
         data.published is bool &&
         data.createdBy is string && isValidId(data.createdBy) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidScheduleTimetable(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        (!('universitySubtitle' in data) || (data.universitySubtitle is string && data.universitySubtitle.size() <= 180)) &&
+        (!('departmentId' in data) || isValidId(data.departmentId)) &&
+        data.departmentName is string && data.departmentName.size() >= 2 && data.departmentName.size() <= 80 &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40 &&
+        data.academicSeason is string && data.academicSeason.size() >= 4 && data.academicSeason.size() <= 30 &&
+        data.sectionScope is string && data.sectionScope.size() >= 1 && data.sectionScope.size() <= 60 &&
+        data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 40 &&
+        data.allowedScopeKeys is list && data.allowedScopeKeys.size() <= 30 &&
+        (data.published == true || data.allowedScopeKeys.size() == 0) &&
+        data.entries is list && data.entries.size() <= 120 &&
+        (
+          data.entries.size() == 0 || (
+            data.entries[0] is map &&
+            data.entries[0].keys().hasAll([
+              'academicYear', 'sectionScope', 'dayOfWeek', 'dayName',
+              'subject', 'instructorName', 'roomOrLab'
+            ]) &&
+            data.entries[0].subject is string && data.entries[0].subject.size() >= 2 &&
+            data.entries[0].dayOfWeek is int && data.entries[0].dayOfWeek >= 0 && data.entries[0].dayOfWeek <= 6
+          )
+        ) &&
+        data.totalPeriods is int && data.totalPeriods >= 0 && data.totalPeriods <= 120 &&
+        data.version is int && data.version >= 1 &&
+        data.published is bool &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.updatedBy is string && isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -1401,6 +1467,63 @@ service cloud.firestore {
         isAdmin() ||
         (isDoctor() && isDoctorScopedData(existing()))
       );
+    }
+
+    match /schedule_timetables/{timetableId} {
+      allow get: if isSignedIn() && isActiveAccount() && isValidId(timetableId) && (
+        isStaff() || (
+          existing().published == true &&
+          matchesStudentYear(existing()) &&
+          matchesStudentDepartment(existing()) && (
+            matchesStudentSection(existing()) ||
+            (
+              userHasAcademicYear() &&
+              userHasSectionKey() &&
+              (userAcademicYear() + '__' + userSectionKey()) in existing().allowedScopeKeys
+            )
+          )
+        )
+      );
+      allow list: if isSignedIn() && isActiveAccount() && (
+        isStaff() || (
+          userHasAcademicYear() && (
+            (userHasSectionKey() && (userAcademicYear() + '__' + userSectionKey()) in resource.data.allowedScopeKeys) ||
+            (!userHasSectionKey() && (userAcademicYear() + '__ALL') in resource.data.allowedScopeKeys)
+          )
+        )
+      );
+      allow create: if isSuperAdmin() && isActiveAccount() &&
+        isValidId(timetableId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().keys().hasAll([
+          'title', 'departmentName', 'academicYear', 'academicSeason',
+          'sectionScope', 'sectionKey', 'allowedScopeKeys', 'entries',
+          'totalPeriods', 'version', 'published', 'createdBy',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'title', 'universitySubtitle', 'departmentId', 'departmentName',
+          'academicYear', 'academicSeason', 'sectionScope', 'sectionKey',
+          'allowedScopeKeys', 'entries', 'totalPeriods', 'version',
+          'published', 'createdBy', 'updatedBy', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidScheduleTimetable(incoming());
+      allow update: if isSuperAdmin() && isActiveAccount() &&
+        isValidId(timetableId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().version >= existing().version &&
+        isValidScheduleTimetable(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'universitySubtitle', 'departmentId', 'departmentName',
+          'academicYear', 'academicSeason', 'sectionScope', 'sectionKey',
+          'allowedScopeKeys', 'entries', 'totalPeriods', 'version',
+          'published', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isActiveAccount() && isValidId(timetableId);
     }
 
     match /zoom_sessions/{sessionId} {

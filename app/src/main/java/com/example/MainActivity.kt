@@ -566,6 +566,7 @@ private fun UniCoreAuthenticatedShell(
     val assignmentsState by viewModel.assignmentsState.collectAsStateWithLifecycle()
     val assignmentSubmissionsState by viewModel.assignmentSubmissionsState.collectAsStateWithLifecycle()
     val scheduleItemsState by viewModel.scheduleItemsState.collectAsStateWithLifecycle()
+    val scheduleTimetableState by viewModel.scheduleTimetableState.collectAsStateWithLifecycle()
     val lecturesState by viewModel.lecturesState.collectAsStateWithLifecycle()
     val lectureAttendancesState by viewModel.lectureAttendancesState.collectAsStateWithLifecycle()
     val attendanceSessionsState by viewModel.attendanceSessionsState.collectAsStateWithLifecycle()
@@ -1095,6 +1096,7 @@ private fun UniCoreAuthenticatedShell(
                                 quizzesState = quizzesState,
                                 attemptsState = attemptsState,
                                 scheduleItemsState = scheduleItemsState,
+                                scheduleTimetableState = scheduleTimetableState,
                                 lecturesState = lecturesState,
                                 attendanceSessionsState = attendanceSessionsState,
                                 allAttendanceRecordsState = allAttendanceRecordsState,
@@ -1267,6 +1269,25 @@ private fun UniCoreAuthenticatedShell(
                                 onSwitchPomodoroPhase = viewModel::switchPomodoroPhase,
                                 onStartOrSyncFunRound = viewModel::startOrSyncFunRound,
                                 onRecordFunAnswer = viewModel::recordFunAnswerAndSync,
+                                scheduleTimetableState = scheduleTimetableState,
+                                onRefreshTimetable = viewModel::refreshScheduleTimetable,
+                                onPublishOfficialTimetable = viewModel::publishOfficialRenewable2026Timetable,
+                                onPublishTimetableRaw = viewModel::publishScheduleTimetableFromRawInput,
+                                onPublishTimetableUri = { uri, id, title, subtitle, dept, yr, season, scope ->
+                                    viewModel.publishScheduleTimetableFromUri(
+                                        context = context,
+                                        uri = uri,
+                                        timetableId = id,
+                                        titleOverride = title,
+                                        subtitleOverride = subtitle,
+                                        departmentName = dept,
+                                        academicYear = yr,
+                                        academicSeason = season,
+                                        sectionScope = scope
+                                    )
+                                },
+                                onPublishTimetableUrl = viewModel::publishScheduleTimetableFromUrl,
+                                onDeleteTimetable = viewModel::deleteScheduleTimetable,
                                 initialSubTab = campusInitialSubTab
                             )
                             UniCoreTab.CHAT -> StudyChatScreen(

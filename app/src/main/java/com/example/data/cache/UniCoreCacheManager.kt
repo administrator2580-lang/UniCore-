@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.LruCache
 import com.example.data.model.AcademicDepartment
 import com.example.data.model.AcademicSection
+import com.example.data.model.ScheduleTimetable
 import com.example.data.model.SystemSettings
+import com.example.data.model.TimetableSlot
 import com.example.security.FirestoreQuotaTracker
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
@@ -22,6 +24,7 @@ object UniCoreCacheManager {
     private const val COURSE_CACHE_MAX_BYTES = 80L * 1024L * 1024L // 80 MB LRU disk cap
     private const val QUIZ_IMAGE_CACHE_MAX_BYTES = 25L * 1024L * 1024L // 25 MB LRU disk cap
     private const val SETTINGS_TTL_MILLIS = 15L * 60L * 1000L // 15 minutes
+    const val TIMETABLE_TTL_MILLIS = 60L * 60L * 1000L // 60 minutes (cohort schedule cache)
     private const val QUIZ_IMAGE_TTL_MILLIS = 24L * 60L * 60L * 1000L // 24 hours
     private const val FILE_CACHE_MAX_AGE_MILLIS = 7L * 24L * 60L * 60L * 1000L // 7 days
     private const val SETTINGS_PREFS = "unicore_settings_snapshot_v1"
@@ -31,6 +34,7 @@ object UniCoreCacheManager {
     private const val KEY_DEPARTMENTS_SAVED_AT = "departments_snapshot_saved_at"
     private const val KEY_SECTIONS_JSON = "sections_snapshot_json"
     private const val KEY_SECTIONS_SAVED_AT = "sections_snapshot_saved_at"
+    private const val TIMETABLE_KEY_PREFIX = "timetable_snapshot_v1_"
 
     private val configuredInstances = ConcurrentHashMap.newKeySet<Int>()
 
@@ -410,6 +414,161 @@ object UniCoreCacheManager {
                 .remove(KEY_SECTIONS_JSON)
                 .remove(KEY_SECTIONS_SAVED_AT)
                 .apply()
+        }
+    }
+
+    data class TimetableCacheResult(
+        val bundles: List<ScheduleTimetable>,
+        val cachedAtMillis: Long
+    )
+
+    fun saveTimetableSnapshot(
+        context: Context,
+        scopeKey: String,
+        bundles: List<ScheduleTimetable>,
+        savedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        runCatching {
+            val arr = JSONArray()
+            bundles.forEach { tt ->
+                val entriesArr = JSONArray()
+                tt.entries.forEach { slot ->
+                    entriesArr.put(
+                        JSONObject().apply {
+                            put("academicYear", slot.academicYear)
+                            put("departmentName", slot.departmentName)
+                            put("sectionScope", slot.sectionScope)
+                            put("sectionKey", slot.sectionKey)
+                            put("dayOfWeek", slot.dayOfWeek)
+                            put("dayName", slot.dayName)
+                            put("slotType", slot.slotType)
+                            put("subject", slot.subject)
+                            put("instructorName", slot.instructorName)
+                            put("roomOrLab", slot.roomOrLab)
+                            put("startTimeText", slot.startTimeText)
+                            put("endTimeText", slot.endTimeText)
+                            put("orderIndex", slot.orderIndex)
+                        }
+                    )
+                }
+                arr.put(
+                    JSONObject().apply {
+                        put("id", tt.id)
+                        put("title", tt.title)
+                        put("universitySubtitle", tt.universitySubtitle)
+                        put("departmentId", tt.departmentId ?: "")
+                        put("departmentName", tt.departmentName)
+                        put("academicYear", tt.academicYear)
+                        put("academicSeason", tt.academicSeason)
+                        put("sectionScope", tt.sectionScope)
+                        put("sectionKey", tt.sectionKey)
+                        put("allowedScopeKeys", JSONArray(tt.allowedScopeKeys))
+                        put("entries", entriesArr)
+                        put("totalPeriods", tt.totalPeriods)
+                        put("version", tt.version)
+                        put("published", tt.published)
+                        put("createdBy", tt.createdBy)
+                        put("updatedBy", tt.updatedBy)
+                        put("updatedByName", tt.updatedByName)
+                        put("isBundledFallback", tt.isBundledFallback)
+                    }
+                )
+            }
+            val safeKey = scopeKey.replace(Regex("[^A-Za-z0-9_\\u0600-\\u06FF-]"), "_").take(80)
+            context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("${TIMETABLE_KEY_PREFIX}${safeKey}_json", arr.toString())
+                .putLong("${TIMETABLE_KEY_PREFIX}${safeKey}_at", savedAtMillis)
+                .apply()
+        }
+    }
+
+    fun loadTimetableSnapshot(context: Context, scopeKey: String): TimetableCacheResult? {
+        return runCatching {
+            val safeKey = scopeKey.replace(Regex("[^A-Za-z0-9_\\u0600-\\u06FF-]"), "_").take(80)
+            val prefs = context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+            val savedAt = prefs.getLong("${TIMETABLE_KEY_PREFIX}${safeKey}_at", 0L)
+            if (savedAt <= 0L || (System.currentTimeMillis() - savedAt) > TIMETABLE_TTL_MILLIS) {
+                prefs.edit()
+                    .remove("${TIMETABLE_KEY_PREFIX}${safeKey}_json")
+                    .remove("${TIMETABLE_KEY_PREFIX}${safeKey}_at")
+                    .apply()
+                return null
+            }
+            val raw = prefs.getString("${TIMETABLE_KEY_PREFIX}${safeKey}_json", null) ?: return null
+            val arr = JSONArray(raw)
+            val list = mutableListOf<ScheduleTimetable>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val allowedArr = obj.optJSONArray("allowedScopeKeys")
+                val allowedKeys = buildList {
+                    if (allowedArr != null) {
+                        for (k in 0 until allowedArr.length()) {
+                            allowedArr.optString(k)?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                }
+                val entriesArr = obj.optJSONArray("entries")
+                val entries = mutableListOf<TimetableSlot>()
+                if (entriesArr != null) {
+                    for (j in 0 until entriesArr.length()) {
+                        val s = entriesArr.optJSONObject(j) ?: continue
+                        entries.add(
+                            TimetableSlot(
+                                academicYear = s.optString("academicYear"),
+                                departmentName = s.optString("departmentName"),
+                                sectionScope = s.optString("sectionScope", "ALL"),
+                                sectionKey = s.optString("sectionKey", "ALL"),
+                                dayOfWeek = s.optInt("dayOfWeek", 0),
+                                dayName = s.optString("dayName", "Saturday"),
+                                slotType = s.optString("slotType", "LECTURE"),
+                                subject = s.optString("subject"),
+                                instructorName = s.optString("instructorName"),
+                                roomOrLab = s.optString("roomOrLab"),
+                                startTimeText = s.optString("startTimeText"),
+                                endTimeText = s.optString("endTimeText"),
+                                orderIndex = s.optInt("orderIndex", j)
+                            )
+                        )
+                    }
+                }
+                list.add(
+                    ScheduleTimetable(
+                        id = obj.optString("id"),
+                        title = obj.optString("title"),
+                        universitySubtitle = obj.optString("universitySubtitle"),
+                        departmentId = obj.optString("departmentId").takeIf { it.isNotBlank() },
+                        departmentName = obj.optString("departmentName"),
+                        academicYear = obj.optString("academicYear"),
+                        academicSeason = obj.optString("academicSeason"),
+                        sectionScope = obj.optString("sectionScope", "ALL"),
+                        sectionKey = obj.optString("sectionKey", "ALL"),
+                        allowedScopeKeys = allowedKeys,
+                        entries = entries,
+                        totalPeriods = obj.optInt("totalPeriods", entries.size),
+                        version = obj.optLong("version", 1L),
+                        published = obj.optBoolean("published", true),
+                        createdBy = obj.optString("createdBy"),
+                        updatedBy = obj.optString("updatedBy"),
+                        updatedByName = obj.optString("updatedByName"),
+                        isBundledFallback = obj.optBoolean("isBundledFallback", false)
+                    )
+                )
+            }
+            FirestoreQuotaTracker.recordCacheHit(1L)
+            TimetableCacheResult(bundles = list, cachedAtMillis = savedAt)
+        }.getOrNull()
+    }
+
+    fun invalidateTimetableSnapshots(context: Context) {
+        runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            prefs.all.keys.filter { it.startsWith(TIMETABLE_KEY_PREFIX) }.forEach { editor.remove(it) }
+            editor.apply()
         }
     }
 

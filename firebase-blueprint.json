@@ -226,6 +226,32 @@
       },
       "required": ["title", "itemType", "dayOfWeek", "startTimeText", "endTimeText", "locationOrMode", "published", "createdBy", "createdAt", "updatedAt"]
     },
+    "ScheduleTimetable": {
+      "title": "ScheduleTimetable",
+      "description": "Consolidated cohort timetable document storing weekly lectures and section labs in a single Spark-optimized read.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "universitySubtitle": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "academicSeason": { "type": "string" },
+        "sectionScope": { "type": "string" },
+        "sectionKey": { "type": "string" },
+        "allowedScopeKeys": { "type": "array" },
+        "entries": { "type": "array" },
+        "totalPeriods": { "type": "integer" },
+        "version": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "departmentName", "academicYear", "academicSeason", "sectionScope", "sectionKey", "allowedScopeKeys", "entries", "totalPeriods", "version", "published", "createdBy", "updatedBy", "updatedByName", "createdAt", "updatedAt"]
+    },
     "ZoomSession": {
       "title": "ZoomSession",
       "description": "Live online lecture / Zoom session link scoped by academic year and section.",
@@ -536,6 +562,10 @@
     "/schedule_items/{itemId}": {
       "schema": { "$ref": "#/entities/ScheduleItem" },
       "description": "Per-section weekly lecture and assignment timetable."
+    },
+    "/schedule_timetables/{timetableId}": {
+      "schema": { "$ref": "#/entities/ScheduleTimetable" },
+      "description": "Single-read cohort weekly lectures and labs timetable bundle with strict Super Admin writes and section isolation."
     },
     "/zoom_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/ZoomSession" },

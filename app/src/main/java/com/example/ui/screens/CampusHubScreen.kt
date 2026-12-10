@@ -104,12 +104,15 @@ import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.UserPreferences
 import com.example.security.InputValidator
 import com.example.ui.components.LivePulsePill
+import com.example.ui.components.SuperAdminQuickTimetableDialog
+import com.example.ui.components.cohortWeeklyTimetableItems
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AmberSpark
 import com.example.ui.theme.GoldGlow
 import com.example.ui.theme.SleekDarkCard
 import com.example.ui.viewmodel.PomodoroUiState
 import com.example.ui.viewmodel.UiState
+import com.example.ui.viewmodel.UniCoreViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -199,6 +202,13 @@ fun CampusHubScreen(
     onSwitchPomodoroPhase: (Boolean) -> Unit = {},
     onStartOrSyncFunRound: (Long, List<String>, Boolean) -> Unit = { _, _, _ -> },
     onRecordFunAnswer: (Long, String, Boolean, Int, Int, Int) -> Unit = { _, _, _, _, _, _ -> },
+    scheduleTimetableState: UniCoreViewModel.ScheduleTimetableUiState = UniCoreViewModel.ScheduleTimetableUiState(),
+    onRefreshTimetable: () -> Unit = {},
+    onPublishOfficialTimetable: () -> Unit = {},
+    onPublishTimetableRaw: (String, String, String?, String?, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onPublishTimetableUri: (Uri, String, String?, String?, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onPublishTimetableUrl: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteTimetable: (String) -> Unit = {},
     initialSubTab: CampusSubTab = CampusSubTab.SCHEDULE
 ) {
     val context = LocalContext.current
@@ -239,6 +249,8 @@ fun CampusHubScreen(
     var showCreateLecture by remember { mutableStateOf(false) }
     var showCreateInstruction by remember { mutableStateOf(false) }
     var showStartQrDialog by remember { mutableStateOf(false) }
+    var showQuickTimetableDialog by remember { mutableStateOf(false) }
+    var selectedTimetableBundleId by remember { mutableStateOf<String?>(null) }
 
     val openHttps: (String) -> Unit = { rawUrl ->
         val valid = InputValidator.validateOptionalHttpsUrl(rawUrl)
@@ -359,7 +371,24 @@ fun CampusHubScreen(
                 onUpdateStatus = onUpdateLectureStatus,
                 onRestartRoom = onRegenerateLectureRoom,
                 onJoinLecture = onJoinLecture,
-                onDeleteLecture = onDeleteLecture
+                onDeleteLecture = onDeleteLecture,
+                scheduleTimetableState = scheduleTimetableState,
+                selectedTimetableBundleId = selectedTimetableBundleId,
+                onSelectTimetableBundleId = { selectedTimetableBundleId = it },
+                onRefreshTimetable = onRefreshTimetable,
+                onOpenQuickTimetableImport = { showQuickTimetableDialog = true },
+                onStartTimetableSlotQr = { slot, bundle ->
+                    onStartAttendanceSession(
+                        null,
+                        slot.subject,
+                        bundle.departmentId,
+                        slot.departmentName.ifBlank { bundle.departmentName },
+                        slot.academicYear.ifBlank { bundle.academicYear },
+                        slot.sectionScope,
+                        null,
+                        null
+                    )
+                }
             )
             CampusSubTab.INSTRUCTIONS -> InstructionsSectionView(
                 canManage = canManage,
@@ -494,6 +523,21 @@ fun CampusHubScreen(
                 )
                 showCreateInstruction = false
             }
+        )
+    }
+
+    if (showQuickTimetableDialog && userRole == UserRole.SUPER_ADMIN) {
+        val activeBundle = scheduleTimetableState.bundles.firstOrNull { it.id == selectedTimetableBundleId }
+            ?: scheduleTimetableState.bundles.firstOrNull()
+        SuperAdminQuickTimetableDialog(
+            activeBundle = activeBundle,
+            initialSheetUrl = systemSettings.scheduleImportUrl.orEmpty(),
+            onDismiss = { showQuickTimetableDialog = false },
+            onPublishOfficial2026 = onPublishOfficialTimetable,
+            onPublishRaw = onPublishTimetableRaw,
+            onImportFileUri = onPublishTimetableUri,
+            onSyncUrl = onPublishTimetableUrl,
+            onDeleteTimetable = onDeleteTimetable
         )
     }
 }
@@ -956,10 +1000,20 @@ private fun LiveLecturesSectionView(
     onUpdateStatus: (Lecture, LectureStatus) -> Unit,
     onRestartRoom: (Lecture) -> Unit,
     onJoinLecture: (Lecture) -> Unit,
-    onDeleteLecture: (String) -> Unit
+    onDeleteLecture: (String) -> Unit,
+    scheduleTimetableState: UniCoreViewModel.ScheduleTimetableUiState = UniCoreViewModel.ScheduleTimetableUiState(),
+    selectedTimetableBundleId: String? = null,
+    onSelectTimetableBundleId: (String) -> Unit = {},
+    onRefreshTimetable: () -> Unit = {},
+    onOpenQuickTimetableImport: () -> Unit = {},
+    onStartTimetableSlotQr: (com.example.data.model.TimetableSlot, com.example.data.model.ScheduleTimetable) -> Unit = { _, _ -> }
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
+    var timetableDayFilter by remember { mutableStateOf<Int?>(null) }
+    var timetableSectionFilter by remember(userRole) {
+        mutableStateOf(if (userRole == UserRole.STUDENT) "MY_ALL" else "STAFF_ALL")
+    }
     val sessions = (attendanceSessionsState as? UiState.Success)?.data.orEmpty()
     val allRecords = (allAttendanceRecordsState as? UiState.Success)?.data.orEmpty()
     var deleteSessionTarget by remember { mutableStateOf<AttendanceSession?>(null) }
@@ -1067,6 +1121,22 @@ private fun LiveLecturesSectionView(
                 }
             }
         }
+
+        cohortWeeklyTimetableItems(
+            userRole = userRole,
+            userProfile = userProfile,
+            canManage = canManage,
+            timetableState = scheduleTimetableState,
+            selectedBundleId = selectedTimetableBundleId,
+            onSelectBundleId = onSelectTimetableBundleId,
+            selectedDayFilter = timetableDayFilter,
+            onSelectDayFilter = { timetableDayFilter = it },
+            selectedSectionFilter = timetableSectionFilter,
+            onSelectSectionFilter = { timetableSectionFilter = it },
+            onRefreshTimetable = onRefreshTimetable,
+            onOpenQuickImport = onOpenQuickTimetableImport,
+            onStartSlotQr = onStartTimetableSlotQr
+        )
 
         if (scopedSessions.isNotEmpty()) {
             item(key = "qr_sessions_header") {

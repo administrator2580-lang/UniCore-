@@ -65,6 +65,7 @@ import { openExternalHttpsUrl } from '../utils/externalLink';
 import { safeUserErrorMessage } from '../security/validators';
 import { formatAssignmentCountdown } from '../utils/countdown';
 import { sectionsMatch } from '../utils/arabicNormalize';
+import CohortTimetableSection from './CohortTimetableSection';
 import StudentGuidePlayer from './StudentGuidePlayer';
 
 const DAYS_LIST = [
@@ -121,6 +122,10 @@ export default function CampusHubView({
   onStartAttendanceQr = null,
   onOpenAttendanceSession = null,
   onDeleteAttendanceSession = null,
+  timetableState = null,
+  onRefreshTimetable = null,
+  onPublishTimetable = null,
+  onDeleteTimetable = null,
   onShowToast
 }) {
   const canManage = userRole !== 'STUDENT';
@@ -335,6 +340,31 @@ export default function CampusHubView({
               ) : null}
             </div>
           </div>
+
+          <CohortTimetableSection
+            strings={strings}
+            language={language}
+            userRole={userRole}
+            userProfile={userProfile}
+            systemSettings={systemSettings}
+            canManage={canManage}
+            timetableState={timetableState}
+            onRefreshTimetable={onRefreshTimetable}
+            onPublishTimetable={onPublishTimetable}
+            onDeleteTimetable={onDeleteTimetable}
+            onStartAttendanceForSlot={(slot, bundle) => {
+              if (!onStartAttendanceQr) return;
+              onStartAttendanceQr({
+                courseId: 'general_course',
+                courseName: slot.subject,
+                departmentId: bundle.departmentId || null,
+                departmentName: slot.departmentName || bundle.departmentName || null,
+                academicYear: slot.academicYear || bundle.academicYear || 'ALL',
+                sectionName: slot.sectionScope || 'ALL'
+              });
+            }}
+            onShowToast={onShowToast}
+          />
 
           {scopedLectures.length === 0 ? (
             <div className="m3-card" style={{ alignItems: 'center', textAlign: 'center', padding: '28px' }}>

@@ -49,6 +49,7 @@ export default function HomeDashboardView({
   quizzes = [],
   attempts = [],
   scheduleItems = [],
+  scheduleTimetableBundles = [],
   lectures = [],
   lectureAttendances = [],
   attendanceSessions = [],
@@ -145,10 +146,56 @@ export default function HomeDashboardView({
         });
       });
 
+    if (items.length < 4 && Array.isArray(scheduleTimetableBundles) && scheduleTimetableBundles.length > 0) {
+      const todayDow = (new Date().getDay() + 1) % 7;
+      const dayLabels = isArabic
+        ? ['السبت', 'الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة']
+        : ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+      const slotPool = scheduleTimetableBundles
+        .filter((tt) => matchesStudentScope(userProfile, userRole, {
+          departmentId: tt.departmentId,
+          departmentName: tt.departmentName,
+          academicYear: tt.academicYear,
+          sectionName: tt.sectionScope
+        }))
+        .flatMap((tt) =>
+          (tt.entries || [])
+            .filter((slot) => matchesStudentScope(userProfile, userRole, {
+              departmentId: tt.departmentId,
+              departmentName: slot.departmentName || tt.departmentName,
+              academicYear: slot.academicYear || tt.academicYear,
+              sectionName: slot.sectionScope
+            }))
+            .map((slot, idx) => ({
+              ...slot,
+              __idx: idx,
+              __sortKey: ((Number(slot.dayOfWeek) - todayDow + 7) % 7) * 1000 + (Number(slot.orderIndex) || idx)
+            }))
+        )
+        .sort((a, b) => a.__sortKey - b.__sortKey);
+
+      slotPool.slice(0, 4 - items.length).forEach((slot) => {
+        const dayStr = dayLabels[Number(slot.dayOfWeek)] || slot.dayName || '';
+        items.push({
+          id: `tt-${slot.dayOfWeek}-${slot.__idx}`,
+          title: slot.subject,
+          courseAndDoctor: [
+            slot.roomOrLab && slot.roomOrLab !== '-' ? slot.roomOrLab : null,
+            slot.instructorName && slot.instructorName !== '-' ? slot.instructorName : null,
+            slot.sectionScope
+          ].filter(Boolean).join(' • '),
+          timeLabel: [dayStr, slot.startTimeText].filter(Boolean).join(' • '),
+          isLive: false,
+          sortOrder: 3,
+          onClick: () => onNavigateTab('CAMPUS')
+        });
+      });
+    }
+
     if (items.length < 4) {
       courses
         .filter((c) => matchesStudentScope(userProfile, userRole, c))
-        .slice(0, 4)
+        .slice(0, 4 - items.length)
         .forEach((c) => {
           items.push({
             id: `course-${c.id}`,
@@ -156,14 +203,14 @@ export default function HomeDashboardView({
             courseAndDoctor: [c.departmentName, c.authorName].filter(Boolean).join(' • ') || strings.navCourses,
             timeLabel: c.academicYear && c.academicYear !== 'ALL' ? c.academicYear : '',
             isLive: false,
-            sortOrder: 3,
+            sortOrder: 4,
             onClick: () => onNavigateTab('COURSES')
           });
         });
     }
 
     return items.sort((a, b) => a.sortOrder - b.sortOrder).slice(0, 4);
-  }, [lectures, scheduleItems, courses, userProfile, userRole, strings, onJoinLecture, onNavigateTab]);
+  }, [lectures, scheduleItems, scheduleTimetableBundles, courses, userProfile, userRole, isArabic, strings, onJoinLecture, onNavigateTab]);
 
   const roundId = currentRoundId(nowMs);
   const countdownText = formatCountdown(Math.max(0, nextRefreshMillis(roundId) - nowMs));

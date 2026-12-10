@@ -10,8 +10,10 @@ const QUIZ_IMAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const DRIVE_INDEX_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const HOME_SUMMARY_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const TIMETABLE_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes (cohort schedule cache)
 export const DEPARTMENTS_CACHE_KEY = 'unicore_departments_v1';
 export const SECTIONS_CACHE_KEY = 'unicore_sections_v1';
+export const TIMETABLE_CACHE_PREFIX = 'unicore_timetable_v1_';
 
 const memoryCache = new Map();
 const queryTtlMemoryCache = new Map();
@@ -301,6 +303,50 @@ export function writeTtlJson(storageKey, data) {
   }
 }
 
+export function readTimetableCache(scopeKey = 'default') {
+  try {
+    const safeKey = String(scopeKey || 'default').replace(/[^A-Za-z0-9_\u0600-\u06FF-]/g, '_').slice(0, 80);
+    const raw = localStorage.getItem(`${TIMETABLE_CACHE_PREFIX}${safeKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const savedAt = Number(parsed?.savedAt || 0);
+    if (!savedAt || Date.now() - savedAt > TIMETABLE_CACHE_TTL_MS) {
+      localStorage.removeItem(`${TIMETABLE_CACHE_PREFIX}${safeKey}`);
+      return null;
+    }
+    if (!Array.isArray(parsed?.data)) return null;
+    recordCacheHit(1);
+    return { bundles: parsed.data, cachedAtMillis: savedAt };
+  } catch {
+    return null;
+  }
+}
+
+export function writeTimetableCache(scopeKey = 'default', bundles = []) {
+  try {
+    const safeKey = String(scopeKey || 'default').replace(/[^A-Za-z0-9_\u0600-\u06FF-]/g, '_').slice(0, 80);
+    localStorage.setItem(
+      `${TIMETABLE_CACHE_PREFIX}${safeKey}`,
+      JSON.stringify({ savedAt: Date.now(), data: Array.isArray(bundles) ? bundles : [] })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function invalidateTimetableCaches() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(TIMETABLE_CACHE_PREFIX)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function clearAllBlobCaches() {
   memoryCache.clear();
   queryTtlMemoryCache.clear();
@@ -309,6 +355,7 @@ export async function clearAllBlobCaches() {
     localStorage.removeItem('unicore_public_settings_v1');
     localStorage.removeItem(DEPARTMENTS_CACHE_KEY);
     localStorage.removeItem(SECTIONS_CACHE_KEY);
+    invalidateTimetableCaches();
   } catch {
     // Non-fatal
   }

@@ -36,8 +36,10 @@ import com.example.data.model.Quiz
 import com.example.data.model.QuizAnswerKey
 import com.example.data.model.QuizAttempt
 import com.example.data.model.RoleInvite
+import com.example.data.model.RenewableEnergyTimetablePreset
 import com.example.data.model.ScheduleItem
 import com.example.data.model.ScheduleItemType
+import com.example.data.model.ScheduleTimetable
 import com.example.data.model.SectionMessage
 import com.example.data.model.SectionMessageType
 import com.example.data.model.StudentRosterEntry
@@ -45,6 +47,7 @@ import com.example.data.model.StudyChatMessage
 import com.example.data.model.SupportChannel
 import com.example.data.model.SupportMessage
 import com.example.data.model.SystemSettings
+import com.example.data.model.TimetableSlot
 import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
@@ -560,6 +563,27 @@ class UniCoreViewModel(
                 delay(30_000L)
             }
         }
+
+        // Consolidated cohort timetable loader (1 read / 60-min TTL persistent cache, 0 live listeners)
+        viewModelScope.launch {
+            combine(isActiveSessionFlow, _userRole, userProfile, _activeTab) { active, role, profile, tab ->
+                Triple(active && (tab == "CAMPUS" || tab == "HOME"), role != UserRole.STUDENT, profile)
+            }
+                .distinctUntilChanged { a, b ->
+                    a.first == b.first &&
+                        a.second == b.second &&
+                        a.third?.academicYear == b.third?.academicYear &&
+                        a.third?.departmentName == b.third?.departmentName &&
+                        a.third?.sectionKey == b.third?.sectionKey &&
+                        a.third?.sectionName == b.third?.sectionName &&
+                        a.third?.placementCompleted == b.third?.placementCompleted
+                }
+                .collect { (shouldLoad, isStaff, profile) ->
+                    if (shouldLoad) {
+                        loadScheduleTimetablesInternal(isStaff = isStaff, profile = profile, forceServer = false)
+                    }
+                }
+        }
     }
 
     private fun resolveStudentLockedChatRoomId(
@@ -802,6 +826,19 @@ class UniCoreViewModel(
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    data class ScheduleTimetableUiState(
+        val bundles: List<ScheduleTimetable> = emptyList(),
+        val isLoading: Boolean = false,
+        val isRefreshing: Boolean = false,
+        val isFromCache: Boolean = false,
+        val isBundledFallback: Boolean = false,
+        val cachedAtMillis: Long = 0L,
+        val error: String? = null
+    )
+
+    private val _scheduleTimetableState = MutableStateFlow(ScheduleTimetableUiState(isLoading = true))
+    val scheduleTimetableState: StateFlow<ScheduleTimetableUiState> = _scheduleTimetableState.asStateFlow()
 
     val lecturesState: StateFlow<UiState<List<Lecture>>> =
         combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow) { active, role, year ->
@@ -1454,6 +1491,11 @@ class UniCoreViewModel(
                 )
                 governance.refreshReferenceCaches()
                 _homeSummaryRefreshTick.value += 1L
+                loadScheduleTimetablesInternal(
+                    isStaff = _userRole.value != UserRole.STUDENT,
+                    profile = userProfile.value,
+                    forceServer = true
+                )
                 val folders = (driveFoldersState.value as? UiState.Success)?.data.orEmpty()
                 if (folders.isNotEmpty()) {
                     refreshDriveFiles(folders)
@@ -3082,6 +3124,297 @@ class UniCoreViewModel(
             runCatching { XlsxHelper.generateScheduleTemplateXlsx(context) }
                 .onSuccess { _statusBanner.value = "تم حفظ قالب الجدول في Downloads/UniCore (${it.name})." }
                 .onFailure { _statusBanner.value = "تعذر إنشاء قالب الجدول." }
+        }
+    }
+
+    private suspend fun loadScheduleTimetablesInternal(
+        isStaff: Boolean = _userRole.value != UserRole.STUDENT,
+        profile: UserProfile? = userProfile.value,
+        forceServer: Boolean = false
+    ) {
+        _scheduleTimetableState.value = _scheduleTimetableState.value.copy(
+            isLoading = _scheduleTimetableState.value.bundles.isEmpty(),
+            isRefreshing = forceServer,
+            error = null
+        )
+        val res = repository.fetchScheduleTimetables(
+            context = appContext,
+            isStaff = isStaff,
+            studentProfile = profile,
+            forceServer = forceServer
+        )
+        _scheduleTimetableState.value = res.fold(
+            onSuccess = { loaded ->
+                ScheduleTimetableUiState(
+                    bundles = loaded.bundles,
+                    isLoading = false,
+                    isRefreshing = false,
+                    isFromCache = loaded.isFromCache,
+                    isBundledFallback = loaded.isBundledFallback,
+                    cachedAtMillis = loaded.cachedAtMillis,
+                    error = null
+                )
+            },
+            onFailure = { err ->
+                _scheduleTimetableState.value.copy(
+                    isLoading = false,
+                    isRefreshing = false,
+                    error = InputValidator.safeUserErrorMessage(err, "تعذر تحميل الجدول الدراسي.")
+                )
+            }
+        )
+    }
+
+    fun refreshScheduleTimetable() {
+        viewModelScope.launch {
+            loadScheduleTimetablesInternal(
+                isStaff = _userRole.value != UserRole.STUDENT,
+                profile = userProfile.value,
+                forceServer = true
+            )
+            _statusBanner.value = "تم تحديث جدول المحاضرات من السيرفر."
+        }
+    }
+
+    fun publishOfficialRenewable2026Timetable() {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "نشر وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val preset = RenewableEnergyTimetablePreset.buildDefaultTimetable()
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val matchedDeptId = depts.firstOrNull {
+                ArabicNormalizer.departmentsMatch(it.name, preset.departmentName)
+            }?.id
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
+            val res = repository.publishScheduleTimetableAsSuperAdmin(
+                context = appContext,
+                timetableId = preset.id,
+                title = preset.title,
+                universitySubtitle = preset.universitySubtitle,
+                departmentId = matchedDeptId,
+                departmentName = preset.departmentName,
+                academicYear = preset.academicYear,
+                academicSeason = preset.academicSeason,
+                sectionScope = preset.sectionScope,
+                entries = preset.entries,
+                updatedByName = updaterName,
+                published = true,
+                governance = governance
+            )
+            res.onSuccess {
+                loadScheduleTimetablesInternal(forceServer = true)
+                _statusBanner.value = "تم حفظ ونشر جدول الفرقة الأولى — قسم الطاقة المتجددة (2026-2027) بنجاح (${it.totalPeriods} فترة)."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر نشر الجدول الدراسي.")
+            }
+        }
+    }
+
+    fun publishScheduleTimetableFromRawInput(
+        rawText: String,
+        timetableId: String = RenewableEnergyTimetablePreset.DEFAULT_TIMETABLE_ID,
+        titleOverride: String? = null,
+        subtitleOverride: String? = null,
+        departmentName: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        academicYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        academicSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val parsed = runCatching {
+                XlsxHelper.parseTimetableInput(
+                    rawText = rawText,
+                    defaultDepartment = departmentName,
+                    defaultYear = academicYear,
+                    defaultSeason = academicSeason,
+                    defaultSectionScope = sectionScope
+                )
+            }.getOrElse {
+                _statusBanner.value = "تعذر قراءة صيغة CSV أو JSON. تأكد من صحة الأعمدة أو الصيغة."
+                return@launch
+            }
+            if (parsed.entries.isEmpty()) {
+                _statusBanner.value = "لم يتم العثور على أي حصص أو محاضرات صالحة في النص المُدخل."
+                return@launch
+            }
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val finalDept = departmentName.trim().ifBlank { parsed.departmentName }
+            val finalYear = academicYear.trim().ifBlank { parsed.academicYear }
+            val finalSeason = academicSeason.trim().ifBlank { parsed.academicSeason }
+            val finalScope = sectionScope.trim().ifBlank { parsed.sectionScope }
+            val matchedDeptId = depts.firstOrNull {
+                ArabicNormalizer.departmentsMatch(it.name, finalDept)
+            }?.id
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
+            val res = repository.publishScheduleTimetableAsSuperAdmin(
+                context = appContext,
+                timetableId = timetableId,
+                title = titleOverride?.trim()?.takeIf { it.length >= 2 } ?: parsed.title,
+                universitySubtitle = subtitleOverride?.trim()?.takeIf { it.isNotBlank() } ?: parsed.universitySubtitle,
+                departmentId = matchedDeptId,
+                departmentName = finalDept,
+                academicYear = finalYear,
+                academicSeason = finalSeason,
+                sectionScope = finalScope,
+                entries = parsed.entries,
+                updatedByName = updaterName,
+                published = true,
+                governance = governance
+            )
+            res.onSuccess {
+                loadScheduleTimetablesInternal(forceServer = true)
+                _statusBanner.value = "تم تحديث جدول «${it.academicYear} — ${it.departmentName}» (${it.totalPeriods} فترة • v${it.version})."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر حفظ الجدول.")
+            }
+        }
+    }
+
+    fun publishScheduleTimetableFromUri(
+        context: Context,
+        uri: Uri,
+        timetableId: String = RenewableEnergyTimetablePreset.DEFAULT_TIMETABLE_ID,
+        titleOverride: String? = null,
+        subtitleOverride: String? = null,
+        departmentName: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        academicYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        academicSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pathHint = uri.lastPathSegment.orEmpty().lowercase(java.util.Locale.ROOT)
+                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase(java.util.Locale.ROOT)
+                    if (pathHint.endsWith(".json") || mime.contains("json")) {
+                        val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        XlsxHelper.parseTimetableJsonText(txt, departmentName, academicYear, academicSeason, sectionScope)
+                    } else {
+                        val rows = XlsxHelper.readSpreadsheetRows(context, uri)
+                        XlsxHelper.parseTimetableFromRows(rows, departmentName, academicYear, academicSeason, sectionScope)
+                    }
+                }.getOrNull()
+            }
+            if (parsed == null || parsed.entries.isEmpty()) {
+                _statusBanner.value = "لم يتم العثور على جدول صالح داخل الملف المختار (CSV / JSON / XLSX)."
+                return@launch
+            }
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val finalDept = departmentName.trim().ifBlank { parsed.departmentName }
+            val finalYear = academicYear.trim().ifBlank { parsed.academicYear }
+            val finalSeason = academicSeason.trim().ifBlank { parsed.academicSeason }
+            val finalScope = sectionScope.trim().ifBlank { parsed.sectionScope }
+            val matchedDeptId = depts.firstOrNull {
+                ArabicNormalizer.departmentsMatch(it.name, finalDept)
+            }?.id
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
+            val res = repository.publishScheduleTimetableAsSuperAdmin(
+                context = appContext,
+                timetableId = timetableId,
+                title = titleOverride?.trim()?.takeIf { it.length >= 2 } ?: parsed.title,
+                universitySubtitle = subtitleOverride?.trim()?.takeIf { it.isNotBlank() } ?: parsed.universitySubtitle,
+                departmentId = matchedDeptId,
+                departmentName = finalDept,
+                academicYear = finalYear,
+                academicSeason = finalSeason,
+                sectionScope = finalScope,
+                entries = parsed.entries,
+                updatedByName = updaterName,
+                published = true,
+                governance = governance
+            )
+            res.onSuccess {
+                loadScheduleTimetablesInternal(forceServer = true)
+                _statusBanner.value = "تم استيراد ونشر الجدول من الملف (${it.totalPeriods} فترة • v${it.version})."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر نشر الجدول من الملف.")
+            }
+        }
+    }
+
+    fun publishScheduleTimetableFromUrl(
+        rawUrl: String,
+        timetableId: String = RenewableEnergyTimetablePreset.DEFAULT_TIMETABLE_ID,
+        departmentName: String = RenewableEnergyTimetablePreset.DEPARTMENT_NAME,
+        academicYear: String = RenewableEnergyTimetablePreset.ACADEMIC_YEAR,
+        academicSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
+        sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
+    ) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "مزامنة جدول الفرقة متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val fetched = repository.fetchTimetablePayloadFromUrl(
+                rawUrl = rawUrl,
+                defaultDepartment = departmentName,
+                defaultYear = academicYear,
+                defaultSeason = academicSeason,
+                defaultSectionScope = sectionScope
+            )
+            val parsed = fetched.getOrElse { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر جلب الجدول من الرابط.")
+                return@launch
+            }
+            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
+            val finalDept = departmentName.trim().ifBlank { parsed.departmentName }
+            val finalYear = academicYear.trim().ifBlank { parsed.academicYear }
+            val matchedDeptId = depts.firstOrNull {
+                ArabicNormalizer.departmentsMatch(it.name, finalDept)
+            }?.id
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
+            val res = repository.publishScheduleTimetableAsSuperAdmin(
+                context = appContext,
+                timetableId = timetableId,
+                title = parsed.title,
+                universitySubtitle = parsed.universitySubtitle,
+                departmentId = matchedDeptId,
+                departmentName = finalDept,
+                academicYear = finalYear,
+                academicSeason = academicSeason.trim().ifBlank { parsed.academicSeason },
+                sectionScope = sectionScope.trim().ifBlank { parsed.sectionScope },
+                entries = parsed.entries,
+                updatedByName = updaterName,
+                published = true,
+                governance = governance
+            )
+            res.onSuccess {
+                loadScheduleTimetablesInternal(forceServer = true)
+                _statusBanner.value = "تمت مزامنة ونشر الجدول من الرابط (${it.totalPeriods} فترة • v${it.version})."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر نشر الجدول من الرابط.")
+            }
+        }
+    }
+
+    fun deleteScheduleTimetable(timetableId: String) {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "حذف جدول الفرقة متاح للسوبر أدمن فقط."
+                return@launch
+            }
+            if (!checkWriteQuota()) return@launch
+            val res = repository.deleteScheduleTimetableAsSuperAdmin(appContext, timetableId, governance)
+            res.onSuccess {
+                loadScheduleTimetablesInternal(forceServer = true)
+                _statusBanner.value = "تم حذف الجدول المحفوظ والرجوع للوضع الافتراضي."
+            }.onFailure { err ->
+                _statusBanner.value = InputValidator.safeUserErrorMessage(err, "تعذر حذف الجدول.")
+            }
         }
     }
 
