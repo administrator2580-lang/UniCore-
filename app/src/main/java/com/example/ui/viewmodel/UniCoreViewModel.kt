@@ -74,6 +74,7 @@ import com.example.util.XlsxHelper
 import java.io.File
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -150,7 +151,8 @@ class UniCoreViewModel(
     private val driveSyncRepository: GoogleDriveSyncRepository,
     private val rateLimiter: RateLimiter,
     private val currentUserId: String,
-    private val prefsRepository: UserPreferencesRepository = UserPreferencesRepository(appContext)
+    private val prefsRepository: UserPreferencesRepository = UserPreferencesRepository(appContext),
+    private val safeBootMode: Boolean = false
 ) : ViewModel() {
 
     private val cachedRoleInitial = UniCoreRepository.getCachedUserRole(appContext, currentUserId)
@@ -253,18 +255,31 @@ class UniCoreViewModel(
     private var activeAiJob: Job? = null
     private var pomodoroTickerJob: Job? = null
 
+    private val initExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        if (BuildConfig.DEBUG) Log.w(TAG, "Guarded init coroutine failure", throwable)
+    }
+
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val cachedIndex = driveSyncRepository.loadSyncedIndex(appContext)
-            if (cachedIndex.isNotEmpty() && (_driveFilesState.value as? UiState.Success)?.data.isNullOrEmpty()) {
-                _driveFilesState.value = UiState.Success(cachedIndex)
+        if (!safeBootMode) {
+            viewModelScope.launch(Dispatchers.IO + initExceptionHandler) {
+                runCatching {
+                    val cachedIndex = driveSyncRepository.loadSyncedIndex(appContext)
+                    if (cachedIndex.isNotEmpty() && (_driveFilesState.value as? UiState.Success)?.data.isNullOrEmpty()) {
+                        _driveFilesState.value = UiState.Success(cachedIndex)
+                    }
+                    _downloadedDriveFileIds.value = driveSyncRepository.getDownloadedFileIds(appContext)
+                }
+                runCatching {
+                    repository.probeServerClockOffset()
+                }
             }
-            _downloadedDriveFileIds.value = driveSyncRepository.getDownloadedFileIds(appContext)
-            repository.probeServerClockOffset()
         }
 
-        viewModelScope.launch {
-            val res = repository.ensureUserSessionProfile(governance, appContext)
+        viewModelScope.launch(initExceptionHandler) {
+            val res = runCatching {
+                repository.ensureUserSessionProfile(governance, appContext)
+            }.getOrElse { Result.failure(it) }
             res.onSuccess { resolvedRole ->
                 _userRole.value = resolvedRole
                 _sessionReady.value = true
@@ -393,44 +408,50 @@ class UniCoreViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     init {
-        viewModelScope.launch {
-            driveFoldersState.collect { state ->
-                if (state is UiState.Success) {
-                    val signature = state.data
-                        .sortedBy { it.folderId }
-                        .joinToString("|") { "${it.folderId}:${it.folderUrl}:${it.updatedAt?.seconds ?: 0L}" }
-                    if (signature != lastSyncedFoldersSignature) {
-                        lastSyncedFoldersSignature = signature
-                        refreshDriveFiles(state.data)
+        if (!safeBootMode) {
+            viewModelScope.launch(initExceptionHandler) {
+                driveFoldersState.collect { state ->
+                    if (state is UiState.Success) {
+                        val signature = state.data
+                            .sortedBy { it.folderId }
+                            .joinToString("|") { "${it.folderId}:${it.folderUrl}:${it.updatedAt?.seconds ?: 0L}" }
+                        if (signature != lastSyncedFoldersSignature) {
+                            lastSyncedFoldersSignature = signature
+                            runCatching { refreshDriveFiles(state.data) }
+                        }
                     }
                 }
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(initExceptionHandler) {
             systemSettings.collect { settings ->
-                prefsRepository.saveCachedCredits(
-                    developedBy = settings.footerDevelopedBy.orEmpty(),
-                    poweredBy = settings.footerPoweredBy.orEmpty(),
-                    directedBy = settings.footerDirectedBy.orEmpty(),
-                    typewriterEnabled = settings.creditsTypewriterEnabled,
-                    placements = settings.creditsPlacements
-                )
+                runCatching {
+                    prefsRepository.saveCachedCredits(
+                        developedBy = settings.footerDevelopedBy.orEmpty(),
+                        poweredBy = settings.footerPoweredBy.orEmpty(),
+                        directedBy = settings.footerDirectedBy.orEmpty(),
+                        typewriterEnabled = settings.creditsTypewriterEnabled,
+                        placements = settings.creditsPlacements
+                    )
+                }
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(initExceptionHandler) {
             combine(userProfile, departmentsState, _userRole) { profile, deptsUi, role ->
                 Triple(profile, (deptsUi as? UiState.Success)?.data.orEmpty(), role)
             }.collect { (profile, depts, role) ->
                 if (role == UserRole.STUDENT && profile?.placementCompleted == true) {
-                    _selectedChatRoomId.value = resolveStudentLockedChatRoomId(profile, depts)
+                    runCatching {
+                        _selectedChatRoomId.value = resolveStudentLockedChatRoomId(profile, depts)
+                    }
                 }
             }
         }
 
         // Restore persistent background Pomodoro timer + sync Super Admin duration updates
-        viewModelScope.launch {
+        viewModelScope.launch(initExceptionHandler) {
             val savedPrefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
             if (savedPrefs != null) {
                 val now = System.currentTimeMillis()
@@ -450,16 +471,22 @@ class UniCoreViewModel(
                             endAtMillis = 0L,
                             sessionsCompleted = completedSessions
                         )
-                        prefsRepository.savePomodoroState(
-                            focusMinutes = focusMin,
-                            breakMinutes = breakMin,
-                            remainingSeconds = nextRem,
-                            isRunning = false,
-                            isFocusPhase = nextFocus,
-                            endAtMillis = 0L,
-                            sessionsCompleted = completedSessions
-                        )
-                        notifyPomodoroFinished(wasFocusPhase = savedPrefs.pomodoroIsFocusPhase, prefs = savedPrefs)
+                        runCatching {
+                            prefsRepository.savePomodoroState(
+                                focusMinutes = focusMin,
+                                breakMinutes = breakMin,
+                                remainingSeconds = nextRem,
+                                isRunning = false,
+                                isFocusPhase = nextFocus,
+                                endAtMillis = 0L,
+                                sessionsCompleted = completedSessions
+                            )
+                        }
+                        if (!safeBootMode) {
+                            runCatching {
+                                notifyPomodoroFinished(wasFocusPhase = savedPrefs.pomodoroIsFocusPhase, prefs = savedPrefs)
+                            }
+                        }
                     } else {
                         val remSec = ((savedPrefs.pomodoroEndAtMillis - now + 999L) / 1000L).toInt().coerceAtLeast(1)
                         _pomodoroState.value = PomodoroUiState(
@@ -505,69 +532,74 @@ class UniCoreViewModel(
                         breakMinutes = newBreak,
                         remainingSeconds = updatedRem
                     )
-                    prefsRepository.savePomodoroState(
-                        focusMinutes = newFocus,
-                        breakMinutes = newBreak,
-                        remainingSeconds = updatedRem,
-                        isRunning = cur.isRunning,
-                        isFocusPhase = cur.isFocusPhase,
-                        endAtMillis = cur.endAtMillis,
-                        sessionsCompleted = cur.sessionsCompleted
-                    )
+                    runCatching {
+                        prefsRepository.savePomodoroState(
+                            focusMinutes = newFocus,
+                            breakMinutes = newBreak,
+                            remainingSeconds = updatedRem,
+                            isRunning = cur.isRunning,
+                            isFocusPhase = cur.isFocusPhase,
+                            endAtMillis = cur.endAtMillis,
+                            sessionsCompleted = cur.sessionsCompleted
+                        )
+                    }
                 }
             }
         }
 
-        // 12-hour Challenge Cycle rollover watcher + scheduled background alarm
-        viewModelScope.launch {
-            var knownRoundId = FunTriviaEngine.currentRoundId(System.currentTimeMillis())
-            while (true) {
-                val now = System.currentTimeMillis()
-                val roundId = FunTriviaEngine.currentRoundId(now)
-                val nextAt = FunTriviaEngine.nextRefreshMillis(roundId)
-                val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
-                if (prefs != null) {
-                    val isAr = prefs.language == AppLanguage.ARABIC
-                    val title = if (isAr) "جولة تحدي جديدة جاهزة! 🔥" else "New 12h Challenge Round Ready!"
-                    val body = if (isAr) "أسئلة جديدة متاحة الآن في قسم التحديات. ادخل وجرب مستواك!" else "Fresh 12-hour challenge questions are now unlocked in UniCore!"
-                    if (prefs.systemNotificationsEnabled) {
-                        UniCoreNotificationManager.scheduleChallengeCycleAlarm(
-                            context = appContext,
-                            nextCycleAtMillis = nextAt,
-                            nextRoundId = roundId + 1L,
-                            title = title,
-                            body = body
-                        )
-                    }
-                    if (prefs.lastNotifiedFunRoundId != -1L && roundId > prefs.lastNotifiedFunRoundId && roundId >= knownRoundId) {
+        // 12-hour Challenge Cycle rollover watcher + scheduled background alarm (bypassed in Safe Boot)
+        if (!safeBootMode) {
+            viewModelScope.launch(initExceptionHandler) {
+                var knownRoundId = FunTriviaEngine.currentRoundId(System.currentTimeMillis())
+                while (true) {
+                    runCatching {
+                        val now = System.currentTimeMillis()
+                        val roundId = FunTriviaEngine.currentRoundId(now)
+                        val nextAt = FunTriviaEngine.nextRefreshMillis(roundId)
+                        val prefs = prefsRepository.preferencesFlow.first()
+                        val isAr = prefs.language == AppLanguage.ARABIC
+                        val title = if (isAr) "جولة تحدي جديدة جاهزة! 🔥" else "New 12h Challenge Round Ready!"
+                        val body = if (isAr) "أسئلة جديدة متاحة الآن في قسم التحديات. ادخل وجرب مستواك!" else "Fresh 12-hour challenge questions are now unlocked in UniCore!"
                         if (prefs.systemNotificationsEnabled) {
-                            if (prefs.notificationSoundEnabled) {
-                                UniCoreNotificationManager.playChimePreview(appContext)
-                            }
-                            UniCoreNotificationManager.showSystemNotification(
+                            UniCoreNotificationManager.scheduleChallengeCycleAlarm(
                                 context = appContext,
-                                notificationIdKey = "fun_round_$roundId",
+                                nextCycleAtMillis = nextAt,
+                                nextRoundId = roundId + 1L,
                                 title = title,
-                                body = body,
-                                soundEnabled = prefs.notificationSoundEnabled,
-                                targetRoute = "CHALLENGES",
-                                targetEntityId = roundId.toString()
+                                body = body
                             )
                         }
-                        prefsRepository.markFunRoundNotified(roundId)
-                    } else if (prefs.lastNotifiedFunRoundId == -1L) {
-                        prefsRepository.markFunRoundNotified(roundId)
+                        if (prefs.lastNotifiedFunRoundId != -1L && roundId > prefs.lastNotifiedFunRoundId && roundId >= knownRoundId) {
+                            if (prefs.systemNotificationsEnabled) {
+                                if (prefs.notificationSoundEnabled) {
+                                    UniCoreNotificationManager.playChimePreview(appContext)
+                                }
+                                UniCoreNotificationManager.showSystemNotification(
+                                    context = appContext,
+                                    notificationIdKey = "fun_round_$roundId",
+                                    title = title,
+                                    body = body,
+                                    soundEnabled = prefs.notificationSoundEnabled,
+                                    targetRoute = "CHALLENGES",
+                                    targetEntityId = roundId.toString()
+                                )
+                            }
+                            prefsRepository.markFunRoundNotified(roundId)
+                        } else if (prefs.lastNotifiedFunRoundId == -1L) {
+                            prefsRepository.markFunRoundNotified(roundId)
+                        }
+                        knownRoundId = roundId
                     }
+                    delay(30_000L)
                 }
-                knownRoundId = roundId
-                delay(30_000L)
             }
         }
 
         // Consolidated cohort timetable loader (1 read / 60-min TTL persistent cache, 0 live listeners)
-        viewModelScope.launch {
+        viewModelScope.launch(initExceptionHandler) {
             combine(isActiveSessionFlow, _userRole, userProfile, _activeTab) { active, role, profile, tab ->
-                Triple(active && (tab == "CAMPUS" || tab == "HOME"), role != UserRole.STUDENT, profile)
+                val triggerTab = if (safeBootMode) tab == "CAMPUS" else (tab == "CAMPUS" || tab == "HOME")
+                Triple(active && triggerTab, role != UserRole.STUDENT, profile)
             }
                 .distinctUntilChanged { a, b ->
                     a.first == b.first &&
@@ -580,7 +612,9 @@ class UniCoreViewModel(
                 }
                 .collect { (shouldLoad, isStaff, profile) ->
                     if (shouldLoad) {
-                        loadScheduleTimetablesInternal(isStaff = isStaff, profile = profile, forceServer = false)
+                        runCatching {
+                            loadScheduleTimetablesInternal(isStaff = isStaff, profile = profile, forceServer = false)
+                        }
                     }
                 }
         }
@@ -978,35 +1012,39 @@ class UniCoreViewModel(
 
     init {
         // One-time backfill of local challenge XP/streak into public leaderboard for active students
-        viewModelScope.launch {
-            combine(isActiveSessionFlow, userProfile, _userRole) { active, profile, role ->
-                Triple(active, profile, role)
-            }.collect { (active, profile, role) ->
-                if (!didAttemptLeaderboardBackfill &&
-                    active &&
-                    role == UserRole.STUDENT &&
-                    profile != null &&
-                    profile.placementCompleted
-                ) {
-                    val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
-                    if (prefs != null && prefs.funXp > 0) {
-                        didAttemptLeaderboardBackfill = true
-                        repository.syncMyLeaderboardEntry(
-                            userProfile = profile,
-                            totalXp = prefs.funXp,
-                            streakCount = prefs.funStreak,
-                            roundsCompleted = prefs.funRoundsCompleted,
-                            lastRoundId = prefs.funLastCompletedRoundId
-                        )
-                    } else if (prefs != null) {
-                        didAttemptLeaderboardBackfill = true
+        if (!safeBootMode) {
+            viewModelScope.launch(initExceptionHandler) {
+                combine(isActiveSessionFlow, userProfile, _userRole) { active, profile, role ->
+                    Triple(active, profile, role)
+                }.collect { (active, profile, role) ->
+                    if (!didAttemptLeaderboardBackfill &&
+                        active &&
+                        role == UserRole.STUDENT &&
+                        profile != null &&
+                        profile.placementCompleted
+                    ) {
+                        val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+                        if (prefs != null && prefs.funXp > 0) {
+                            didAttemptLeaderboardBackfill = true
+                            runCatching {
+                                repository.syncMyLeaderboardEntry(
+                                    userProfile = profile,
+                                    totalXp = prefs.funXp,
+                                    streakCount = prefs.funStreak,
+                                    roundsCompleted = prefs.funRoundsCompleted,
+                                    lastRoundId = prefs.funLastCompletedRoundId
+                                )
+                            }
+                        } else if (prefs != null) {
+                            didAttemptLeaderboardBackfill = true
+                        }
                     }
                 }
             }
         }
 
         // Auto-exit active Jitsi room if doctor/admin/super_admin ends or removes the lecture
-        viewModelScope.launch {
+        viewModelScope.launch(initExceptionHandler) {
             lecturesState.collect { state ->
                 val active = _activeLiveLecture.value ?: return@collect
                 if (state is UiState.Success) {

@@ -57,6 +57,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -65,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -183,38 +185,67 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StartupCrashGuard.installUncaughtHandlerEarly(applicationContext)
+        StartupCrashGuard.recordStage(applicationContext, "activity_create")
+        StartupCrashGuard.recordLaunchStart(applicationContext)
         runCatching { enableEdgeToEdge() }
 
         val startInFullRecovery = StartupCrashGuard.isFullRecoveryMode(applicationContext)
+        val startInSafeBoot = StartupCrashGuard.isSafeBootActive(applicationContext)
         if (!startInFullRecovery) {
-            safeInitializeFirebase()
+            safeInitializeFirebase(skipAppCheck = startInSafeBoot)
         }
-        runCatching { UniCoreNotificationManager.ensureChannel(applicationContext) }
+        if (!startInSafeBoot && !startInFullRecovery) {
+            runCatching { UniCoreNotificationManager.ensureChannel(applicationContext) }
+        }
         handleDeepLinkIntent(intent)
 
         setContent {
             var inFullRecovery by remember { mutableStateOf(startInFullRecovery) }
+            var safeBootMode by remember { mutableStateOf(startInSafeBoot) }
             if (inFullRecovery) {
-                MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        SafeRecoveryScreen(
-                            crashSummary = if (BuildConfig.DEBUG) {
-                                StartupCrashGuard.getLastCrashSummary(applicationContext)
-                                    ?: "Startup crash detected. Launch in safe mode or restart."
-                            } else {
-                                "UniCore switched to Safe Mode after an unexpected startup interruption."
-                            },
-                            onBootWithoutAds = {
-                                StartupCrashGuard.bootWithoutAds(applicationContext)
-                                safeInitializeFirebase()
-                                inFullRecovery = false
-                            },
-                            onRetryFullBoot = {
-                                StartupCrashGuard.clearCrashStateAndResumeAds(applicationContext)
-                                safeInitializeFirebase()
-                                inFullRecovery = false
-                            }
-                        )
+                val isArabicDevice = remember {
+                    Locale.getDefault().language.startsWith("ar", ignoreCase = true)
+                }
+                val recoveryLayoutDir = if (isArabicDevice) LayoutDirection.Rtl else LayoutDirection.Ltr
+                UniCoreTheme(themeMode = AppThemeMode.DARK) {
+                    CompositionLocalProvider(LocalLayoutDirection provides recoveryLayoutDir) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MidnightVoid
+                        ) {
+                            SafeRecoveryScreen(
+                                isArabic = isArabicDevice,
+                                diagnosticCode = StartupCrashGuard.getLastDiagnosticCode(applicationContext),
+                                crashSummary = if (BuildConfig.DEBUG) {
+                                    StartupCrashGuard.getLastCrashSummary(applicationContext)
+                                        ?: "Startup interruption detected. Launch in Safe Boot or retry."
+                                } else {
+                                    StartupCrashGuard.getLastDiagnosticCode(applicationContext)
+                                        ?: "Ref: StartupError@init"
+                                },
+                                onBootSafeMode = {
+                                    StartupCrashGuard.activateSafeBoot(applicationContext)
+                                    StartupCrashGuard.recordLaunchStart(applicationContext)
+                                    safeInitializeFirebase(skipAppCheck = true)
+                                    safeBootMode = true
+                                    inFullRecovery = false
+                                },
+                                onRetryFullBoot = {
+                                    StartupCrashGuard.clearCrashStateAndResumeAds(applicationContext)
+                                    StartupCrashGuard.recordLaunchStart(applicationContext)
+                                    safeInitializeFirebase(skipAppCheck = false)
+                                    safeBootMode = false
+                                    inFullRecovery = false
+                                },
+                                onResetCacheAndRetry = {
+                                    StartupCrashGuard.resetLocalRecoveryCaches(applicationContext)
+                                    StartupCrashGuard.recordLaunchStart(applicationContext)
+                                    safeInitializeFirebase(skipAppCheck = false)
+                                    safeBootMode = false
+                                    inFullRecovery = false
+                                }
+                            )
+                        }
                     }
                 }
                 return@setContent
@@ -238,6 +269,8 @@ class MainActivity : ComponentActivity() {
                         UniCoreApp(
                             prefs = prefs,
                             prefsRepository = prefsRepository,
+                            safeBootMode = safeBootMode,
+                            onSafeBootChanged = { active -> safeBootMode = active },
                             deepLinkFlow = _deepLinkTarget.asStateFlow(),
                             onConsumeDeepLink = { _deepLinkTarget.value = null }
                         )
@@ -247,12 +280,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun safeInitializeFirebase() {
+    private fun safeInitializeFirebase(skipAppCheck: Boolean) {
         try {
+            StartupCrashGuard.recordStage(applicationContext, "firebase_init")
             if (FirebaseApp.getApps(applicationContext).isEmpty()) {
                 FirebaseApp.initializeApp(applicationContext)
             }
-            configureAppCheck(this, intent)
+            if (!skipAppCheck) {
+                StartupCrashGuard.recordStage(applicationContext, "app_check")
+                configureAppCheck(this, intent)
+            }
+            StartupCrashGuard.recordStage(applicationContext, "compose_root")
         } catch (err: Throwable) {
             if (BuildConfig.DEBUG) {
                 android.util.Log.e("MainActivity", "Safe Firebase/AppCheck setup failed", err)
@@ -300,20 +338,26 @@ fun UniCoreApp(
     prefs: UserPreferences,
     prefsRepository: UserPreferencesRepository,
     authOverride: FirebaseAuth? = null,
+    safeBootMode: Boolean = false,
+    onSafeBootChanged: (Boolean) -> Unit = {},
     deepLinkFlow: StateFlow<Pair<String, String>?> = MutableStateFlow(null),
     onConsumeDeepLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var adsSafeMode by remember {
-        mutableStateOf(StartupCrashGuard.isAdIsolationActive(context.applicationContext))
+    var adsSafeMode by remember(safeBootMode) {
+        mutableStateOf(safeBootMode || StartupCrashGuard.isAdIsolationActive(context.applicationContext))
     }
     var lastCrashSummary by remember {
         mutableStateOf(StartupCrashGuard.getLastCrashSummary(context.applicationContext))
     }
-    val adsEnabled = ENABLE_ADMOB_ON_STARTUP && !adsSafeMode
+    val adsEnabled = ENABLE_ADMOB_ON_STARTUP && !adsSafeMode && !safeBootMode
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(safeBootMode) {
+        StartupCrashGuard.recordStage(
+            context.applicationContext,
+            if (safeBootMode) "compose_safe_boot" else "compose_root"
+        )
         delay(5_000L)
         StartupCrashGuard.markHealthyLaunch(context.applicationContext)
     }
@@ -372,18 +416,21 @@ fun UniCoreApp(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (lastCrashSummary != null) {
+        if (safeBootMode || lastCrashSummary != null) {
             StartupCrashDiagnosticBanner(
+                isArabic = prefs.language == AppLanguage.ARABIC,
                 summary = lastCrashSummary.orEmpty(),
+                safeBootActive = safeBootMode,
                 adsIsolated = adsSafeMode,
                 onDismiss = {
                     StartupCrashGuard.dismissLastCrashOnly(context.applicationContext)
                     lastCrashSummary = null
                 },
-                onReEnableAds = {
+                onResumeFullMode = {
                     StartupCrashGuard.clearCrashStateAndResumeAds(context.applicationContext)
                     adsSafeMode = false
                     lastCrashSummary = null
+                    onSafeBootChanged(false)
                 }
             )
         }
@@ -391,6 +438,7 @@ fun UniCoreApp(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val user = currentUser
             if (user == null) {
+                StartupCrashGuard.recordStage(context.applicationContext, "auth_screen")
                 AuthScreen(
                     currentLanguage = prefs.language,
                     currentThemeMode = prefs.themeMode,
@@ -401,12 +449,13 @@ fun UniCoreApp(
                 )
             } else {
                 val uid = user.uid
-                key(uid) {
+                key(uid, safeBootMode) {
                     UniCoreAuthenticatedShell(
                         currentUserId = uid,
                         prefs = prefs,
                         prefsRepository = prefsRepository,
                         adsEnabled = adsEnabled,
+                        safeBootMode = safeBootMode,
                         deepLinkFlow = deepLinkFlow,
                         onConsumeDeepLink = onConsumeDeepLink,
                         onSetLanguage = setLanguage,
@@ -425,6 +474,7 @@ private fun UniCoreAuthenticatedShell(
     prefs: UserPreferences,
     prefsRepository: UserPreferencesRepository,
     adsEnabled: Boolean,
+    safeBootMode: Boolean = false,
     deepLinkFlow: StateFlow<Pair<String, String>?>,
     onConsumeDeepLink: () -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
@@ -433,6 +483,7 @@ private fun UniCoreAuthenticatedShell(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
+    StartupCrashGuard.recordStage(context.applicationContext, "authenticated_shell")
     val credentialManager = remember(context) {
         runCatching { CredentialManager.create(context) }.getOrNull()
     }
@@ -454,7 +505,7 @@ private fun UniCoreAuthenticatedShell(
     }
 
     val viewModel: UniCoreViewModel = viewModel(
-        key = currentUserId,
+        key = "${currentUserId}_$safeBootMode",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -468,7 +519,8 @@ private fun UniCoreAuthenticatedShell(
                     driveSyncRepository = GoogleDriveSyncRepository(),
                     rateLimiter = RateLimiter(app.applicationContext),
                     currentUserId = currentUserId,
-                    prefsRepository = prefsRepository
+                    prefsRepository = prefsRepository,
+                    safeBootMode = safeBootMode
                 )
             }
         }
@@ -1703,60 +1755,76 @@ private fun AccountSuspendedGate(
 
 @Composable
 private fun StartupCrashDiagnosticBanner(
+    isArabic: Boolean,
     summary: String,
+    safeBootActive: Boolean,
     adsIsolated: Boolean,
     onDismiss: () -> Unit,
-    onReEnableAds: () -> Unit
+    onResumeFullMode: () -> Unit
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        colors = CardDefaults.cardColors(
+            containerColor = if (safeBootActive) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.errorContainer
+            }
+        ),
+        border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = if (adsIsolated) "Safe Mode Active (AdMob Isolated)" else "Previous Crash Diagnostic",
+                text = when {
+                    safeBootActive && isArabic -> "الوضع الآمن نشط — تم تعطيل المهام الخلفية مؤقتاً"
+                    safeBootActive -> "Safe Mode Active — Optional background tasks paused"
+                    adsIsolated && isArabic -> "تم عزل المكونات غير الأساسية بعد مقاطعة سابقة"
+                    else -> "Previous Startup Diagnostic"
+                },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onErrorContainer
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = if (BuildConfig.DEBUG) {
-                    summary
-                } else {
-                    "UniCore detected an unexpected interruption and switched to Safe Mode."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                maxLines = 5,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (summary.isNotBlank()) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (BuildConfig.DEBUG) 5 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (BuildConfig.DEBUG) {
+                if (BuildConfig.DEBUG && summary.isNotBlank()) {
                     TextButton(
                         onClick = {
                             clipboard.setText(androidx.compose.ui.text.AnnotatedString(summary))
                         }
                     ) {
-                        Text("Copy")
+                        Text(if (isArabic) "نسخ" else "Copy")
                     }
                 }
-                if (adsIsolated) {
-                    TextButton(onClick = onReEnableAds) {
-                        Text("Retry Ads")
+                if (safeBootActive || adsIsolated) {
+                    TextButton(onClick = onResumeFullMode) {
+                        Text(if (isArabic) "الوضع الكامل" else "Full Mode")
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss) {
-                    Text("Dismiss")
+                if (!safeBootActive) {
+                    TextButton(onClick = onDismiss) {
+                        Text(if (isArabic) "إخفاء" else "Dismiss")
+                    }
                 }
             }
         }
@@ -1809,12 +1877,18 @@ private fun StartupServiceUnavailableGate(
 
 @Composable
 private fun SafeRecoveryScreen(
+    isArabic: Boolean,
+    diagnosticCode: String?,
     crashSummary: String,
-    onBootWithoutAds: () -> Unit,
-    onRetryFullBoot: () -> Unit
+    onBootSafeMode: () -> Unit,
+    onRetryFullBoot: () -> Unit,
+    onResetCacheAndRetry: () -> Unit
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-    Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+    Scaffold(
+        containerColor = MidnightVoid,
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1824,46 +1898,123 @@ private fun SafeRecoveryScreen(
         ) {
             Card(
                 modifier = Modifier.widthIn(max = 520.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = SleekDarkCard),
+                border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.55f))
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = "UniCore Safe Recovery",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(GoldGlow.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = if (isArabic) "وضع الاسترداد الآمن" else "Safe Recovery Mode",
+                                tint = GoldGlow,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isArabic) "الاسترداد الآمن — UniCore" else "UniCore Safe Recovery",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldGlow
+                        )
+                    }
                     Text(
                         text = if (BuildConfig.DEBUG) {
                             crashSummary
+                        } else if (isArabic) {
+                            "تم إيقاف التشغيل الكامل مؤقتاً بعد تعثر متكرر أثناء بدء التطبيق. يمكنك الدخول فوراً عبر التشغيل الآمن (مع تعطيل المهام الخلفية) أو إعادة المحاولة."
                         } else {
-                            "UniCore switched to Safe Mode after an unexpected startup interruption."
+                            "UniCore paused full startup after repeated launch interruptions. Use Safe Boot to open directly without background startup tasks, or retry full boot."
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (!BuildConfig.DEBUG && !diagnosticCode.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MidnightVoid.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.25f))
+                        ) {
+                            Text(
+                                text = diagnosticCode,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberSpark,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        OutlinedButton(
+                            onClick = onRetryFullBoot,
+                            border = BorderStroke(1.dp, GoldGlow.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("safe_recovery_retry_button")
+                        ) {
+                            Text(
+                                text = if (isArabic) "تشغيل كامل" else "Retry Full",
+                                color = GoldGlow,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = onBootSafeMode,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("safe_recovery_safe_boot_button")
+                        ) {
+                            Text(
+                                text = if (isArabic) "التشغيل الآمن" else "Safe Boot",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onResetCacheAndRetry,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("safe_recovery_clear_cache_button")
+                        ) {
+                            Text(
+                                text = if (isArabic) "مسح الكاش وإعادة المحاولة" else "Clear Cache & Retry",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (BuildConfig.DEBUG) {
                             TextButton(
                                 onClick = {
                                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(crashSummary))
-                                }
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Text("Copy")
+                                Text(if (isArabic) "نسخ الخطأ" else "Copy")
                             }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onRetryFullBoot) {
-                            Text("Retry Full")
-                        }
-                        Button(onClick = onBootWithoutAds) {
-                            Text("Safe Boot")
                         }
                     }
                 }
