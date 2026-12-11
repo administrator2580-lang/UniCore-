@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Xml
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
@@ -15,19 +15,28 @@ import com.example.data.model.RenewableEnergyTimetablePreset
 import com.example.data.model.ScheduleItemType
 import com.example.data.model.ScheduleTimetable
 import com.example.data.model.TimetableSlot
+import com.example.security.UserValidationException
 import org.json.JSONArray
 import org.json.JSONObject
-import org.xmlpull.v1.XmlPullParser
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
+import javax.xml.parsers.SAXParser
+import javax.xml.parsers.SAXParserFactory
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.math.BigDecimal
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -38,6 +47,12 @@ data class ImportedRosterRow(
     val departmentName: String?,
     val academicYear: String?,
     val sectionName: String?
+)
+
+data class RosterParseResult(
+    val rows: List<ImportedRosterRow>,
+    val rejectedCorruptedRows: Int,
+    val headerDetected: Boolean
 )
 
 data class ImportedScheduleRow(
@@ -150,154 +165,281 @@ object XlsxHelper {
         return buildScheduleImportCandidates(rawUrl).firstOrNull().orEmpty()
     }
 
+    private const val MAX_SPREADSHEET_BYTES = 15 * 1024 * 1024
+
     fun readSpreadsheetRows(context: Context, uri: Uri): List<List<String>> {
         val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
-        val pathHint = uri.lastPathSegment.orEmpty().lowercase(Locale.ROOT)
+        val displayName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull().orEmpty().lowercase(Locale.ROOT)
+        val pathHint = displayName.ifBlank { uri.lastPathSegment.orEmpty().lowercase(Locale.ROOT) }
+        val combinedHint = listOf(mime, pathHint).filter { it.isNotBlank() }.joinToString("|")
         return context.contentResolver.openInputStream(uri)?.use { stream ->
-            readSpreadsheetStream(stream, mime.ifBlank { pathHint })
-        } ?: emptyList()
+            readSpreadsheetStream(stream, combinedHint)
+        } ?: throw UserValidationException("تعذر فتح الملف المختار.")
     }
 
     fun readSpreadsheetStream(input: InputStream, hint: String): List<List<String>> {
         val bytes = BufferedInputStream(input).readBytes()
-        if (bytes.isEmpty()) return emptyList()
+        if (bytes.isEmpty()) {
+            throw UserValidationException("الملف المختار فارغ.")
+        }
+        if (bytes.size > MAX_SPREADSHEET_BYTES) {
+            throw UserValidationException("حجم الملف كبير جداً (الحد الأقصى 15 ميجابايت).")
+        }
+
         val isZipMagic = bytes.size >= 4 &&
             bytes[0] == 0x50.toByte() &&
-            bytes[1] == 0x4B.toByte()
-        return if (isZipMagic || hint.contains("spreadsheetml") || hint.endsWith(".xlsx")) {
-            parseXlsxBytes(bytes)
-        } else {
-            parseCsvBytes(bytes)
+            bytes[1] == 0x4B.toByte() &&
+            (bytes[2] == 0x03.toByte() || bytes[2] == 0x05.toByte() || bytes[2] == 0x07.toByte())
+        val isLegacyOle2Xls = bytes.size >= 8 &&
+            bytes[0] == 0xD0.toByte() &&
+            bytes[1] == 0xCF.toByte() &&
+            bytes[2] == 0x11.toByte() &&
+            bytes[3] == 0xE0.toByte() &&
+            bytes[4] == 0xA1.toByte() &&
+            bytes[5] == 0xB1.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0xE1.toByte()
+
+        if (isLegacyOle2Xls || (hint.endsWith(".xls") && !isZipMagic)) {
+            throw UserValidationException(
+                "صيغة Excel القديمة (.xls) أو الملف المحمي بكلمة مرور غير مدعومة. افتح الملف في Excel أو Google Sheets واحفظه بصيغة (.xlsx) أو (CSV UTF-8)."
+            )
         }
+
+        if (isBinaryNonSpreadsheetMagic(bytes)) {
+            throw UserValidationException(
+                "نوع الملف غير متوافق مع جداول البيانات. يرجى اختيار ملف Excel (.xlsx) أو CSV صالح."
+            )
+        }
+
+        val lowerHint = hint.lowercase(Locale.ROOT)
+        val expectsXlsx = lowerHint.contains("spreadsheetml") || lowerHint.endsWith(".xlsx")
+        return when {
+            isZipMagic -> parseXlsxBytes(bytes)
+            expectsXlsx -> {
+                val headText = bytes.copyOfRange(0, minOf(256, bytes.size)).toString(Charsets.UTF_8).trimStart()
+                if (headText.startsWith("<!doctype", ignoreCase = true) ||
+                    headText.startsWith("<html", ignoreCase = true)
+                ) {
+                    throw UserValidationException(
+                        "الملف عبارة عن صفحة ويب (HTML) وليس جدول Excel (.xlsx) حقيقي."
+                    )
+                }
+                throw UserValidationException(
+                    "ملف .xlsx تالف أو غير صالح. أعد حفظه من Excel بصيغة Excel Workbook (.xlsx) أو CSV UTF-8."
+                )
+            }
+            else -> parseCsvBytes(bytes)
+        }
+    }
+
+    private fun isBinaryNonSpreadsheetMagic(bytes: ByteArray): Boolean {
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x25.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x44.toByte() && bytes[3] == 0x46.toByte()
+        ) return true // %PDF
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) return true // PNG
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        ) return true // JPEG
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x61.toByte() &&
+            bytes[2] == 0x72.toByte() && bytes[3] == 0x21.toByte()
+        ) return true // RAR
+        if (bytes.size >= 6 &&
+            bytes[0] == 0x37.toByte() && bytes[1] == 0x7A.toByte() &&
+            bytes[2] == 0xBC.toByte() && bytes[3] == 0xAF.toByte()
+        ) return true // 7z
+        if (bytes.size >= 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()) return true // GZIP
+        return false
+    }
+
+    private fun createSaxParser(): SAXParser {
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = false
+            isValidating = false
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+        }
+        return factory.newSAXParser()
     }
 
     private fun parseXlsxBytes(bytes: ByteArray): List<List<String>> {
         val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val lower = entry.name.lowercase(Locale.ROOT)
-                    if (lower == "xl/sharedstrings.xml" || lower.startsWith("xl/worksheets/sheet")) {
-                        entries[lower] = zis.readBytes()
+        try {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val lower = entry.name.lowercase(Locale.ROOT)
+                        if (lower == "xl/sharedstrings.xml" || lower.startsWith("xl/worksheets/sheet")) {
+                            entries[lower] = zis.readBytes()
+                        }
                     }
+                    entry = zis.nextEntry
                 }
-                entry = zis.nextEntry
             }
+        } catch (e: ZipException) {
+            throw UserValidationException("ملف Excel (.xlsx) تالف أو مضغوط بشكل غير قياسي.")
+        } catch (e: Exception) {
+            throw UserValidationException("تعذر فتح ملف Excel (.xlsx). أعد تصديره بصيغة .xlsx أو CSV UTF-8.")
         }
-        val sharedStrings = entries["xl/sharedstrings.xml"]?.let { parseSharedStrings(it) }.orEmpty()
         val sheetBytes = entries["xl/worksheets/sheet1.xml"]
             ?: entries.entries.sortedBy { it.key }.firstOrNull { it.key.startsWith("xl/worksheets/sheet") }?.value
-            ?: return emptyList()
+            ?: throw UserValidationException("الملف المختار ليس جدول Excel (.xlsx) صالحاً.")
+        val sharedStrings = entries["xl/sharedstrings.xml"]?.let { parseSharedStrings(it) }.orEmpty()
         return parseWorksheetXml(sheetBytes, sharedStrings)
     }
 
     private fun parseSharedStrings(bytes: ByteArray): List<String> {
         val list = mutableListOf<String>()
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
-        var inSi = false
-        var inT = false
-        var current = StringBuilder()
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    when (parser.name) {
-                        "si" -> {
-                            inSi = true
-                            current = StringBuilder()
-                        }
-                        "t" -> if (inSi) inT = true
+        val handler = object : DefaultHandler() {
+            var inSi = false
+            var inT = false
+            var inRPh = false
+            var current = StringBuilder()
+
+            override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+                val tag = (qName?.takeIf { it.isNotEmpty() } ?: localName.orEmpty()).substringAfter(':')
+                when (tag) {
+                    "si" -> {
+                        inSi = true
+                        current = StringBuilder()
                     }
+                    "rPh" -> inRPh = true
+                    "t" -> if (inSi && !inRPh) inT = true
                 }
-                XmlPullParser.TEXT -> {
-                    if (inSi && inT) current.append(parser.text ?: "")
+            }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if (inSi && inT && !inRPh) {
+                    current.append(ch, start, length)
                 }
-                XmlPullParser.END_TAG -> {
-                    when (parser.name) {
-                        "t" -> inT = false
-                        "si" -> {
-                            list.add(current.toString())
-                            inSi = false
-                        }
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String?) {
+                val tag = (qName?.takeIf { it.isNotEmpty() } ?: localName.orEmpty()).substringAfter(':')
+                when (tag) {
+                    "t" -> inT = false
+                    "rPh" -> inRPh = false
+                    "si" -> {
+                        list.add(current.toString())
+                        inSi = false
                     }
                 }
             }
-            event = parser.next()
+        }
+        try {
+            createSaxParser().parse(ByteArrayInputStream(bytes), handler)
+        } catch (_: Exception) {
+            throw UserValidationException("ملف Excel (.xlsx) يحتوي على نصوص XML تالفة (sharedStrings).")
         }
         return list
     }
 
     private fun parseWorksheetXml(bytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
         val rows = mutableListOf<List<String>>()
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+        val handler = object : DefaultHandler() {
+            var currentRow: MutableMap<Int, String>? = null
+            var currentColIdx = 0
+            var currentCellType = ""
+            var inV = false
+            var inT = false
+            var inF = false
+            var cellText = StringBuilder()
 
-        var currentRow: MutableMap<Int, String>? = null
-        var currentColIdx = 0
-        var currentCellType = ""
-        var inV = false
-        var inT = false
-        var cellText = StringBuilder()
-
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    when (parser.name) {
-                        "row" -> {
-                            currentRow = sortedMapOf()
-                            currentColIdx = 0
-                        }
-                        "c" -> {
-                            val ref = parser.getAttributeValue(null, "r")
-                            currentColIdx = if (!ref.isNullOrBlank()) colLettersToIndex(ref) else currentColIdx
-                            currentCellType = parser.getAttributeValue(null, "t").orEmpty()
-                            cellText = StringBuilder()
-                        }
-                        "v" -> inV = true
-                        "t" -> inT = true
+            override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+                val tag = (qName?.takeIf { it.isNotEmpty() } ?: localName.orEmpty()).substringAfter(':')
+                when (tag) {
+                    "row" -> {
+                        currentRow = sortedMapOf()
+                        currentColIdx = 0
                     }
+                    "c" -> {
+                        val ref = attributes?.getValue("r")
+                        currentColIdx = if (!ref.isNullOrBlank()) colLettersToIndex(ref) else currentColIdx
+                        currentCellType = attributes?.getValue("t").orEmpty()
+                        cellText = StringBuilder()
+                    }
+                    "f" -> inF = true
+                    "v" -> if (!inF) inV = true
+                    "t" -> if (!inF) inT = true
                 }
-                XmlPullParser.TEXT -> {
-                    if (inV || inT) cellText.append(parser.text ?: "")
+            }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                if ((inV || inT) && !inF) {
+                    cellText.append(ch, start, length)
                 }
-                XmlPullParser.END_TAG -> {
-                    when (parser.name) {
-                        "v" -> inV = false
-                        "t" -> inT = false
-                        "c" -> {
-                            val raw = cellText.toString().trim()
-                            val resolved = when (currentCellType) {
-                                "s" -> raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: ""
-                                "b" -> if (raw == "1") "TRUE" else "FALSE"
-                                else -> raw
-                            }
-                            if (resolved.isNotBlank()) {
-                                currentRow?.put(currentColIdx, resolved.trim())
-                            }
-                            currentColIdx++
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String?) {
+                val tag = (qName?.takeIf { it.isNotEmpty() } ?: localName.orEmpty()).substringAfter(':')
+                when (tag) {
+                    "f" -> inF = false
+                    "v" -> inV = false
+                    "t" -> inT = false
+                    "c" -> {
+                        val raw = cellText.toString().trim()
+                        val resolved = resolveWorksheetCellValue(raw, currentCellType, sharedStrings)
+                        if (resolved.isNotBlank()) {
+                            currentRow?.put(currentColIdx, resolved.trim())
                         }
-                        "row" -> {
-                            val map = currentRow
-                            if (map != null && map.isNotEmpty()) {
-                                val maxCol = map.keys.maxOrNull() ?: 0
-                                val list = (0..maxCol).map { map[it].orEmpty() }
-                                if (list.any { it.isNotBlank() }) {
-                                    rows.add(list)
-                                }
+                        currentColIdx++
+                    }
+                    "row" -> {
+                        val map = currentRow
+                        if (map != null && map.isNotEmpty()) {
+                            val maxCol = map.keys.maxOrNull() ?: 0
+                            val list = (0..maxCol).map { map[it].orEmpty() }
+                            if (list.any { it.isNotBlank() }) {
+                                rows.add(list)
                             }
-                            currentRow = null
                         }
+                        currentRow = null
                     }
                 }
             }
-            event = parser.next()
+        }
+        try {
+            createSaxParser().parse(ByteArrayInputStream(bytes), handler)
+        } catch (_: Exception) {
+            throw UserValidationException("ملف Excel (.xlsx) يحتوي على ورقة عمل تالفة أو غير صالحة.")
         }
         return rows
+    }
+
+    private fun resolveWorksheetCellValue(
+        raw: String,
+        cellType: String,
+        sharedStrings: List<String>
+    ): String {
+        return when (cellType) {
+            "s" -> raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: ""
+            "b" -> if (raw == "1") "TRUE" else "FALSE"
+            "inlineStr", "str", "e" -> raw
+            else -> {
+                if (Regex("^-?\\d+\\.0+$").matches(raw)) {
+                    raw.substringBefore('.')
+                } else if (Regex("^-?\\d+(?:\\.\\d+)?[eE][+-]?\\d+$").matches(raw)) {
+                    runCatching {
+                        val bd = BigDecimal(raw).stripTrailingZeros()
+                        if (bd.scale() <= 0) bd.toPlainString() else raw
+                    }.getOrDefault(raw)
+                } else {
+                    raw
+                }
+            }
+        }
     }
 
     private fun colLettersToIndex(cellRef: String): Int {
@@ -314,11 +456,173 @@ object XlsxHelper {
         return (idx - 1).coerceAtLeast(0)
     }
 
+    private fun decodeStrictCharset(bytes: ByteArray, offset: Int, charset: Charset): String? {
+        return try {
+            val decoder = charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeCsvBytesSafely(bytes: ByteArray): String {
+        // 1. BOM detection
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) {
+            val text = decodeStrictCharset(bytes, 3, Charsets.UTF_8)
+                ?: throw UserValidationException(
+                    "ملف CSV يحتوي على بايتات UTF-8 تالفة. أعد حفظه بصيغة Excel (.xlsx) أو CSV UTF-8."
+                )
+            validateDecodedCsvText(text)
+            return text
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            val text = decodeStrictCharset(bytes, 2, Charsets.UTF_16LE)
+                ?: throw UserValidationException("ملف CSV بترميز UTF-16LE تالف. أعد حفظه بصيغة (.xlsx) أو CSV UTF-8.")
+            validateDecodedCsvText(text)
+            return text
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            val text = decodeStrictCharset(bytes, 2, Charsets.UTF_16BE)
+                ?: throw UserValidationException("ملف CSV بترميز UTF-16BE تالف. أعد حفظه بصيغة (.xlsx) أو CSV UTF-8.")
+            validateDecodedCsvText(text)
+            return text
+        }
+
+        // 2. Check NUL bytes without BOM (detect UTF-16 without BOM vs binary file)
+        val probeLen = minOf(bytes.size, 4096)
+        var evenNuls = 0
+        var oddNuls = 0
+        for (idx in 0 until probeLen) {
+            if (bytes[idx] == 0.toByte()) {
+                if (idx % 2 == 0) evenNuls++ else oddNuls++
+            }
+        }
+        if (evenNuls > 0 || oddNuls > 0) {
+            val utf16NoBom = when {
+                oddNuls >= 3 && evenNuls == 0 && bytes.size % 2 == 0 ->
+                    decodeStrictCharset(bytes, 0, Charsets.UTF_16LE)
+                evenNuls >= 3 && oddNuls == 0 && bytes.size % 2 == 0 ->
+                    decodeStrictCharset(bytes, 0, Charsets.UTF_16BE)
+                else -> null
+            }
+            if (utf16NoBom != null && !containsControlCharsOrReplacement(utf16NoBom)) {
+                validateDecodedCsvText(utf16NoBom)
+                return utf16NoBom
+            }
+            throw UserValidationException(
+                "الملف المختار يحتوي على بيانات ثنائية غير نصية ولا يصلح كملف CSV. استخدم ملف Excel (.xlsx) أو CSV UTF-8."
+            )
+        }
+
+        // 3. Strict UTF-8 first
+        val utf8Text = decodeStrictCharset(bytes, 0, Charsets.UTF_8)
+        if (utf8Text != null) {
+            validateDecodedCsvText(utf8Text)
+            return utf8Text
+        }
+
+        // 4. Fallback for Arabic Windows Excel CSV (Windows-1256 / CP1256)
+        val cp1256 = runCatching { Charset.forName("windows-1256") }.getOrNull()
+        if (cp1256 != null) {
+            val winText = decodeStrictCharset(bytes, 0, cp1256)
+            if (winText != null &&
+                !containsControlCharsOrReplacement(winText) &&
+                looksLikeArabicOrAsciiCsv(winText)
+            ) {
+                validateDecodedCsvText(winText)
+                return winText
+            }
+        }
+
+        throw UserValidationException(
+            "ترميز الملف غير مدعوم أو الملف تالف (ليس UTF-8). افتح الملف في Excel واحفظه بصيغة Excel (.xlsx) أو CSV UTF-8 ثم أعد المحاولة."
+        )
+    }
+
+    private fun containsControlCharsOrReplacement(text: String): Boolean {
+        for (ch in text) {
+            if (ch == '\uFFFD') return true
+            val code = ch.code
+            if (code in 0x00..0x08 || code in 0x0E..0x1F || code == 0x7F || code in 0x80..0x9F) {
+                return true
+            }
+            if (code in 0xE000..0xF8FF) return true
+        }
+        return false
+    }
+
+    private fun looksLikeArabicOrAsciiCsv(text: String): Boolean {
+        val sample = text.take(4096)
+        if (!sample.contains(',') && !sample.contains(';') && !sample.contains('\t')) return false
+        var readable = 0
+        var weird = 0
+        for (ch in sample) {
+            if (ch.isWhitespace() || ch in ",;.\"-_/:()0123456789") {
+                readable++
+            } else if (ch in '\u0600'..'\u06FF' || ch in 'A'..'Z' || ch in 'a'..'z') {
+                readable++
+            } else {
+                weird++
+            }
+        }
+        return readable > 0 && weird * 5 <= readable
+    }
+
+    private fun validateDecodedCsvText(text: String) {
+        if (text.contains('\uFFFD')) {
+            throw UserValidationException(
+                "يحتوي الملف على رموز تالفة () نتيجة ترميز غير مدعوم. أعد حفظ الجدول من Excel بصيغة (.xlsx) أو (CSV UTF-8)."
+            )
+        }
+        if (containsControlCharsOrReplacement(text)) {
+            throw UserValidationException(
+                "الملف يحتوي على رموز تحكم تالفة أو بيانات غير نصية. احفظ الجدول بصيغة Excel (.xlsx) أو CSV UTF-8."
+            )
+        }
+        if (looksLikeLatin1Utf8Mojibake(text)) {
+            throw UserValidationException(
+                "نص الملف مشوه بسبب خطأ في الترميز. افتح الملف في Excel واحفظه بصيغة Excel (.xlsx) أو CSV UTF-8."
+            )
+        }
+    }
+
+    private fun looksLikeLatin1Utf8Mojibake(raw: String): Boolean {
+        val sample = raw.take(4096)
+        val mojibakePairs = Regex("[ØÙÚÛÃÂÐ][\u0080-\u00FF£©±«»§¶¤¦]")
+        return mojibakePairs.findAll(sample).take(3).count() >= 2
+    }
+
+    private fun detectCsvDelimiter(text: String): Char {
+        val sampleLines = text.lineSequence().filter { it.isNotBlank() }.take(5).toList()
+        var commas = 0
+        var semicolons = 0
+        var tabs = 0
+        for (line in sampleLines) {
+            var inQuotes = false
+            for (ch in line) {
+                when (ch) {
+                    '"' -> inQuotes = !inQuotes
+                    ',' -> if (!inQuotes) commas++
+                    ';' -> if (!inQuotes) semicolons++
+                    '\t' -> if (!inQuotes) tabs++
+                }
+            }
+        }
+        return when {
+            tabs > commas && tabs > semicolons -> '\t'
+            semicolons > commas -> ';'
+            else -> ','
+        }
+    }
+
     private fun parseCsvBytes(bytes: ByteArray): List<List<String>> {
-        var text = bytes.toString(Charsets.UTF_8)
+        var text = decodeCsvBytesSafely(bytes)
         if (text.startsWith("\uFEFF")) text = text.substring(1)
-        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-        val delimiter = if (firstLine.count { it == ';' } > firstLine.count { it == ',' }) ';' else ','
+        val delimiter = detectCsvDelimiter(text)
 
         val rows = mutableListOf<List<String>>()
         var row = mutableListOf<String>()
@@ -362,46 +666,265 @@ object XlsxHelper {
         return rows
     }
 
-    fun parseRosterRows(rawRows: List<List<String>>): List<ImportedRosterRow> {
-        if (rawRows.isEmpty()) return emptyList()
-        val header = rawRows.first().map { ArabicNormalizer.normalizeArabicName(it) }
-        fun findCol(vararg aliases: String): Int {
-            return header.indexOfFirst { col -> aliases.any { alias -> col == alias || col.contains(alias) } }
-        }
-        val codeIdx = findCol("كود", "studentcode", "code", "الرقم الجامعي", "id")
-        val nameIdx = findCol("اسم الطالب", "الاسم", "studentname", "name")
-        val deptIdx = findCol("القسم", "التخصص", "department", "dept")
-        val yearIdx = findCol("الفرقة", "الفرقه", "السنة", "السنه", "year", "academicyear")
-        val secIdx = findCol("السكشن", "الشعبة", "الشعبه", "section")
+    private fun stripInvisibleMarks(raw: String): String {
+        val stripped = raw
+            .replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\u2066-\\u2069\\uFEFF]"), "")
+            .replace('\u00A0', ' ')
+        return Regex("\\s+").replace(stripped, " ").trim()
+    }
 
-        val hasHeader = codeIdx >= 0 || nameIdx >= 0
-        val startIndex = if (hasHeader) 1 else 0
+    fun isCorruptedOrGarbledText(raw: String): Boolean {
+        if (raw.isEmpty()) return false
+        if (containsControlCharsOrReplacement(raw)) return true
+        val lower = raw.lowercase(Locale.ROOT)
+        if (lower.contains("<?xml") ||
+            lower.contains("<worksheet") ||
+            lower.contains("<sheetdata") ||
+            lower.contains("[content_types]") ||
+            lower.contains("xl/worksheets") ||
+            Regex("</?[a-z]{1,12}\\b[^>]*>").containsMatchIn(lower)
+        ) {
+            return true
+        }
+        if (Regex("[ØÙÚÛÃÂÐ][\u0080-\u00FF£©±«»§¶¤¦]").containsMatchIn(raw)) {
+            return true
+        }
+        return false
+    }
+
+    private fun isValidArabicOrEnglishLetter(ch: Char): Boolean {
+        return ch in '\u0621'..'\u064A' ||
+            ch in '\u0671'..'\u06D3' ||
+            ch in 'A'..'Z' ||
+            ch in 'a'..'z'
+    }
+
+    private fun isAllowedNameChar(ch: Char): Boolean {
+        return isValidArabicOrEnglishLetter(ch) ||
+            ch in '\u064B'..'\u065F' || ch == '\u0670' || ch == '\u0640' ||
+            ch in '0'..'9' || ch in '\u0660'..'\u0669' || ch in '\u06F0'..'\u06F9' ||
+            ch == ' ' || ch in ".-'’()/"
+    }
+
+    private fun isAllowedRosterMetadataChar(ch: Char): Boolean {
+        return isAllowedNameChar(ch) || ch in "_&,:+[]"
+    }
+
+    fun cleanAndValidateStudentCode(rawCode: String): String? {
+        val cleaned = stripInvisibleMarks(rawCode)
+        if (cleaned.isBlank() || isCorruptedOrGarbledText(cleaned)) return null
+        val allowedCodeInput = cleaned.all { ch ->
+            ch in 'A'..'Z' || ch in 'a'..'z' ||
+                ch in '0'..'9' || ch in '٠'..'٩' || ch in '۰'..'۹' ||
+                ch in "-_/#. "
+        }
+        if (!allowedCodeInput) return null
+        val normalized = ArabicNormalizer.normalizeStudentCode(cleaned)
+        if (normalized.length < 2 || normalized.length > 40) return null
+        if (!normalized.any { it.isLetterOrDigit() }) return null
+        if (normalized in setOf("XML", "UTF-8", "UTF8", "NULL", "TRUE", "FALSE", "PK")) return null
+        return normalized
+    }
+
+    fun cleanAndValidateStudentName(rawName: String): String? {
+        val cleaned = stripInvisibleMarks(rawName)
+        if (cleaned.length < 2 || isCorruptedOrGarbledText(cleaned)) return null
+        if (!cleaned.all { isAllowedNameChar(it) }) return null
+        val letterCount = cleaned.count { isValidArabicOrEnglishLetter(it) }
+        if (letterCount < 2) return null
+        val norm = ArabicNormalizer.normalizeArabicName(cleaned)
+        if (norm.length < 2) return null
+        return cleaned.take(80)
+    }
+
+    fun cleanAndValidateRosterMetadataField(rawField: String?, maxLen: Int): Pair<String?, Boolean> {
+        if (rawField.isNullOrBlank()) return null to false
+        val cleaned = stripInvisibleMarks(rawField)
+        if (cleaned.isBlank()) return null to false
+        if (isCorruptedOrGarbledText(cleaned)) return null to true
+        if (!cleaned.all { isAllowedRosterMetadataChar(it) }) return null to true
+        val alnumCount = cleaned.count { isValidArabicOrEnglishLetter(it) || it.isDigit() }
+        if (alnumCount == 0) return null to true
+        return cleaned.take(maxLen) to false
+    }
+
+    private fun findRosterHeaderRowIndex(rawRows: List<List<String>>): Int {
+        val scanLimit = minOf(6, rawRows.size)
+        for (idx in 0 until scanLimit) {
+            val cols = rawRows[idx].map { ArabicNormalizer.normalizeArabicName(stripInvisibleMarks(it)) }
+            val hasCode = cols.any { col ->
+                col == "كود" || col == "code" || col == "id" ||
+                    col.contains("كود الطالب") || col.contains("الرقم الجامعي") ||
+                    col.contains("studentcode") || col.contains("student code") || col.contains("student id")
+            }
+            val hasName = cols.any { col ->
+                col == "الاسم" || col == "name" ||
+                    col.contains("اسم الطالب") || col.contains("الاسم الكامل") ||
+                    col.contains("studentname") || col.contains("student name") || col.contains("full name")
+            }
+            val hasSec = cols.any { col ->
+                col.contains("السكشن") || col.contains("السيكشن") || col.contains("الشعبه") || col.contains("section")
+            }
+            val hasDept = cols.any { col ->
+                col.contains("القسم") || col.contains("التخصص") || col.contains("department")
+            }
+            val score = listOf(hasCode, hasName, hasSec, hasDept).count { it }
+            if (hasCode && hasName) return idx
+            if (score >= 2) return idx
+        }
+        return -1
+    }
+
+    fun parseRosterRowsDetailed(rawRows: List<List<String>>): RosterParseResult {
+        if (rawRows.isEmpty()) {
+            return RosterParseResult(rows = emptyList(), rejectedCorruptedRows = 0, headerDetected = false)
+        }
+        val headerRowIdx = findRosterHeaderRowIndex(rawRows)
+        val hasHeader = headerRowIdx >= 0
+        val header = if (hasHeader) {
+            rawRows[headerRowIdx].map { ArabicNormalizer.normalizeArabicName(stripInvisibleMarks(it)) }
+        } else {
+            emptyList()
+        }
+
+        fun findCol(excluded: Set<Int>, exactAliases: List<String>, containsAliases: List<String>): Int {
+            val exact = header.indices.firstOrNull { i ->
+                i !in excluded && exactAliases.any { alias -> header[i] == alias }
+            }
+            if (exact != null) return exact
+            return header.indices.firstOrNull { i ->
+                i !in excluded && containsAliases.any { alias -> header[i].contains(alias) }
+            } ?: -1
+        }
+
+        val used = mutableSetOf<Int>()
+        val codeIdx = if (hasHeader) {
+            findCol(
+                used,
+                exactAliases = listOf("كود الطالب", "الكود", "كود", "الرقم الجامعي", "studentcode", "student code", "student id", "code", "id"),
+                containsAliases = listOf("كود الطالب", "الرقم الجامعي", "studentcode", "student code", "student id", "كود", "code")
+            ).also { if (it >= 0) used.add(it) }
+        } else -1
+        val nameIdx = if (hasHeader) {
+            findCol(
+                used,
+                exactAliases = listOf("اسم الطالب", "الاسم الكامل", "الاسم", "studentname", "student name", "full name", "name"),
+                containsAliases = listOf("اسم الطالب", "الاسم الكامل", "studentname", "student name", "full name", "الاسم", "name")
+            ).also { if (it >= 0) used.add(it) }
+        } else -1
+        val secIdx = if (hasHeader) {
+            findCol(
+                used,
+                exactAliases = listOf("السكشن", "السيكشن", "الشعبه", "section", "sec"),
+                containsAliases = listOf("السكشن", "السيكشن", "الشعبه", "section")
+            ).also { if (it >= 0) used.add(it) }
+        } else -1
+        val deptIdx = if (hasHeader) {
+            findCol(
+                used,
+                exactAliases = listOf("القسم", "التخصص", "department", "dept"),
+                containsAliases = listOf("القسم", "التخصص", "department", "dept")
+            ).also { if (it >= 0) used.add(it) }
+        } else -1
+        val yearIdx = if (hasHeader) {
+            findCol(
+                used,
+                exactAliases = listOf("الفرقه", "السنه", "academicyear", "academic year", "year"),
+                containsAliases = listOf("الفرقه", "السنه", "academicyear", "academic year", "year")
+            ).also { if (it >= 0) used.add(it) }
+        } else -1
+
+        val startIndex = if (hasHeader) headerRowIdx + 1 else 0
         val effCodeIdx = if (codeIdx >= 0) codeIdx else 0
-        val effNameIdx = if (nameIdx >= 0) nameIdx else 1
-        val effDeptIdx = if (deptIdx >= 0) deptIdx else if (hasHeader) -1 else 2
-        val effYearIdx = if (yearIdx >= 0) yearIdx else if (hasHeader) -1 else 3
-        val effSecIdx = if (secIdx >= 0) secIdx else if (hasHeader) -1 else 4
+        val effNameIdx = if (nameIdx >= 0) nameIdx else if (effCodeIdx == 0) 1 else 0
 
         val out = mutableListOf<ImportedRosterRow>()
+        var rejectedCorrupted = 0
         for (i in startIndex until rawRows.size) {
             val r = rawRows[i]
+            if (r.all { it.isBlank() }) continue
+
             val rawCode = r.getOrNull(effCodeIdx).orEmpty()
-            val rawName = r.getOrNull(effNameIdx).orEmpty().trim()
-            val cleanCode = ArabicNormalizer.normalizeStudentCode(rawCode)
-            val normName = ArabicNormalizer.normalizeArabicName(rawName)
-            if (cleanCode.length < 2 || normName.length < 2) continue
+            val rawName = r.getOrNull(effNameIdx).orEmpty()
+
+            if (r.any { isCorruptedOrGarbledText(it) }) {
+                rejectedCorrupted++
+                continue
+            }
+
+            val cleanCode = cleanAndValidateStudentCode(rawCode)
+            val cleanName = cleanAndValidateStudentName(rawName)
+            if (cleanCode == null || cleanName == null) {
+                if (rawCode.isNotBlank() || rawName.isNotBlank()) {
+                    rejectedCorrupted++
+                }
+                continue
+            }
+
+            val effDeptIdx: Int
+            val effYearIdx: Int
+            val effSecIdx: Int
+            if (hasHeader) {
+                effDeptIdx = deptIdx
+                effYearIdx = yearIdx
+                effSecIdx = secIdx
+            } else if (r.size == 3) {
+                val thirdNorm = ArabicNormalizer.normalizeArabicName(r[2])
+                val thirdLooksLikeSec = thirdNorm.contains("سكشن") ||
+                    thirdNorm.contains("سيكشن") ||
+                    thirdNorm.contains("sec") ||
+                    Regex("^\\d{1,2}$").matches(thirdNorm)
+                if (thirdLooksLikeSec) {
+                    effDeptIdx = -1
+                    effYearIdx = -1
+                    effSecIdx = 2
+                } else {
+                    effDeptIdx = 2
+                    effYearIdx = -1
+                    effSecIdx = -1
+                }
+            } else {
+                effDeptIdx = 2
+                effYearIdx = 3
+                effSecIdx = 4
+            }
+
+            val (deptClean, deptCorrupt) = if (effDeptIdx >= 0) {
+                cleanAndValidateRosterMetadataField(r.getOrNull(effDeptIdx), 80)
+            } else null to false
+            val (yearClean, yearCorrupt) = if (effYearIdx >= 0) {
+                cleanAndValidateRosterMetadataField(r.getOrNull(effYearIdx), 40)
+            } else null to false
+            val (secClean, secCorrupt) = if (effSecIdx >= 0) {
+                cleanAndValidateRosterMetadataField(r.getOrNull(effSecIdx), 40)
+            } else null to false
+
+            if (deptCorrupt || yearCorrupt || secCorrupt) {
+                rejectedCorrupted++
+                continue
+            }
+
+            val normName = ArabicNormalizer.normalizeArabicName(cleanName).take(80)
             out.add(
                 ImportedRosterRow(
                     studentCode = cleanCode,
-                    studentName = rawName.take(80),
-                    normalizedName = normName.take(80),
-                    departmentName = effDeptIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(80) },
-                    academicYear = effYearIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(40) },
-                    sectionName = effSecIdx.takeIf { it >= 0 }?.let { r.getOrNull(it)?.trim()?.takeIf { s -> s.isNotBlank() }?.take(40) }
+                    studentName = cleanName,
+                    normalizedName = normName,
+                    departmentName = deptClean,
+                    academicYear = yearClean,
+                    sectionName = secClean
                 )
             )
         }
-        return out.distinctBy { it.studentCode }
+        return RosterParseResult(
+            rows = out.distinctBy { it.studentCode },
+            rejectedCorruptedRows = rejectedCorrupted,
+            headerDetected = hasHeader
+        )
+    }
+
+    fun parseRosterRows(rawRows: List<List<String>>): List<ImportedRosterRow> {
+        return parseRosterRowsDetailed(rawRows).rows
     }
 
     private fun findScheduleHeaderRowIndex(rawRows: List<List<String>>): Int {

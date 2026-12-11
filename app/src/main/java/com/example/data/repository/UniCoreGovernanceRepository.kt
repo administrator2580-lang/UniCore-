@@ -28,6 +28,7 @@ import com.example.security.ProfanityFilter
 import com.example.security.UserValidationException
 import com.example.util.ArabicNormalizer
 import com.example.util.ImportedRosterRow
+import com.example.util.XlsxHelper
 import kotlinx.coroutines.flow.combine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -1877,17 +1878,23 @@ class UniCoreGovernanceRepository(
         academicYear: String? = null,
         sectionName: String? = null
     ): Result<Unit> {
-        val code = ArabicNormalizer.normalizeStudentCode(rawStudentCode)
-        if (code.length < 2 || code.length > 40) {
-            return Result.failure(UserValidationException("كود الطالب يجب أن يتكون من حرفين أو رقمين على الأقل."))
-        }
-        val cleanName = when (val r = InputValidator.validateBoundedText(rawStudentName, "Student Name", 2, 80)) {
+        val code = XlsxHelper.cleanAndValidateStudentCode(rawStudentCode)
+            ?: return Result.failure(UserValidationException("كود الطالب غير صالح أو يحتوي على رموز تالفة."))
+        val boundedName = when (val r = InputValidator.validateBoundedText(rawStudentName, "Student Name", 2, 80)) {
             is InputValidator.ValidationResult.Valid -> r.value
             is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
         }
+        val cleanName = XlsxHelper.cleanAndValidateStudentName(boundedName)
+            ?: return Result.failure(UserValidationException("أدخل اسم طالب صحيح بدون رموز تالفة أو أحرف غير صالحة."))
         val normName = ArabicNormalizer.normalizeArabicName(cleanName).take(100)
         if (normName.length < 2) {
             return Result.failure(UserValidationException("أدخل اسم الطالب بشكل صحيح."))
+        }
+        val (cleanDeptName, deptCorrupt) = XlsxHelper.cleanAndValidateRosterMetadataField(departmentName, 80)
+        val (cleanYear, yearCorrupt) = XlsxHelper.cleanAndValidateRosterMetadataField(academicYear, 40)
+        val (cleanSection, secCorrupt) = XlsxHelper.cleanAndValidateRosterMetadataField(sectionName, 40)
+        if (deptCorrupt || yearCorrupt || secCorrupt) {
+            return Result.failure(UserValidationException("أحد حقول القسم أو الفرقة أو السكشن يحتوي على رموز غير صالحة."))
         }
         val docPath = "student_roster/$code"
         return try {
@@ -1902,9 +1909,9 @@ class UniCoreGovernanceRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 updates["departmentId"] = departmentId?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
-                updates["departmentName"] = departmentName?.let { InputValidator.sanitizeText(it).take(80) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
-                updates["academicYear"] = academicYear?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
-                updates["sectionName"] = sectionName?.let { InputValidator.sanitizeText(it).take(40) }?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                updates["departmentName"] = cleanDeptName ?: FieldValue.delete()
+                updates["academicYear"] = cleanYear ?: FieldValue.delete()
+                updates["sectionName"] = cleanSection ?: FieldValue.delete()
                 ref.update(updates).await()
             } else {
                 val payload = mutableMapOf<String, Any>(
@@ -1916,9 +1923,9 @@ class UniCoreGovernanceRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (!departmentId.isNullOrBlank()) payload["departmentId"] = departmentId
-                if (!departmentName.isNullOrBlank()) payload["departmentName"] = InputValidator.sanitizeText(departmentName).take(80)
-                if (!academicYear.isNullOrBlank()) payload["academicYear"] = InputValidator.sanitizeText(academicYear).take(40)
-                if (!sectionName.isNullOrBlank()) payload["sectionName"] = InputValidator.sanitizeText(sectionName).take(40)
+                if (cleanDeptName != null) payload["departmentName"] = cleanDeptName
+                if (cleanYear != null) payload["academicYear"] = cleanYear
+                if (cleanSection != null) payload["sectionName"] = cleanSection
                 ref.set(payload).await()
             }
             logAuditEvent(
@@ -1940,13 +1947,31 @@ class UniCoreGovernanceRepository(
         rows: List<ImportedRosterRow>,
         departments: List<AcademicDepartment>
     ): Result<Int> {
-        if (rows.isEmpty()) {
-            return Result.failure(UserValidationException("الملف فارغ أو لا يحتوي على أعمدة (كود الطالب، اسم الطالب)."))
+        val cleanRows = rows.mapNotNull { row ->
+            val validCode = XlsxHelper.cleanAndValidateStudentCode(row.studentCode) ?: return@mapNotNull null
+            val validName = XlsxHelper.cleanAndValidateStudentName(row.studentName) ?: return@mapNotNull null
+            val (deptClean, deptBad) = XlsxHelper.cleanAndValidateRosterMetadataField(row.departmentName, 80)
+            val (yearClean, yearBad) = XlsxHelper.cleanAndValidateRosterMetadataField(row.academicYear, 40)
+            val (secClean, secBad) = XlsxHelper.cleanAndValidateRosterMetadataField(row.sectionName, 40)
+            if (deptBad || yearBad || secBad) return@mapNotNull null
+            row.copy(
+                studentCode = validCode,
+                studentName = validName,
+                normalizedName = ArabicNormalizer.normalizeArabicName(validName).take(100),
+                departmentName = deptClean,
+                academicYear = yearClean,
+                sectionName = secClean
+            )
+        }
+        if (cleanRows.isEmpty()) {
+            return Result.failure(
+                UserValidationException("الملف فارغ أو لا يحتوي على صفوف صالحة بأعمدة (كود الطالب، اسم الطالب، السكشن).")
+            )
         }
         return try {
             val uid = requireUserId()
             var imported = 0
-            val chunks = rows.chunked(350)
+            val chunks = cleanRows.chunked(350)
             for (batchRows in chunks) {
                 val batch = db.batch()
                 for (row in batchRows) {
@@ -2035,6 +2060,42 @@ class UniCoreGovernanceRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAllRosterEntries(): Result<Int> {
+        val path = "student_roster"
+        return try {
+            requireUserId()
+            var totalDeleted = 0
+            var batches = 0
+            while (batches < 30) {
+                val snap = db.collection(path).limit(350).get().await()
+                FirestoreQuotaTracker.recordRead(path, snap.size().toLong(), snap.metadata.isFromCache)
+                if (snap.isEmpty) break
+                val batch = db.batch()
+                snap.documents.forEach { doc ->
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+                totalDeleted += snap.size()
+                batches++
+                if (snap.size() < 350) break
+            }
+            if (totalDeleted > 0) {
+                logAuditEvent(
+                    action = "ROSTER_CLEARED",
+                    severity = AuditSeverity.WARN,
+                    targetPath = path,
+                    details = "Deleted all $totalDeleted student roster records."
+                )
+            }
+            Result.success(totalDeleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

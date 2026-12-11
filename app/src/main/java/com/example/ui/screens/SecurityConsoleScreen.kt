@@ -135,6 +135,7 @@ fun SecurityConsoleScreen(
     onDownloadRosterTemplate: () -> Unit = {},
     onUnlinkRosterClaim: (String) -> Unit = {},
     onDeleteRosterEntry: (String) -> Unit = {},
+    onDeleteAllRosterEntries: () -> Unit = {},
     onSendSupportMessage: (String, String, Uri?) -> Unit,
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
@@ -599,7 +600,8 @@ fun SecurityConsoleScreen(
                     onImportRosterUri = onImportRosterUri,
                     onDownloadRosterTemplate = onDownloadRosterTemplate,
                     onUnlinkRosterClaim = onUnlinkRosterClaim,
-                    onDeleteRosterEntry = onDeleteRosterEntry
+                    onDeleteRosterEntry = onDeleteRosterEntry,
+                    onDeleteAllRosterEntries = onDeleteAllRosterEntries
                 )
             }
         }

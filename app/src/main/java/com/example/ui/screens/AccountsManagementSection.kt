@@ -990,13 +990,15 @@ fun StudentRosterManagementCard(
     onImportRosterUri: (Uri) -> Unit,
     onDownloadRosterTemplate: () -> Unit,
     onUnlinkRosterClaim: (String) -> Unit,
-    onDeleteRosterEntry: (String) -> Unit
+    onDeleteRosterEntry: (String) -> Unit,
+    onDeleteAllRosterEntries: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
     var searchQuery by remember { mutableStateOf("") }
     var editingEntry by remember { mutableStateOf<StudentRosterEntry?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showConfirmDeleteAll by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1083,6 +1085,21 @@ fun StudentRosterManagementCard(
                     Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text(strings.addRosterEntryAction)
+                }
+
+                if (entries.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showConfirmDeleteAll = true },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("clear_all_roster_btn")
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(if (isAr) "مسح الكل" else "Clear All")
+                    }
                 }
             }
 
@@ -1213,6 +1230,45 @@ fun StudentRosterManagementCard(
                 onUpsertRosterEntry(code, name, deptId, deptName, year, section)
                 showAddDialog = false
                 editingEntry = null
+            }
+        )
+    }
+
+    if (showConfirmDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDeleteAll = false },
+            title = {
+                Text(if (isAr) "مسح جميع الأسماء والأكواد" else "Clear All Roster Entries")
+            },
+            text = {
+                val countLabel = if (entries.size >= 150) "${entries.size}+" else "${entries.size}"
+                Text(
+                    if (isAr) {
+                        "سيتم حذف جميع الأسماء والأكواد المسجلة في الكشف نهائياً ($countLabel سجل). هل تريد المتابعة؟"
+                    } else {
+                        "This will permanently delete all student names and codes ($countLabel entries) from the roster. Continue?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDeleteAll = false
+                        onDeleteAllRosterEntries()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_all_roster_btn")
+                ) {
+                    Text(if (isAr) "مسح الكل نهائياً" else "Delete All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDeleteAll = false }) {
+                    Text(strings.cancelAction)
+                }
             }
         )
     }

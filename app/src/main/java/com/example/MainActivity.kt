@@ -1521,6 +1521,7 @@ private fun UniCoreAuthenticatedShell(
                                 onDownloadRosterTemplate = { viewModel.downloadRosterTemplate(context) },
                                 onUnlinkRosterClaim = viewModel::unlinkRosterClaim,
                                 onDeleteRosterEntry = viewModel::deleteRosterEntry,
+                                onDeleteAllRosterEntries = viewModel::deleteAllRosterEntries,
                                 onSendSupportMessage = { subject, body, imageUri ->
                                     viewModel.sendSupportMessage(context, subject, body, imageUri)
                                 },

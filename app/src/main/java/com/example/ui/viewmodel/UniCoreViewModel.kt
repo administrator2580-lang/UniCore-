@@ -2825,14 +2825,46 @@ class UniCoreViewModel(
                 _statusBanner.value = "صلاحية السوبر أدمن مطلوبة لاستيراد كشف الطلاب."
                 return@launch
             }
-            val rows = withContext(Dispatchers.IO) {
-                val raw = XlsxHelper.readSpreadsheetRows(context, uri)
-                XlsxHelper.parseRosterRows(raw)
+            val parsedResult = try {
+                withContext(Dispatchers.IO) {
+                    val raw = XlsxHelper.readSpreadsheetRows(context, uri)
+                    XlsxHelper.parseRosterRowsDetailed(raw)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusBanner.value = InputValidator.safeUserErrorMessage(
+                    e,
+                    "تعذر قراءة ملف الكشف. تأكد أن الملف بصيغة Excel (.xlsx) أو CSV UTF-8."
+                )
+                return@launch
             }
+
+            if (parsedResult.rows.isEmpty()) {
+                _statusBanner.value = if (parsedResult.rejectedCorruptedRows > 0) {
+                    "يحتوي الملف على بيانات تالفة أو رموز غير صالحة (${parsedResult.rejectedCorruptedRows} صف) أو ترميز غير مدعوم. احفظه بصيغة Excel (.xlsx) أو CSV UTF-8 ثم أعد المحاولة."
+                } else {
+                    "لم يتم العثور على صفوف صالحة بأعمدة (كود الطالب، اسم الطالب، السكشن). استخدم قالب الكشف أو تأكد من تنسيق الأعمدة."
+                }
+                return@launch
+            }
+
+            if (parsedResult.rejectedCorruptedRows > parsedResult.rows.size) {
+                _statusBanner.value =
+                    "تم رفض الاستيراد لأن معظم صفوف الملف تالفة أو مشوهة (${parsedResult.rejectedCorruptedRows} صف تالف). أعد تصدير الملف بصيغة Excel (.xlsx) أو CSV UTF-8."
+                return@launch
+            }
+
             val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
-            val res = governance.bulkImportRoster(rows, depts)
+            val res = governance.bulkImportRoster(parsedResult.rows, depts)
             _statusBanner.value = res.fold(
-                onSuccess = { count -> "تم استيراد/تحديث $count طالب في الكشف." },
+                onSuccess = { count ->
+                    if (parsedResult.rejectedCorruptedRows > 0) {
+                        "تم استيراد $count طالب في الكشف (وتجاهل ${parsedResult.rejectedCorruptedRows} صف تالف أو غير مكتمل)."
+                    } else {
+                        "تم استيراد/تحديث $count طالب في الكشف."
+                    }
+                },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر قراءة ملف الكشف.") }
             )
         }
@@ -2856,6 +2888,26 @@ class UniCoreViewModel(
             _statusBanner.value = res.fold(
                 onSuccess = { "تم حذف الطالب من الكشف." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر الحذف.") }
+            )
+        }
+    }
+
+    fun deleteAllRosterEntries() {
+        viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                _statusBanner.value = "صلاحية السوبر أدمن مطلوبة لمسح كشف الطلاب بالكامل."
+                return@launch
+            }
+            val res = governance.deleteAllRosterEntries()
+            _statusBanner.value = res.fold(
+                onSuccess = { deleted ->
+                    if (deleted == 0) {
+                        "كشف الطلاب فارغ بالفعل."
+                    } else {
+                        "تم مسح جميع الأسماء والأكواد من الكشف ($deleted سجل)."
+                    }
+                },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر مسح كشف الطلاب بالكامل.") }
             )
         }
     }
@@ -3123,9 +3175,19 @@ class UniCoreViewModel(
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
-            val rows = withContext(Dispatchers.IO) {
-                val raw = XlsxHelper.readSpreadsheetRows(context, uri)
-                XlsxHelper.parseScheduleRows(raw)
+            val rows = try {
+                withContext(Dispatchers.IO) {
+                    val raw = XlsxHelper.readSpreadsheetRows(context, uri)
+                    XlsxHelper.parseScheduleRows(raw)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusBanner.value = InputValidator.safeUserErrorMessage(
+                    e,
+                    "تعذر قراءة ملف الجدول. تأكد أنه بصيغة Excel (.xlsx) أو CSV UTF-8."
+                )
+                return@launch
             }
             val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
             val courses = (coursesState.value as? UiState.Success)?.data.orEmpty()

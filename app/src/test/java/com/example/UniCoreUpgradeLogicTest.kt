@@ -22,14 +22,18 @@ import com.example.data.model.UserRole
 import com.example.data.model.archiveMonthPair
 import com.example.data.cache.UniCoreCacheManager
 import com.example.security.InputValidator
+import com.example.security.UserValidationException
 import com.example.util.ArabicNormalizer
 import com.example.util.XlsxHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.charset.Charset
 import kotlin.io.path.createTempDirectory
 
 class UniCoreUpgradeLogicTest {
@@ -648,6 +652,100 @@ class UniCoreUpgradeLogicTest {
         assertEquals("PUM", parsed[1].title)
         assertEquals(1, parsed[2].dayOfWeek)
     }
+
+    @Test
+    fun rosterXlsxRoundTrip_readsArabicNamesCodesAndSectionsCleanly() {
+        val tempDir = createTempDirectory("unicore_xlsx_roster_test").toFile()
+        try {
+            val xlsxFile = File(tempDir, "roster_test.xlsx")
+            val headers = listOf("كود الطالب", "اسم الطالب", "القسم", "الفرقة", "السكشن")
+            val rows = listOf(
+                listOf("2026001", "أحمد محمد علي", "طاقة متجددة", "الفرقة الأولى", "سكشن 1"),
+                listOf("2026002", "فاطمة حسن إبراهيم", "طاقة متجددة", "الفرقة الأولى", "سكشن 2")
+            )
+            XlsxHelper.writeXlsxFile(xlsxFile, "Roster", headers, rows)
+
+            val rawRows = xlsxFile.inputStream().use { stream ->
+                XlsxHelper.readSpreadsheetStream(stream, "roster_test.xlsx")
+            }
+            val result = XlsxHelper.parseRosterRowsDetailed(rawRows)
+            assertTrue(result.headerDetected)
+            assertEquals(0, result.rejectedCorruptedRows)
+            assertEquals(2, result.rows.size)
+            assertEquals("2026001", result.rows[0].studentCode)
+            assertEquals("أحمد محمد علي", result.rows[0].studentName)
+            assertEquals("سكشن 1", result.rows[0].sectionName)
+            assertEquals("2026002", result.rows[1].studentCode)
+            assertEquals("سكشن 2", result.rows[1].sectionName)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun spreadsheetStream_rejectsLegacyXlsReplacementCharsBinaryAndMojibakeCsv() {
+        // 1. Legacy .xls (OLE2 compound binary magic)
+        val ole2Bytes = byteArrayOf(
+            0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
+            0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte(),
+            0x00, 0x00, 0x01, 0x02
+        )
+        val xlsEx = runCatching {
+            XlsxHelper.readSpreadsheetStream(ByteArrayInputStream(ole2Bytes), "students.xls")
+        }.exceptionOrNull()
+        assertTrue(xlsEx is UserValidationException)
+
+        // 2. Corrupted CSV containing U+FFFD replacement chars
+        val corruptedCsv = "كود الطالب,اسم الطالب,السكشن\n2026001,أحمد \uFFFD محمد,سكشن 1\n".toByteArray(Charsets.UTF_8)
+        val replEx = runCatching {
+            XlsxHelper.readSpreadsheetStream(ByteArrayInputStream(corruptedCsv), "roster.csv")
+        }.exceptionOrNull()
+        assertTrue(replEx is UserValidationException)
+
+        // 3. UTF-8-misdecoded-as-Latin1 mojibake
+        val mojibakeCsv = "code,name,section\n2026001,Ø£Ø­Ù…Ø¯ Ù…Ø­Ù…Ø¯,Sec 1\n".toByteArray(Charsets.UTF_8)
+        val mojiEx = runCatching {
+            XlsxHelper.readSpreadsheetStream(ByteArrayInputStream(mojibakeCsv), "roster.csv")
+        }.exceptionOrNull()
+        assertTrue(mojiEx is UserValidationException)
+
+        // 4. Valid Windows-1256 Arabic CSV decodes cleanly without U+FFFD
+        val cp1256 = Charset.forName("windows-1256")
+        val arabicCsvText = "كود الطالب,اسم الطالب,السكشن\n2026015,سارة محمود حسن,سكشن 3\n"
+        val cp1256Rows = XlsxHelper.readSpreadsheetStream(
+            ByteArrayInputStream(arabicCsvText.toByteArray(cp1256)),
+            "arabic_excel.csv"
+        )
+        val parsed = XlsxHelper.parseRosterRowsDetailed(cp1256Rows)
+        assertEquals(1, parsed.rows.size)
+        assertEquals("2026015", parsed.rows[0].studentCode)
+        assertEquals("سارة محمود حسن", parsed.rows[0].studentName)
+        assertEquals("سكشن 3", parsed.rows[0].sectionName)
+    }
+
+    @Test
+    fun parseRosterRowsDetailed_isolatesCodeNameSectionAndRejectsCorruptedFields() {
+        val rawRows = listOf(
+            listOf("كشف طلاب الفرقة الأولى - طاقة متجددة"),
+            listOf("السكشن", "اسم الطالب", "كود الطالب"),
+            listOf("سكشن 4", "  عمر   خالد  ", "2026099"),
+            listOf("سكشن 4", "طالب \uFFFD تالف", "2026100"),
+            listOf("سكشن #@$", "محمد حسن", "2026101"),
+            listOf("سكشن 5", "<script>alert(1)</script>", "2026102"),
+            listOf("سكشن 5", "123456", "2026103")
+        )
+        val result = XlsxHelper.parseRosterRowsDetailed(rawRows)
+        assertTrue(result.headerDetected)
+        assertEquals(1, result.rows.size)
+        assertEquals(4, result.rejectedCorruptedRows)
+        assertEquals("2026099", result.rows[0].studentCode)
+        assertEquals("عمر خالد", result.rows[0].studentName)
+        assertEquals("سكشن 4", result.rows[0].sectionName)
+
+        assertNull(XlsxHelper.cleanAndValidateStudentName("أحمد\uFFFDعلي"))
+        assertNull(XlsxHelper.cleanAndValidateStudentCode("2023\u0007001"))
+    }
 }
+
 
 
