@@ -422,9 +422,9 @@ interface UniCoreStrings {
         get() = if (language == AppLanguage.ARABIC) "منتهي" else "Ended"
     val scheduleImportHint: String
         get() = if (language == AppLanguage.ARABIC) {
-            "ارفع ملف Excel (.xlsx) أو CSV بأعمدة الجدول، أو الصق رابط Google Sheet / CSV للمزامنة."
+            "ارفع ملف Excel (.xlsx) أو CSV، أو الصق رابط Google Sheet بعد ضبط مشاركته: «أي شخص لديه الرابط — عارض (Viewer)» أو نشره كـ CSV."
         } else {
-            "Upload an Excel (.xlsx) or CSV schedule file, or paste a Google Sheet / CSV link to sync."
+            "Upload an Excel (.xlsx) or CSV file, or paste a Google Sheet link shared as 'Anyone with the link — Viewer' (or Published CSV)."
         }
 
     val studentGuidelinesCardTitle: String

@@ -66,18 +66,88 @@ data class ParsedTimetablePayload(
 
 object XlsxHelper {
 
-    fun normalizeScheduleImportUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isBlank()) return ""
-        val sheetMatch = Regex("^https://docs\\.google\\.com/spreadsheets/d/([a-zA-Z0-9_-]+)(/.*)?$")
-            .matchEntire(trimmed)
-        if (sheetMatch != null && !trimmed.contains("output=csv", ignoreCase = true) && !trimmed.contains("format=csv", ignoreCase = true)) {
-            val id = sheetMatch.groupValues[1]
-            val gidMatch = Regex("gid=(\\d+)").find(trimmed)
-            val gidSuffix = if (gidMatch != null) "&gid=${gidMatch.groupValues[1]}" else ""
-            return "https://docs.google.com/spreadsheets/d/$id/export?format=csv$gidSuffix"
+    fun sanitizeImportUrl(rawUrl: String): String {
+        val cleaned = rawUrl
+            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00A0]"), "")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return when {
+            cleaned.startsWith("http://docs.google.com/", ignoreCase = true) ->
+                "https://" + cleaned.substring("http://".length)
+            cleaned.startsWith("http://drive.google.com/", ignoreCase = true) ->
+                "https://" + cleaned.substring("http://".length)
+            cleaned.startsWith("docs.google.com/", ignoreCase = true) ||
+                cleaned.startsWith("drive.google.com/", ignoreCase = true) ->
+                "https://$cleaned"
+            cleaned.startsWith("HTTPS://") -> "https://" + cleaned.substring(8)
+            else -> cleaned
         }
-        return trimmed
+    }
+
+    fun buildScheduleImportCandidates(rawUrl: String): List<String> {
+        val cleaned = sanitizeImportUrl(rawUrl)
+        if (cleaned.isBlank()) return emptyList()
+
+        // 1. Google Sheets "Publish to web" link: /spreadsheets/(a/domain/)?(u/N/)?d/e/<PUB_ID>/pubhtml
+        val pubMatch = Regex(
+            "^https://docs\\.google\\.com/spreadsheets/(?:a/[^/]+/)?(?:u/\\d+/)?d/e/([a-zA-Z0-9_-]+)(/.*|\\?.*)?$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (pubMatch != null) {
+            val pubId = pubMatch.groupValues[1]
+            val gidMatch = Regex("[?&#]gid=(\\d+)").find(cleaned)
+            val gidQuery = if (gidMatch != null) "&gid=${gidMatch.groupValues[1]}&single=true" else ""
+            if (cleaned.contains("output=csv", ignoreCase = true) || cleaned.contains("output=xlsx", ignoreCase = true)) {
+                return listOf(cleaned)
+            }
+            return listOf(
+                "https://docs.google.com/spreadsheets/d/e/$pubId/pub?output=csv$gidQuery",
+                "https://docs.google.com/spreadsheets/d/e/$pubId/pub?output=xlsx$gidQuery"
+            )
+        }
+
+        // 2. Standard Google Sheets link: /spreadsheets/(a/domain/)?(u/N/)?d/<SHEET_ID>/...
+        val sheetMatch = Regex(
+            "^https://docs\\.google\\.com/spreadsheets/(?:a/[^/]+/)?(?:u/\\d+/)?d/([a-zA-Z0-9_-]{10,128})([/?#].*)?$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (sheetMatch != null) {
+            val id = sheetMatch.groupValues[1]
+            val gidMatch = Regex("[?&#]gid=(\\d+)").find(cleaned)
+            val gidParam = if (gidMatch != null) "&gid=${gidMatch.groupValues[1]}" else ""
+            val exportCsv = "https://docs.google.com/spreadsheets/d/$id/export?format=csv$gidParam"
+            val gvizCsv = "https://docs.google.com/spreadsheets/d/$id/gviz/tq?tqx=out:csv$gidParam"
+            val exportXlsx = "https://docs.google.com/spreadsheets/d/$id/export?format=xlsx$gidParam"
+            return if (cleaned.contains("format=csv", ignoreCase = true) ||
+                cleaned.contains("tqx=out:csv", ignoreCase = true) ||
+                cleaned.contains("format=xlsx", ignoreCase = true) ||
+                cleaned.contains("output=csv", ignoreCase = true) ||
+                cleaned.contains("output=xlsx", ignoreCase = true)
+            ) {
+                listOf(cleaned, gvizCsv, exportCsv, exportXlsx).distinct()
+            } else {
+                listOf(exportCsv, gvizCsv, exportXlsx)
+            }
+        }
+
+        // 3. Google Drive shared file link: /file/d/<ID>/view or open?id=<ID> or uc?id=<ID>
+        val driveFileMatch = Regex(
+            "^https://drive\\.google\\.com/(?:file/(?:u/\\d+/)?d/|open\\?.*\\bid=|uc\\?.*\\bid=)([a-zA-Z0-9_-]{10,128}).*$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (driveFileMatch != null) {
+            val fileId = driveFileMatch.groupValues[1]
+            return listOf(
+                "https://drive.usercontent.google.com/download?id=$fileId&export=download",
+                "https://drive.google.com/uc?export=download&id=$fileId"
+            )
+        }
+
+        return listOf(cleaned)
+    }
+
+    fun normalizeScheduleImportUrl(rawUrl: String): String {
+        return buildScheduleImportCandidates(rawUrl).firstOrNull().orEmpty()
     }
 
     fun readSpreadsheetRows(context: Context, uri: Uri): List<List<String>> {
@@ -399,14 +469,21 @@ object XlsxHelper {
         val cSec = if (secIdx >= 0) secIdx else if (hasHeader) -1 else 9
         val cUrl = if (urlIdx >= 0) urlIdx else -1
 
+        var lastDayOfWeek: Int? = null
         val out = mutableListOf<ImportedScheduleRow>()
         for (i in startRow until rawRows.size) {
             val r = rawRows[i]
             if (isSummaryOrFooterRow(r)) continue
             val title = r.getOrNull(cTitle).orEmpty().trim()
             if (title.length < 2) continue
-            val rawDay = r.getOrNull(cDay).orEmpty()
-            val dayOfWeek = parseDayOfWeekOrNull(rawDay) ?: if (hasHeader) continue else 0
+            val rawDay = r.getOrNull(cDay).orEmpty().trim()
+            val explicitDay = if (rawDay.isNotBlank()) parseDayOfWeekOrNull(rawDay) else null
+            if (explicitDay != null) {
+                lastDayOfWeek = explicitDay
+            } else if (rawDay.isNotBlank() && hasHeader) {
+                continue
+            }
+            val dayOfWeek = explicitDay ?: lastDayOfWeek ?: if (hasHeader) continue else 0
             val sec = if (cSec >= 0) r.getOrNull(cSec)?.trim()?.takeIf { it.isNotBlank() }?.take(60) else null
             val rawType = if (cType >= 0) r.getOrNull(cType).orEmpty() else ""
             val locRaw = if (cLoc >= 0) r.getOrNull(cLoc).orEmpty().trim() else ""

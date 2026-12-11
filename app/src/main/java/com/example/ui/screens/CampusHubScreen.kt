@@ -113,6 +113,7 @@ import com.example.ui.theme.SleekDarkCard
 import com.example.ui.viewmodel.PomodoroUiState
 import com.example.ui.viewmodel.UiState
 import com.example.ui.viewmodel.UniCoreViewModel
+import com.example.util.XlsxHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -2501,9 +2502,10 @@ private fun ImportScheduleDialog(
             }
         },
         confirmButton = {
+            val cleanedUrl = XlsxHelper.sanitizeImportUrl(urlText)
             Button(
-                onClick = { onSyncUrl(urlText.trim()) },
-                enabled = urlText.trim().startsWith("https://", ignoreCase = true),
+                onClick = { onSyncUrl(cleanedUrl) },
+                enabled = cleanedUrl.startsWith("https://", ignoreCase = true),
                 modifier = Modifier.testTag("confirm_sync_schedule_url")
             ) {
                 Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))

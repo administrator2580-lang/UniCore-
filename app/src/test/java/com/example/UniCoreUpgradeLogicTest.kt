@@ -592,5 +592,62 @@ class UniCoreUpgradeLogicTest {
         assertTrue(roundTripJson.contains("\"Electrical and Electronic Principles\""))
         assertTrue(roundTripJson.contains("\"subject\": \"CAD for Engineering\""))
     }
+
+    @Test
+    fun scheduleImportUrlNormalization_handlesEditPubHtmlAccountPrefixAndDriveLinks() {
+        val sheetId = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        val editCandidates = XlsxHelper.buildScheduleImportCandidates(
+            "\u200Fhttp://docs.google.com/spreadsheets/u/0/d/$sheetId/edit?usp=sharing#gid=42"
+        )
+        assertEquals(
+            listOf(
+                "https://docs.google.com/spreadsheets/d/$sheetId/export?format=csv&gid=42",
+                "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&gid=42",
+                "https://docs.google.com/spreadsheets/d/$sheetId/export?format=xlsx&gid=42"
+            ),
+            editCandidates
+        )
+
+        val pubId = "2PACX-1vQ_test_pub_id_12345"
+        val pubCandidates = XlsxHelper.buildScheduleImportCandidates(
+            "https://docs.google.com/spreadsheets/d/e/$pubId/pubhtml?gid=0&single=true"
+        )
+        assertFalse(pubCandidates.any { it.contains("/d/e/export") })
+        assertEquals(
+            "https://docs.google.com/spreadsheets/d/e/$pubId/pub?output=csv&gid=0&single=true",
+            pubCandidates.first()
+        )
+        assertEquals(pubCandidates.first(), XlsxHelper.normalizeScheduleImportUrl(
+            "https://docs.google.com/spreadsheets/d/e/$pubId/pubhtml?gid=0&single=true"
+        ))
+
+        val driveCandidates = XlsxHelper.buildScheduleImportCandidates(
+            "https://drive.google.com/file/d/$sheetId/view?usp=sharing"
+        )
+        assertEquals(
+            listOf(
+                "https://drive.usercontent.google.com/download?id=$sheetId&export=download",
+                "https://drive.google.com/uc?export=download&id=$sheetId"
+            ),
+            driveCandidates
+        )
+    }
+
+    @Test
+    fun parseScheduleRows_carriesForwardMergedDayCellsWithoutDroppingRows() {
+        val rows = listOf(
+            listOf("اليوم", "السكشن / النطاق", "المادة / المعمل", "المحاضر / المعيد", "القاعة / المعمل"),
+            listOf("السبت", "Sec 1 – Sec 8", "Renewable Energy", "Eng. Asmaa", "RE Lab"),
+            listOf("", "Sec 1 – Sec 8", "PUM", "Eng. Marwa", "A 305"),
+            listOf("الأحد", "محاضرة عامة / السكاشن", "Mathematics", "Dr. Khaled", "C 208")
+        )
+        val parsed = XlsxHelper.parseScheduleRows(rows)
+        assertEquals(3, parsed.size)
+        assertEquals(0, parsed[0].dayOfWeek)
+        assertEquals(0, parsed[1].dayOfWeek)
+        assertEquals("PUM", parsed[1].title)
+        assertEquals(1, parsed[2].dayOfWeek)
+    }
 }
+
 

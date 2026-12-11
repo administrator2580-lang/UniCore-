@@ -78,6 +78,8 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -87,6 +89,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 class UniCoreRepository(
     private val db: FirebaseFirestore,
@@ -2297,33 +2300,170 @@ class UniCoreRepository(
         }
     }
 
+    private data class DownloadedSpreadsheetPayload(
+        val sourceUrl: String,
+        val contentType: String,
+        val bytes: ByteArray
+    )
+
+    private val spreadsheetHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host.lowercase(Locale.ROOT)
+                val blockedRedirectHost = host in setOf("localhost", "127.0.0.1", "0.0.0.0", "169.254.169.254", "::1") ||
+                    host.startsWith("10.") ||
+                    host.startsWith("192.168.") ||
+                    Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.").containsMatchIn(host) ||
+                    host.endsWith(".local") ||
+                    host.endsWith(".internal")
+                if (!req.url.isHttps || blockedRedirectHost) {
+                    throw UserValidationException("تم حظر إعادة توجيه غير آمنة في الرابط.")
+                }
+                chain.proceed(req)
+            }
+            .build()
+    }
+
+    private fun downloadSpreadsheetUrlBytes(
+        rawUrl: String,
+        acceptHeader: String,
+        emptyPromptMessage: String
+    ): DownloadedSpreadsheetPayload {
+        val candidates = XlsxHelper.buildScheduleImportCandidates(rawUrl)
+        if (candidates.isEmpty()) {
+            throw UserValidationException(emptyPromptMessage)
+        }
+        val validCandidates = mutableListOf<String>()
+        var firstValidationReason: String? = null
+        for (candidate in candidates) {
+            when (val r = InputValidator.validateOptionalHttpsUrl(candidate)) {
+                is InputValidator.ValidationResult.Valid -> r.value?.let { validCandidates.add(it) }
+                is InputValidator.ValidationResult.Invalid -> {
+                    if (firstValidationReason == null) firstValidationReason = r.reason
+                }
+            }
+        }
+        if (validCandidates.isEmpty()) {
+            throw UserValidationException(firstValidationReason ?: emptyPromptMessage)
+        }
+
+        var lastHttpCode: Int? = null
+        var sawLoginWall = false
+        var sawHtmlPage = false
+        var lastException: Exception? = null
+
+        for (candidateUrl in validCandidates) {
+            try {
+                val request = Request.Builder()
+                    .url(candidateUrl)
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", acceptHeader)
+                    .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                    .build()
+
+                spreadsheetHttpClient.newCall(request).execute().use { response ->
+                    val finalUrl = response.request.url.toString()
+                    val finalHost = response.request.url.host.lowercase(Locale.ROOT)
+                    if (finalHost.contains("accounts.google.com") ||
+                        finalUrl.contains("ServiceLogin", ignoreCase = true)
+                    ) {
+                        sawLoginWall = true
+                        lastHttpCode = response.code
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        lastHttpCode = response.code
+                        return@use
+                    }
+                    val bodyBytes = response.body?.bytes() ?: ByteArray(0)
+                    if (bodyBytes.isEmpty()) return@use
+                    val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    val isZip = bodyBytes.size >= 4 &&
+                        bodyBytes[0] == 0x50.toByte() &&
+                        bodyBytes[1] == 0x4B.toByte()
+                    if (!isZip) {
+                        val prefix = bodyBytes.copyOfRange(0, minOf(1024, bodyBytes.size))
+                            .toString(Charsets.UTF_8)
+                            .trimStart()
+                        val looksLikeHtml = contentType.contains("text/html") ||
+                            prefix.startsWith("<!doctype", ignoreCase = true) ||
+                            prefix.startsWith("<html", ignoreCase = true)
+                        if (looksLikeHtml) {
+                            sawHtmlPage = true
+                            if (prefix.contains("accounts.google.com", ignoreCase = true) ||
+                                prefix.contains("ServiceLogin", ignoreCase = true) ||
+                                prefix.contains("Request access", ignoreCase = true) ||
+                                prefix.contains("Sign in", ignoreCase = true)
+                            ) {
+                                sawLoginWall = true
+                            }
+                            return@use
+                        }
+                    }
+                    return DownloadedSpreadsheetPayload(
+                        sourceUrl = finalUrl.ifBlank { candidateUrl },
+                        contentType = contentType,
+                        bytes = bodyBytes
+                    )
+                }
+            } catch (e: UserValidationException) {
+                throw e
+            } catch (e: Exception) {
+                lastException = e
+            }
+        }
+
+        val isGoogleLink = rawUrl.contains("docs.google.com", ignoreCase = true) ||
+            rawUrl.contains("drive.google.com", ignoreCase = true)
+        when {
+            lastHttpCode == 401 || lastHttpCode == 403 || sawLoginWall -> {
+                val statusLabel = lastHttpCode?.let { "HTTP $it" } ?: "مطلوب تسجيل دخول"
+                if (isGoogleLink) {
+                    throw UserValidationException(
+                        "الشيت غير مفتوح للعامة ($statusLabel). في Google Sheets افتح: مشاركة (Share) ← أي شخص لديه الرابط (Anyone with the link) بصلاحية عارض (Viewer)، ثم أعد المحاولة."
+                    )
+                } else {
+                    throw UserValidationException(
+                        "الرابط يتطلب صلاحية وصول ($statusLabel). اجعل الملف متاحاً للعامة بدون تسجيل دخول ثم أعد المحاولة."
+                    )
+                }
+            }
+            lastHttpCode != null -> {
+                throw UserValidationException("تعذر جلب الجدول من الرابط (HTTP $lastHttpCode). تأكد من صحة الرابط ومن صلاحية مشاركته للعامة.")
+            }
+            sawHtmlPage -> {
+                throw UserValidationException(
+                    "الرابط يعرض صفحة ويب (HTML) بدلاً من بيانات الجدول. في Google Sheets اختر: مشاركة ← أي شخص لديه الرابط (Viewer) أو ملف ← مشاركة ← نشر على الويب بصيغة CSV."
+                )
+            }
+            lastException != null -> throw lastException
+            else -> throw UserValidationException("تعذر قراءة الجدول من الرابط. تأكد أن الملف متاح للعامة بصيغة CSV أو Excel.")
+        }
+    }
+
     suspend fun syncScheduleFromUrl(
         rawUrl: String,
         departments: List<AcademicDepartment>,
         courses: List<Course>,
         governance: UniCoreGovernanceRepository
     ): Result<Int> {
-        val normalizedUrl = XlsxHelper.normalizeScheduleImportUrl(rawUrl)
-        val validUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedUrl)) {
-            is InputValidator.ValidationResult.Valid -> r.value
-                ?: return Result.failure(UserValidationException("أدخل رابط جدول CSV / Google Sheet أولاً."))
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
-        }
         return try {
             val rows = withContext(Dispatchers.IO) {
-                val conn = (java.net.URL(validUrl).openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 12_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("Accept", "text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*")
-                }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw UserValidationException("تعذر جلب الجدول من الرابط (HTTP $code).")
-                }
-                val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
-                val parsed = conn.inputStream.use { stream ->
-                    XlsxHelper.readSpreadsheetStream(stream, contentType.ifBlank { validUrl })
+                val downloaded = downloadSpreadsheetUrlBytes(
+                    rawUrl = rawUrl,
+                    acceptHeader = "text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*",
+                    emptyPromptMessage = "أدخل رابط جدول CSV / Google Sheet أولاً."
+                )
+                val parsed = downloaded.bytes.inputStream().use { stream ->
+                    XlsxHelper.readSpreadsheetStream(stream, downloaded.contentType.ifBlank { downloaded.sourceUrl })
                 }
                 XlsxHelper.parseScheduleRows(parsed)
             }
@@ -2522,37 +2662,26 @@ class UniCoreRepository(
         defaultSeason: String = RenewableEnergyTimetablePreset.ACADEMIC_SEASON,
         defaultSectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
     ): Result<com.example.util.ParsedTimetablePayload> {
-        val normalizedUrl = XlsxHelper.normalizeScheduleImportUrl(rawUrl)
-        val validUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedUrl)) {
-            is InputValidator.ValidationResult.Valid -> r.value
-                ?: return Result.failure(UserValidationException("أدخل رابط جدول CSV / JSON / Google Sheet أولاً."))
-            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
-        }
         return try {
             val payload = withContext(Dispatchers.IO) {
-                val conn = (java.net.URL(validUrl).openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 12_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("Accept", "application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*")
-                }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw UserValidationException("تعذر جلب الجدول من الرابط (HTTP $code).")
-                }
-                val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
-                val bytes = conn.inputStream.use { it.readBytes() }
-                val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
-                if (isZip || contentType.contains("spreadsheetml") || validUrl.lowercase(Locale.ROOT).endsWith(".xlsx")) {
-                    val rows = XlsxHelper.readSpreadsheetStream(java.io.ByteArrayInputStream(bytes), contentType.ifBlank { validUrl })
+                val downloaded = downloadSpreadsheetUrlBytes(
+                    rawUrl = rawUrl,
+                    acceptHeader = "application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*",
+                    emptyPromptMessage = "أدخل رابط جدول CSV / JSON / Google Sheet أولاً."
+                )
+                val isZip = downloaded.bytes.size >= 4 &&
+                    downloaded.bytes[0] == 0x50.toByte() &&
+                    downloaded.bytes[1] == 0x4B.toByte()
+                if (isZip || downloaded.contentType.contains("spreadsheetml") ||
+                    downloaded.sourceUrl.lowercase(Locale.ROOT).endsWith(".xlsx")
+                ) {
+                    val rows = XlsxHelper.readSpreadsheetStream(
+                        java.io.ByteArrayInputStream(downloaded.bytes),
+                        downloaded.contentType.ifBlank { downloaded.sourceUrl }
+                    )
                     XlsxHelper.parseTimetableFromRows(rows, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
                 } else {
-                    val text = bytes.toString(Charsets.UTF_8)
-                    if (text.trimStart().startsWith("<!doctype", ignoreCase = true) ||
-                        text.trimStart().startsWith("<html", ignoreCase = true)
-                    ) {
-                        throw UserValidationException("الرابط يعرض صفحة HTML بدلاً من ملف CSV أو JSON مباشر.")
-                    }
+                    val text = downloaded.bytes.toString(Charsets.UTF_8)
                     XlsxHelper.parseTimetableInput(text, defaultDepartment, defaultYear, defaultSeason, defaultSectionScope)
                 }
             }
