@@ -99,6 +99,18 @@ object StartupRecoveryPolicy {
         )
     }
 
+    fun shouldRecordDiagnostic(
+        isMainThread: Boolean,
+        isFatalVmError: Boolean,
+        isDebugBuild: Boolean
+    ): Boolean = isDebugBuild || isMainThread || isFatalVmError
+
+    fun shouldShowInAppBanner(
+        safeBootActive: Boolean,
+        hasCrashSummary: Boolean,
+        isDebugBuild: Boolean
+    ): Boolean = safeBootActive || (isDebugBuild && hasCrashSummary)
+
     fun stateOnActivateSafeBoot(currentVersionCode: Long): CrashGuardState = CrashGuardState(
         consecutiveStartupCrashes = 0,
         fullRecoveryMode = false,

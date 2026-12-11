@@ -348,8 +348,14 @@ fun UniCoreApp(
     var adsSafeMode by remember(safeBootMode) {
         mutableStateOf(safeBootMode || StartupCrashGuard.isAdIsolationActive(context.applicationContext))
     }
-    var lastCrashSummary by remember {
-        mutableStateOf(StartupCrashGuard.getLastCrashSummary(context.applicationContext))
+    var lastCrashSummary by remember(safeBootMode) {
+        val rawSummary = StartupCrashGuard.getLastCrashSummary(context.applicationContext)
+        if (!BuildConfig.DEBUG && !safeBootMode && rawSummary != null) {
+            StartupCrashGuard.dismissLastCrashOnly(context.applicationContext)
+            mutableStateOf(null)
+        } else {
+            mutableStateOf(rawSummary)
+        }
     }
     val adsEnabled = ENABLE_ADMOB_ON_STARTUP && !adsSafeMode && !safeBootMode
 
@@ -416,7 +422,13 @@ fun UniCoreApp(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (safeBootMode || lastCrashSummary != null) {
+        if (
+            StartupRecoveryPolicy.shouldShowInAppBanner(
+                safeBootActive = safeBootMode,
+                hasCrashSummary = lastCrashSummary != null,
+                isDebugBuild = BuildConfig.DEBUG
+            )
+        ) {
             StartupCrashDiagnosticBanner(
                 isArabic = prefs.language == AppLanguage.ARABIC,
                 summary = lastCrashSummary.orEmpty(),
@@ -1786,6 +1798,8 @@ private fun StartupCrashDiagnosticBanner(
                     safeBootActive && isArabic -> "الوضع الآمن نشط — تم تعطيل المهام الخلفية مؤقتاً"
                     safeBootActive -> "Safe Mode Active — Optional background tasks paused"
                     adsIsolated && isArabic -> "تم عزل المكونات غير الأساسية بعد مقاطعة سابقة"
+                    adsIsolated -> "Non-Essential Components Isolated"
+                    isArabic -> "تشخيص بدء التشغيل السابق"
                     else -> "Previous Startup Diagnostic"
                 },
                 style = MaterialTheme.typography.titleSmall,

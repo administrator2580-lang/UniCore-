@@ -128,6 +128,18 @@ object StartupCrashGuard {
                 fullTrace.contains("dynamite", ignoreCase = true) ||
                 threadName.contains("AdWorker", ignoreCase = true)
 
+            val shouldRecord = StartupRecoveryPolicy.shouldRecordDiagnostic(
+                isMainThread = isMainThread,
+                isFatalVmError = error is VirtualMachineError,
+                isDebugBuild = BuildConfig.DEBUG
+            )
+            if (!shouldRecord) {
+                if (isAdsRelated) {
+                    prefs.edit().putBoolean(KEY_ISOLATE_ADS, true).apply()
+                }
+                return@runCatching
+            }
+
             val currentState = StartupRecoveryPolicy.CrashGuardState(
                 consecutiveStartupCrashes = prefs.getInt(KEY_CONSECUTIVE_CRASHES, 0),
                 fullRecoveryMode = prefs.getBoolean(KEY_FULL_RECOVERY, false),
@@ -194,10 +206,13 @@ object StartupCrashGuard {
                 lastVersionCode = prefs.getLong(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE.toLong())
             )
             val next = StartupRecoveryPolicy.stateOnHealthyLaunch(currentState)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putInt(KEY_CONSECUTIVE_CRASHES, next.consecutiveStartupCrashes)
                 .putBoolean(KEY_FULL_RECOVERY, next.fullRecoveryMode)
-                .apply()
+            if (!BuildConfig.DEBUG && !next.safeBootMode) {
+                editor.remove(KEY_LAST_CRASH).remove(KEY_DIAGNOSTIC_CODE)
+            }
+            editor.apply()
         }
     }
 

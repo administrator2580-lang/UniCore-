@@ -103,4 +103,53 @@ class StartupCrashGuardLogicTest {
         assertFalse(StartupRecoveryPolicy.isWithinStartupWindow(lastLaunchMs = 10_000L, nowMs = 18_001L))
         assertFalse(StartupRecoveryPolicy.isWithinStartupWindow(lastLaunchMs = 20_000L, nowMs = 19_000L))
     }
+
+    @Test
+    fun releaseDiagnosticPolicy_ignoresBackgroundExceptionsAndHidesNormalLaunchBanner() {
+        // Release build ignores non-fatal background SDK FileNotFoundException for banners
+        assertFalse(
+            StartupRecoveryPolicy.shouldRecordDiagnostic(
+                isMainThread = false,
+                isFatalVmError = false,
+                isDebugBuild = false
+            )
+        )
+        assertTrue(
+            StartupRecoveryPolicy.shouldRecordDiagnostic(
+                isMainThread = false,
+                isFatalVmError = false,
+                isDebugBuild = true
+            )
+        )
+        assertTrue(
+            StartupRecoveryPolicy.shouldRecordDiagnostic(
+                isMainThread = true,
+                isFatalVmError = false,
+                isDebugBuild = false
+            )
+        )
+
+        // Banner only shows in Release when Safe Boot is active; never on normal healthy boots
+        assertFalse(
+            StartupRecoveryPolicy.shouldShowInAppBanner(
+                safeBootActive = false,
+                hasCrashSummary = true,
+                isDebugBuild = false
+            )
+        )
+        assertTrue(
+            StartupRecoveryPolicy.shouldShowInAppBanner(
+                safeBootActive = true,
+                hasCrashSummary = false,
+                isDebugBuild = false
+            )
+        )
+        assertTrue(
+            StartupRecoveryPolicy.shouldShowInAppBanner(
+                safeBootActive = false,
+                hasCrashSummary = true,
+                isDebugBuild = true
+            )
+        )
+    }
 }
