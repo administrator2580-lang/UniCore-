@@ -991,7 +991,8 @@ fun StudentRosterManagementCard(
     onDownloadRosterTemplate: () -> Unit,
     onUnlinkRosterClaim: (String) -> Unit,
     onDeleteRosterEntry: (String) -> Unit,
-    onDeleteAllRosterEntries: () -> Unit = {}
+    onDeleteAllRosterEntries: () -> Unit = {},
+    canDeleteRoster: Boolean = true
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -1087,7 +1088,7 @@ fun StudentRosterManagementCard(
                     Text(strings.addRosterEntryAction)
                 }
 
-                if (entries.isNotEmpty()) {
+                if (canDeleteRoster && entries.isNotEmpty()) {
                     OutlinedButton(
                         onClick = { showConfirmDeleteAll = true },
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -1192,15 +1193,17 @@ fun StudentRosterManagementCard(
                                         Text(strings.unlinkRosterClaimAction)
                                     }
                                 }
-                                OutlinedButton(
-                                    onClick = { onDeleteRosterEntry(entry.studentCode) },
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    )
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text(strings.deleteLabel)
+                                if (canDeleteRoster) {
+                                    OutlinedButton(
+                                        onClick = { onDeleteRosterEntry(entry.studentCode) },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        )
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(strings.deleteLabel)
+                                    }
                                 }
                             }
                         }

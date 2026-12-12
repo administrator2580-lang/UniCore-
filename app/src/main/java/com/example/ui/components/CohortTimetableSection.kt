@@ -118,7 +118,7 @@ fun LazyListScope.cohortWeeklyTimetableItems(
     item(key = "cohort_timetable_header_card") {
         val strings = LocalAppStrings.current
         val isAr = strings.language == AppLanguage.ARABIC
-        val isSuperAdmin = userRole == UserRole.SUPER_ADMIN
+        val canManageTimetable = com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(userRole).canManageTimetable
         val isStudent = userRole == UserRole.STUDENT
 
         val availableDays = remember(activeBundle) {
@@ -250,7 +250,7 @@ fun LazyListScope.cohortWeeklyTimetableItems(
                         Text(strings.refreshTimetableAction)
                     }
 
-                    if (isSuperAdmin) {
+                    if (canManageTimetable) {
                         Button(
                             onClick = onOpenQuickImport,
                             colors = ButtonDefaults.buttonColors(
@@ -631,7 +631,8 @@ fun SuperAdminQuickTimetableDialog(
         academicSeason: String,
         sectionScope: String
     ) -> Unit,
-    onDeleteTimetable: (String) -> Unit
+    onDeleteTimetable: (String) -> Unit,
+    canDeleteTimetable: Boolean = true
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -895,7 +896,7 @@ fun SuperAdminQuickTimetableDialog(
                     }
                 )
 
-                if (activeBundle != null && !activeBundle.isBundledFallback) {
+                if (canDeleteTimetable && activeBundle != null && !activeBundle.isBundledFallback) {
                     OutlinedButton(
                         onClick = {
                             onDeleteTimetable(activeBundle.id)

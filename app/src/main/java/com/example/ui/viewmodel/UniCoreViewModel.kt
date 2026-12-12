@@ -155,6 +155,9 @@ class UniCoreViewModel(
     private val safeBootMode: Boolean = false
 ) : ViewModel() {
 
+    val studentGateway = com.unicore.core.gateway.StudentAppGateway(repository, governance)
+    val adminGateway = com.unicore.core.gateway.AdminAppGateway(repository, governance)
+
     private val cachedRoleInitial = UniCoreRepository.getCachedUserRole(appContext, currentUserId)
     private val _sessionReady = MutableStateFlow(cachedRoleInitial != null)
     private val _userRole = MutableStateFlow(cachedRoleInitial ?: UserRole.STUDENT)
@@ -916,11 +919,11 @@ class UniCoreViewModel(
 
     val studentRosterState: StateFlow<UiState<List<StudentRosterEntry>>> =
         combine(_sessionReady, _userRole, _activeTab) { ready, role, tab ->
-            Triple(ready, role == UserRole.SUPER_ADMIN, tab)
+            Triple(ready, com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(role).canManageRoster, tab)
         }
-            .flatMapLatest { (ready, isSuper, tab) ->
-                if (!ready || !isSuper || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
-                else governance.observeStudentRoster().asUiState("student_roster")
+            .flatMapLatest { (ready, canManageRoster, tab) ->
+                if (!ready || !canManageRoster || tab != "ACCOUNT") flowOf(UiState.Success(emptyList()))
+                else adminGateway.observeStudentRoster().asUiState("student_roster")
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -2803,10 +2806,10 @@ class UniCoreViewModel(
         sectionName: String? = null
     ) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) return@launch
-            val res = governance.upsertRosterEntry(
-                rawStudentCode = studentCode,
-                rawStudentName = studentName,
+            val res = adminGateway.upsertRosterEntry(
+                actorRole = _userRole.value,
+                studentCode = studentCode,
+                studentName = studentName,
                 departmentId = departmentId,
                 departmentName = departmentName,
                 academicYear = academicYear,
@@ -2821,8 +2824,8 @@ class UniCoreViewModel(
 
     fun importRosterFromUri(context: Context, uri: Uri) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) {
-                _statusBanner.value = "صلاحية السوبر أدمن مطلوبة لاستيراد كشف الطلاب."
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageRoster) {
+                _statusBanner.value = "صلاحية الأدمن أو السوبر أدمن مطلوبة لاستيراد كشف الطلاب."
                 return@launch
             }
             val parsedResult = try {
@@ -2856,7 +2859,7 @@ class UniCoreViewModel(
             }
 
             val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
-            val res = governance.bulkImportRoster(parsedResult.rows, depts)
+            val res = adminGateway.importRosterRows(_userRole.value, parsedResult.rows, depts)
             _statusBanner.value = res.fold(
                 onSuccess = { count ->
                     if (parsedResult.rejectedCorruptedRows > 0) {
@@ -2872,7 +2875,7 @@ class UniCoreViewModel(
 
     fun unlinkRosterClaim(studentCode: String) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) return@launch
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageRoster) return@launch
             val res = governance.unlinkRosterClaim(studentCode)
             _statusBanner.value = res.fold(
                 onSuccess = { "تم فك ارتباط الكود $studentCode." },
@@ -3278,8 +3281,8 @@ class UniCoreViewModel(
 
     fun publishOfficialRenewable2026Timetable() {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) {
-                _statusBanner.value = "نشر وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageTimetable) {
+                _statusBanner.value = "نشر وتحديث جدول الفرقة متاح للأدمن والسوبر أدمن فقط."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
@@ -3288,9 +3291,10 @@ class UniCoreViewModel(
             val matchedDeptId = depts.firstOrNull {
                 ArabicNormalizer.departmentsMatch(it.name, preset.departmentName)
             }?.id
-            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
-            val res = repository.publishScheduleTimetableAsSuperAdmin(
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Admin"
+            val res = adminGateway.publishTimetable(
                 context = appContext,
+                actorRole = _userRole.value,
                 timetableId = preset.id,
                 title = preset.title,
                 universitySubtitle = preset.universitySubtitle,
@@ -3301,8 +3305,7 @@ class UniCoreViewModel(
                 sectionScope = preset.sectionScope,
                 entries = preset.entries,
                 updatedByName = updaterName,
-                published = true,
-                governance = governance
+                published = true
             )
             res.onSuccess {
                 loadScheduleTimetablesInternal(forceServer = true)
@@ -3324,8 +3327,8 @@ class UniCoreViewModel(
         sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
     ) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) {
-                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageTimetable) {
+                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للأدمن والسوبر أدمن فقط."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
@@ -3353,9 +3356,10 @@ class UniCoreViewModel(
             val matchedDeptId = depts.firstOrNull {
                 ArabicNormalizer.departmentsMatch(it.name, finalDept)
             }?.id
-            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
-            val res = repository.publishScheduleTimetableAsSuperAdmin(
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Admin"
+            val res = adminGateway.publishTimetable(
                 context = appContext,
+                actorRole = _userRole.value,
                 timetableId = timetableId,
                 title = titleOverride?.trim()?.takeIf { it.length >= 2 } ?: parsed.title,
                 universitySubtitle = subtitleOverride?.trim()?.takeIf { it.isNotBlank() } ?: parsed.universitySubtitle,
@@ -3366,8 +3370,7 @@ class UniCoreViewModel(
                 sectionScope = finalScope,
                 entries = parsed.entries,
                 updatedByName = updaterName,
-                published = true,
-                governance = governance
+                published = true
             )
             res.onSuccess {
                 loadScheduleTimetablesInternal(forceServer = true)
@@ -3390,8 +3393,8 @@ class UniCoreViewModel(
         sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
     ) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) {
-                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للسوبر أدمن فقط."
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageTimetable) {
+                _statusBanner.value = "استيراد وتحديث جدول الفرقة متاح للأدمن والسوبر أدمن فقط."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
@@ -3420,9 +3423,10 @@ class UniCoreViewModel(
             val matchedDeptId = depts.firstOrNull {
                 ArabicNormalizer.departmentsMatch(it.name, finalDept)
             }?.id
-            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
-            val res = repository.publishScheduleTimetableAsSuperAdmin(
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Admin"
+            val res = adminGateway.publishTimetable(
                 context = appContext,
+                actorRole = _userRole.value,
                 timetableId = timetableId,
                 title = titleOverride?.trim()?.takeIf { it.length >= 2 } ?: parsed.title,
                 universitySubtitle = subtitleOverride?.trim()?.takeIf { it.isNotBlank() } ?: parsed.universitySubtitle,
@@ -3433,8 +3437,7 @@ class UniCoreViewModel(
                 sectionScope = finalScope,
                 entries = parsed.entries,
                 updatedByName = updaterName,
-                published = true,
-                governance = governance
+                published = true
             )
             res.onSuccess {
                 loadScheduleTimetablesInternal(forceServer = true)
@@ -3454,8 +3457,8 @@ class UniCoreViewModel(
         sectionScope: String = RenewableEnergyTimetablePreset.SECTION_SCOPE
     ) {
         viewModelScope.launch {
-            if (_userRole.value != UserRole.SUPER_ADMIN) {
-                _statusBanner.value = "مزامنة جدول الفرقة متاح للسوبر أدمن فقط."
+            if (!com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(_userRole.value).canManageTimetable) {
+                _statusBanner.value = "مزامنة جدول الفرقة متاح للأدمن والسوبر أدمن فقط."
                 return@launch
             }
             if (!checkWriteQuota()) return@launch
@@ -3476,9 +3479,10 @@ class UniCoreViewModel(
             val matchedDeptId = depts.firstOrNull {
                 ArabicNormalizer.departmentsMatch(it.name, finalDept)
             }?.id
-            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Super Admin"
-            val res = repository.publishScheduleTimetableAsSuperAdmin(
+            val updaterName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "Admin"
+            val res = adminGateway.publishTimetable(
                 context = appContext,
+                actorRole = _userRole.value,
                 timetableId = timetableId,
                 title = parsed.title,
                 universitySubtitle = parsed.universitySubtitle,
@@ -3489,8 +3493,7 @@ class UniCoreViewModel(
                 sectionScope = sectionScope.trim().ifBlank { parsed.sectionScope },
                 entries = parsed.entries,
                 updatedByName = updaterName,
-                published = true,
-                governance = governance
+                published = true
             )
             res.onSuccess {
                 loadScheduleTimetablesInternal(forceServer = true)
@@ -4239,6 +4242,43 @@ class UniCoreViewModel(
             _statusBanner.value = result.fold(
                 onSuccess = { "Settings saved." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Failed to update settings.") }
+            )
+        }
+    }
+
+    fun updateStudentAppSettings(
+        tutorialVideoUrl: String? = null,
+        tutorialVideoTitle: String? = null,
+        scheduleImportUrl: String? = null,
+        pomodoroFocusMinutes: Long = 25L,
+        pomodoroBreakMinutes: Long = 5L,
+        showAttendanceInProgress: Boolean = true,
+        progressAttendanceWeight: Long = 25L,
+        footerDevelopedBy: String? = null,
+        footerPoweredBy: String? = null,
+        footerDirectedBy: String? = null,
+        creditsTypewriterEnabled: Boolean = true,
+        creditsPlacements: List<String> = listOf("ALL")
+    ) {
+        viewModelScope.launch {
+            val result = adminGateway.updateStudentAppSettings(
+                actorRole = _userRole.value,
+                tutorialVideoUrl = tutorialVideoUrl,
+                tutorialVideoTitle = tutorialVideoTitle,
+                scheduleImportUrl = scheduleImportUrl,
+                pomodoroFocusMinutes = pomodoroFocusMinutes,
+                pomodoroBreakMinutes = pomodoroBreakMinutes,
+                showAttendanceInProgress = showAttendanceInProgress,
+                progressAttendanceWeight = progressAttendanceWeight,
+                footerDevelopedBy = footerDevelopedBy,
+                footerPoweredBy = footerPoweredBy,
+                footerDirectedBy = footerDirectedBy,
+                creditsTypewriterEnabled = creditsTypewriterEnabled,
+                creditsPlacements = creditsPlacements
+            )
+            _statusBanner.value = result.fold(
+                onSuccess = { "تم حفظ إعدادات تطبيق الطلاب." },
+                onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حفظ إعدادات تطبيق الطلاب.") }
             )
         }
     }

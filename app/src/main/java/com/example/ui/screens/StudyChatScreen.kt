@@ -852,8 +852,8 @@ private fun SectionMessagesFeedContent(
                                             }
                                         }
                                         Text(msg.text, style = MaterialTheme.typography.bodyMedium)
-                                        if (!msg.videoUrl.isNullOrBlank()) {
-                                            FilledTonalButton(onClick = { onOpenUrl(msg.videoUrl) }) {
+                                        msg.videoUrl?.takeIf { it.isNotBlank() }?.let { videoUrl ->
+                                            FilledTonalButton(onClick = { onOpenUrl(videoUrl) }) {
                                                 Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.size(6.dp))
                                                 Text(strings.watchVideoAction)

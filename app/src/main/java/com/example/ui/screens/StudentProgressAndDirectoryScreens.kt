@@ -1074,8 +1074,8 @@ private fun StudentProfileDetailScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        if (!item.courseTitle.isNullOrBlank()) {
-                            Text(item.courseTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        item.courseTitle?.takeIf { it.isNotBlank() }?.let { courseTitle ->
+                            Text(courseTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (sub?.status == "GRADED" && sub.score != null) {
                             Text(

@@ -82,7 +82,7 @@ object SecureFileValidator {
         )
     }
 
-    internal fun validateBytesAndStore(
+    fun validateBytesAndStore(
         displayName: String,
         rawMimeType: String,
         inputBytes: ByteArray,
@@ -144,7 +144,7 @@ object SecureFileValidator {
         )
     }
 
-    internal fun matchesMagicBytes(mimeType: String, bytes: ByteArray): Boolean {
+    fun matchesMagicBytes(mimeType: String, bytes: ByteArray): Boolean {
         if (bytes.size < 4) return false
         val isExeMz = bytes[0] == 0x4D.toByte() && bytes[1] == 0x5A.toByte()
         val isZipApk = bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()

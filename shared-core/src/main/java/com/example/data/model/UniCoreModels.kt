@@ -13,14 +13,12 @@ enum class UserRole {
     ADMIN,
     SUPER_ADMIN;
 
+    val canonicalKey: String
+        get() = com.unicore.core.rbac.UniCoreRbac.canonicalKey(this)
+
     companion object {
-        fun fromRaw(raw: String?): UserRole {
-            val normalized = raw?.trim()?.uppercase()?.replace('-', '_')
-            return when (normalized) {
-                "SUPER_ADMIN", "SUPERADMIN" -> SUPER_ADMIN
-                else -> entries.firstOrNull { it.name == normalized } ?: STUDENT
-            }
-        }
+        fun fromRaw(raw: String?): UserRole =
+            com.unicore.core.rbac.UniCoreRbac.parseRole(raw)
     }
 }
 

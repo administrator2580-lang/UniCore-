@@ -361,7 +361,7 @@ class AiTutorRepository {
             ) {
                 throw e
             }
-            if (com.example.BuildConfig.DEBUG) {
+            if (com.unicore.core.CoreRuntimeConfig.isDebugBuild) {
                 Log.w(TAG, "Primary model $modelName failed or timed out, falling back to gemini-3.8-flash", e)
             }
             null

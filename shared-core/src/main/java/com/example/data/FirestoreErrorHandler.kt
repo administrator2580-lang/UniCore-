@@ -1,10 +1,10 @@
 package com.example.data
 
 import android.util.Log
-import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.unicore.core.CoreRuntimeConfig
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,7 +28,7 @@ fun handleFirestoreError(
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    if (!BuildConfig.DEBUG) {
+    if (!CoreRuntimeConfig.isDebugBuild) {
         val code = (rootError as? FirebaseFirestoreException)?.code?.name ?: "UNKNOWN"
         Log.e("FirestoreError", "Firestore ${operationType.value} error ($code)")
         return "Firestore ${operationType.value} error ($code)"

@@ -1847,6 +1847,101 @@ class UniCoreGovernanceRepository(
         }
     }
 
+    /**
+     * Bounded Student-App UI & content settings update permitted for both ADMIN and SUPER_ADMIN.
+     * Deliberately excludes Super-Admin-only quota caps, AI kill-switch, Zero-Cost lock, and Jitsi domains.
+     */
+    suspend fun updateStudentAppSettingsAsAdmin(
+        tutorialVideoUrl: String? = null,
+        tutorialVideoTitle: String? = null,
+        scheduleImportUrl: String? = null,
+        pomodoroFocusMinutes: Long = 25L,
+        pomodoroBreakMinutes: Long = 5L,
+        showAttendanceInProgress: Boolean = true,
+        progressAttendanceWeight: Long = 25L,
+        footerDevelopedBy: String? = null,
+        footerPoweredBy: String? = null,
+        footerDirectedBy: String? = null,
+        creditsTypewriterEnabled: Boolean = true,
+        creditsPlacements: List<String> = listOf("ALL")
+    ): Result<Unit> {
+        val cleanTutorialUrl = when (val r = InputValidator.validateOptionalHttpsUrl(tutorialVideoUrl)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        val normalizedScheduleUrl = scheduleImportUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
+            com.example.util.XlsxHelper.normalizeScheduleImportUrl(it)
+        }
+        val cleanScheduleUrl = when (val r = InputValidator.validateOptionalHttpsUrl(normalizedScheduleUrl)) {
+            is InputValidator.ValidationResult.Valid -> r.value
+            is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
+        }
+        if (!tutorialVideoTitle.isNullOrBlank() && InputValidator.containsInjectionPayload(tutorialVideoTitle)) {
+            return Result.failure(UserValidationException("Tutorial title contains disallowed characters."))
+        }
+        if (!footerDevelopedBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerDevelopedBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
+        if (!footerPoweredBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerPoweredBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
+        if (!footerDirectedBy.isNullOrBlank() && InputValidator.containsInjectionPayload(footerDirectedBy)) {
+            return Result.failure(UserValidationException("Footer text contains disallowed characters."))
+        }
+        val cleanTutorialTitle = tutorialVideoTitle?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanDevelopedBy = footerDevelopedBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanPoweredBy = footerPoweredBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val cleanDirectedBy = footerDirectedBy?.let { InputValidator.sanitizeText(it).take(120) }?.takeIf { it.isNotBlank() }
+        val allowedPlacements = setOf("ALL", "NONE", "LOGIN", "HOME", "COURSES", "CHALLENGES", "PROFILE")
+        val cleanPlacements = creditsPlacements
+            .map { InputValidator.sanitizeText(it).trim().uppercase(Locale.ROOT) }
+            .filter { it in allowedPlacements }
+            .distinct()
+            .ifEmpty { listOf("NONE") }
+            .take(8)
+        val safeFocusMins = pomodoroFocusMinutes.coerceIn(1L, 180L)
+        val safeBreakMins = pomodoroBreakMinutes.coerceIn(1L, 60L)
+        val safeAttWeight = progressAttendanceWeight.coerceIn(0L, 60L)
+
+        val docPath = "system_settings/global"
+        return try {
+            val uid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "pomodoroFocusMinutes" to safeFocusMins,
+                "pomodoroBreakMinutes" to safeBreakMins,
+                "showAttendanceInProgress" to showAttendanceInProgress,
+                "progressAttendanceWeight" to safeAttWeight,
+                "creditsTypewriterEnabled" to creditsTypewriterEnabled,
+                "creditsPlacements" to cleanPlacements,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["tutorialVideoUrl"] = cleanTutorialUrl ?: FieldValue.delete()
+            updates["tutorialVideoTitle"] = cleanTutorialTitle ?: FieldValue.delete()
+            updates["scheduleImportUrl"] = cleanScheduleUrl ?: FieldValue.delete()
+            updates["footerDevelopedBy"] = cleanDevelopedBy ?: FieldValue.delete()
+            updates["footerPoweredBy"] = cleanPoweredBy ?: FieldValue.delete()
+            updates["footerDirectedBy"] = cleanDirectedBy ?: FieldValue.delete()
+
+            db.collection("system_settings").document("global").update(updates).await()
+
+            logAuditEvent(
+                action = if (cleanTutorialUrl != null) "TUTORIAL_UPDATED" else "SETTINGS_CHANGED",
+                severity = AuditSeverity.INFO,
+                targetPath = docPath,
+                details = "Admin updated student-app settings: pomodoro=${safeFocusMins}m/${safeBreakMins}m"
+            )
+            appContext?.let { UniCoreCacheManager.invalidateSystemSettingsSnapshot(it) }
+            _settingsRefreshTick.value += 1L
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // --- Student Roster Management & Super Admin Placement Editing ---
 
     fun observeStudentRoster(): Flow<List<StudentRosterEntry>> = flow {

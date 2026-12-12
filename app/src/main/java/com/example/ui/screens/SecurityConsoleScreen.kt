@@ -140,12 +140,14 @@ fun SecurityConsoleScreen(
     onReplySupportMessage: (SupportMessage, String, Uri?) -> Unit,
     onDeleteSupportMessage: (SupportMessage) -> Unit = {},
     onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>, String?, String?) -> Unit,
+    onUpdateStudentAppSettings: (String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onOpenDiagnostics: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     val isAr = strings.language == AppLanguage.ARABIC
+    val caps = com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(userRole)
     var showAuditLogs by remember { mutableStateOf(false) }
     val departments = (departmentsState as? UiState.Success)?.data.orEmpty()
     val academicSections = (academicSectionsState as? UiState.Success)?.data.orEmpty()
@@ -589,8 +591,8 @@ fun SecurityConsoleScreen(
             }
         }
 
-        // Student Code Roster Management (SUPER_ADMIN only)
-        if (userRole == UserRole.SUPER_ADMIN) {
+        // Student Code Roster Management (ADMIN + SUPER_ADMIN for import/add/edit; delete/clear-all SUPER_ADMIN only)
+        if (caps.canManageRoster) {
             item {
                 StudentRosterManagementCard(
                     rosterState = studentRosterState,
@@ -601,7 +603,8 @@ fun SecurityConsoleScreen(
                     onDownloadRosterTemplate = onDownloadRosterTemplate,
                     onUnlinkRosterClaim = onUnlinkRosterClaim,
                     onDeleteRosterEntry = onDeleteRosterEntry,
-                    onDeleteAllRosterEntries = onDeleteAllRosterEntries
+                    onDeleteAllRosterEntries = onDeleteAllRosterEntries,
+                    canDeleteRoster = caps.canClearAllRoster
                 )
             }
         }
@@ -651,12 +654,19 @@ fun SecurityConsoleScreen(
             }
         }
 
-        // Super Admin Policy Controls (SUPER_ADMIN only)
-        if (userRole == UserRole.SUPER_ADMIN) {
+        // Policy Controls: Full governance for SUPER_ADMIN, bounded Student-App display controls for ADMIN
+        if (caps.canEditQuotaAndSecuritySettings) {
             item {
                 SuperAdminControlsCard(
                     settings = systemSettings,
                     onUpdateSettings = onUpdateSettings
+                )
+            }
+        } else if (caps.canEditStudentAppSettings) {
+            item {
+                AdminStudentSettingsCard(
+                    settings = systemSettings,
+                    onSaveStudentSettings = onUpdateStudentAppSettings
                 )
             }
         }
@@ -768,7 +778,7 @@ fun SecurityConsoleScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ManagedSectionsCard(
+fun ManagedSectionsCard(
     sections: List<AcademicSection>,
     departments: List<AcademicDepartment>,
     onUpsertSection: (String?, String, String?, String?, String?, Long) -> Unit,
@@ -968,7 +978,7 @@ private fun ManagedSectionsCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SuperAdminControlsCard(
+fun SuperAdminControlsCard(
     settings: SystemSettings,
     onUpdateSettings: (Long, Long, Boolean, Boolean, String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>, String?, String?) -> Unit
 ) {
@@ -1287,6 +1297,200 @@ private fun SuperAdminControlsCard(
                     .testTag("save_super_admin_settings")
             ) {
                 Text(strings.savePolicyButton)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdminStudentSettingsCard(
+    settings: SystemSettings,
+    onSaveStudentSettings: (String?, String?, String?, Long, Long, Boolean, Long, String?, String?, String?, Boolean, List<String>) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.ARABIC
+    var tutorialTitle by remember(settings.tutorialVideoTitle) { mutableStateOf(settings.tutorialVideoTitle.orEmpty()) }
+    var tutorialUrl by remember(settings.tutorialVideoUrl) { mutableStateOf(settings.tutorialVideoUrl.orEmpty()) }
+    var scheduleImportUrl by remember(settings.scheduleImportUrl) { mutableStateOf(settings.scheduleImportUrl.orEmpty()) }
+    var pomodoroFocusText by remember(settings.pomodoroFocusMinutes) {
+        mutableStateOf(settings.pomodoroFocusMinutes.coerceIn(1L, 180L).toString())
+    }
+    var pomodoroBreakText by remember(settings.pomodoroBreakMinutes) {
+        mutableStateOf(settings.pomodoroBreakMinutes.coerceIn(1L, 60L).toString())
+    }
+    var showAttendanceInProgress by remember(settings.showAttendanceInProgress) {
+        mutableStateOf(settings.showAttendanceInProgress)
+    }
+    var attendanceWeightText by remember(settings.progressAttendanceWeight) {
+        mutableStateOf(settings.progressAttendanceWeight.coerceIn(0L, 60L).toString())
+    }
+    var footerDevelopedBy by remember(settings.footerDevelopedBy) { mutableStateOf(settings.footerDevelopedBy.orEmpty()) }
+    var footerPoweredBy by remember(settings.footerPoweredBy) { mutableStateOf(settings.footerPoweredBy.orEmpty()) }
+    var footerDirectedBy by remember(settings.footerDirectedBy) { mutableStateOf(settings.footerDirectedBy.orEmpty()) }
+    var creditsTypewriterEnabled by remember(settings.creditsTypewriterEnabled) {
+        mutableStateOf(settings.creditsTypewriterEnabled)
+    }
+    val creditsPlacements = remember(settings.creditsPlacements) {
+        settings.creditsPlacements.map { it.trim().uppercase() }.filter { it.isNotBlank() }.ifEmpty { listOf("ALL") }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_student_settings_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (isAr) "إعدادات تطبيق الطلاب والمحتوى" else "Student App Content & Display Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = if (isAr) {
+                    "تتحكم التعديلات هنا في تجربة تطبيق الطلاب (الفيديو الإرشادي، رابط الجدول، البومودورو، وزن الحضور، وتذييل المنصة) دون صلاحيات الحصص أو الأمان."
+                } else {
+                    "Controls published directly to the Student App (guide video, timetable sync URL, Pomodoro timers, attendance progress weight, footer credits)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pomodoroFocusText,
+                    onValueChange = { pomodoroFocusText = it.filter(Char::isDigit).take(3) },
+                    label = { Text(strings.pomodoroFocusMinutesLabel) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = pomodoroBreakText,
+                    onValueChange = { pomodoroBreakText = it.filter(Char::isDigit).take(2) },
+                    label = { Text(strings.pomodoroBreakMinutesLabel) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = tutorialTitle,
+                onValueChange = { tutorialTitle = it },
+                label = { Text(strings.editTutorialVideoTitle) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = tutorialUrl,
+                onValueChange = { tutorialUrl = it },
+                label = { Text(strings.editTutorialVideoUrl) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = scheduleImportUrl,
+                onValueChange = { scheduleImportUrl = it },
+                label = { Text(strings.scheduleImportUrlLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.showAttendanceInProgressLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = showAttendanceInProgress,
+                    onCheckedChange = { showAttendanceInProgress = it }
+                )
+            }
+
+            if (showAttendanceInProgress) {
+                OutlinedTextField(
+                    value = attendanceWeightText,
+                    onValueChange = { attendanceWeightText = it.filter(Char::isDigit).take(2) },
+                    label = { Text(strings.progressAttendanceWeightLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            OutlinedTextField(
+                value = footerDevelopedBy,
+                onValueChange = { footerDevelopedBy = it },
+                label = { Text(strings.footerDevelopedByLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = footerPoweredBy,
+                onValueChange = { footerPoweredBy = it },
+                label = { Text(strings.footerPoweredByLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = footerDirectedBy,
+                onValueChange = { footerDirectedBy = it },
+                label = { Text(strings.footerDirectedByLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.creditsTypewriterLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = creditsTypewriterEnabled,
+                    onCheckedChange = { creditsTypewriterEnabled = it }
+                )
+            }
+
+            Button(
+                onClick = {
+                    onSaveStudentSettings(
+                        tutorialUrl.trim().ifBlank { null },
+                        tutorialTitle.trim().ifBlank { null },
+                        scheduleImportUrl.trim().ifBlank { null },
+                        (pomodoroFocusText.toLongOrNull() ?: 25L).coerceIn(1L, 180L),
+                        (pomodoroBreakText.toLongOrNull() ?: 5L).coerceIn(1L, 60L),
+                        showAttendanceInProgress,
+                        (attendanceWeightText.toLongOrNull() ?: 25L).coerceIn(0L, 60L),
+                        footerDevelopedBy.trim().ifBlank { null },
+                        footerPoweredBy.trim().ifBlank { null },
+                        footerDirectedBy.trim().ifBlank { null },
+                        creditsTypewriterEnabled,
+                        creditsPlacements
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("save_admin_student_settings")
+            ) {
+                Text(if (isAr) "حفظ ونشر لتطبيق الطلاب" else "Publish to Student App")
             }
         }
     }

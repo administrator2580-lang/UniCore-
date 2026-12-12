@@ -13,7 +13,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.BuildConfig
+import com.unicore.core.CoreRuntimeConfig
 import com.example.security.InputValidator
 import com.example.security.RateLimiter
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -142,37 +142,37 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type received.")
             }
         } catch (e: GetCredentialCancellationException) {
-            if (BuildConfig.DEBUG) Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: NoCredentialException) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "NoCredentialException during Google Sign-In", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "NoCredentialException during Google Sign-In", e)
             onAuthError(
-                if (BuildConfig.DEBUG) {
+                if (CoreRuntimeConfig.isDebugBuild) {
                     "No Google credential available. Check: 1) Google account is signed in on phone, 2) Both SHA-1 & SHA-256 are saved in Firebase Console, 3) Wait ~5 min for sync."
                 } else {
                     "No Google account is currently available for sign-in on this device. Add or sign in to a Google account in device settings and try again."
                 }
             )
         } catch (e: GetCredentialProviderConfigurationException) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "Provider configuration error", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "Provider configuration error", e)
             onAuthError("Google Play Services Credential Provider is unavailable or needs an update on this device.")
         } catch (e: GetCredentialUnsupportedException) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "Credential Manager unsupported", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "Credential Manager unsupported", e)
             onAuthError("Google Credential Manager is not supported on this device.")
         } catch (e: GetCredentialException) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "Credential error (${e.type})", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "Credential error (${e.type})", e)
             val msg = e.message.orEmpty()
-            val friendly = if (BuildConfig.DEBUG && (msg.contains("28444") || msg.contains("Developer console", ignoreCase = true))) {
+            val friendly = if (CoreRuntimeConfig.isDebugBuild && (msg.contains("28444") || msg.contains("Developer console", ignoreCase = true))) {
                 "OAuth config mismatch (28444): verify SHA-1/SHA-256 for com.aistudio.unicore.kxmpzq and enable Google Sign-In in Firebase Auth."
             } else {
                 "Google Sign-In could not be completed. Please try again."
             }
             onAuthError(friendly)
         } catch (e: FirebaseAuthException) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "FirebaseAuthException (${e.errorCode})", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "FirebaseAuthException (${e.errorCode})", e)
             val friendly = when (e.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" ->
-                    if (BuildConfig.DEBUG) {
+                    if (CoreRuntimeConfig.isDebugBuild) {
                         "Google Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method."
                     } else {
                         "Google Sign-In is temporarily unavailable. Please contact support."
@@ -184,7 +184,7 @@ fun onGoogleSignInClicked(
             }
             onAuthError(friendly)
         } catch (e: Exception) {
-            if (BuildConfig.DEBUG) Log.e("Auth", "Google Sign-In failed", e)
+            if (CoreRuntimeConfig.isDebugBuild) Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(InputValidator.safeUserErrorMessage(e, "Google Sign-In failed. Please try again."))
         }
     }
@@ -200,7 +200,7 @@ fun signOut(
             try {
                 credentialManager?.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Throwable) {
-                if (BuildConfig.DEBUG) Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                if (CoreRuntimeConfig.isDebugBuild) Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
                 runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()

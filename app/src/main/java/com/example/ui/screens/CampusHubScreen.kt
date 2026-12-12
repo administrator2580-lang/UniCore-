@@ -527,7 +527,8 @@ fun CampusHubScreen(
         )
     }
 
-    if (showQuickTimetableDialog && userRole == UserRole.SUPER_ADMIN) {
+    val timetableCaps = com.unicore.core.rbac.UniCoreRbac.capabilitiesFor(userRole)
+    if (showQuickTimetableDialog && timetableCaps.canManageTimetable) {
         val activeBundle = scheduleTimetableState.bundles.firstOrNull { it.id == selectedTimetableBundleId }
             ?: scheduleTimetableState.bundles.firstOrNull()
         SuperAdminQuickTimetableDialog(
@@ -538,7 +539,8 @@ fun CampusHubScreen(
             onPublishRaw = onPublishTimetableRaw,
             onImportFileUri = onPublishTimetableUri,
             onSyncUrl = onPublishTimetableUrl,
-            onDeleteTimetable = onDeleteTimetable
+            onDeleteTimetable = onDeleteTimetable,
+            canDeleteTimetable = timetableCaps.canDeleteTimetable
         )
     }
 }
@@ -779,8 +781,8 @@ private fun ScheduleSectionView(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!slot.videoUrl.isNullOrBlank()) {
-                                        FilledTonalButton(onClick = { onOpenVideo(slot.videoUrl) }) {
+                                    slot.videoUrl?.takeIf { it.isNotBlank() }?.let { videoUrl ->
+                                        FilledTonalButton(onClick = { onOpenVideo(videoUrl) }) {
                                             Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.size(6.dp))
                                             Text(strings.watchVideoAction)
@@ -882,10 +884,10 @@ private fun ScheduleSectionView(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
-                            if (!item.courseTitle.isNullOrBlank()) {
+                            item.courseTitle?.takeIf { it.isNotBlank() }?.let { courseTitle ->
                                 Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
                                     Text(
-                                        text = item.courseTitle,
+                                        text = courseTitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )

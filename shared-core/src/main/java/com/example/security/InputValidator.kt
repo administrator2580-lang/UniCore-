@@ -1,6 +1,6 @@
 package com.example.security
 
-import com.example.BuildConfig
+import com.unicore.core.CoreRuntimeConfig
 import java.net.URI
 
 /**
@@ -182,7 +182,7 @@ object InputValidator {
                 msg.contains("appcheck", ignoreCase = true) ||
                 msg.contains("attestation", ignoreCase = true) ||
                 msg.contains("403") ->
-                if (BuildConfig.DEBUG) {
+                if (CoreRuntimeConfig.isDebugBuild) {
                     "App Check attestation failed (403). Debug APKs on a phone require an App Check debug token or unenforced AI Logic in Firebase Console."
                 } else {
                     "Security verification could not be completed. Please reopen the app and try again."

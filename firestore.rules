@@ -64,7 +64,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/doctors/$(request.auth.uid)) ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['DOCTOR', 'doctor']
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['DOCTOR', 'doctor', 'TA', 'ta', 'INSTRUCTOR', 'instructor']
         )
       );
     }
@@ -131,7 +131,7 @@ service cloud.firestore {
     }
 
     function hasPendingDoctorInvite() {
-      return hasPendingInviteRoles(['DOCTOR', 'doctor']);
+      return hasPendingInviteRoles(['DOCTOR', 'doctor', 'TA', 'ta', 'INSTRUCTOR', 'instructor']);
     }
 
     function matchesDoctorInviteScope(inviteData) {
@@ -324,7 +324,7 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
-        data.role in ['STUDENT', 'student', 'DOCTOR', 'doctor', 'ADMIN', 'admin', 'SUPER_ADMIN', 'super_admin'] &&
+        data.role in ['STUDENT', 'student', 'TA', 'ta', 'INSTRUCTOR', 'instructor', 'DOCTOR', 'doctor', 'ADMIN', 'admin', 'SUPER_ADMIN', 'super_admin'] &&
         data.aiCallsToday is int && data.aiCallsToday >= 0 && data.aiCallsToday <= 1000 &&
         data.writesToday is int && data.writesToday >= 0 && data.writesToday <= 5000 &&
         data.quotaDayKey is string && data.quotaDayKey.size() >= 8 && data.quotaDayKey.size() <= 16 &&
@@ -632,7 +632,7 @@ service cloud.firestore {
         data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 40 &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.senderRole in ['STUDENT', 'student', 'TA', 'ta', 'INSTRUCTOR', 'instructor', 'DOCTOR', 'doctor', 'ADMIN', 'admin', 'SUPER_ADMIN', 'super_admin'] &&
         data.messageType in ['NOTICE', 'MESSAGE'] &&
         (!('isPinned' in data) || data.isPinned is bool) &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
@@ -738,6 +738,9 @@ service cloud.firestore {
           'USER_SECTION_UPDATED',
           'USER_PLACEMENT_UPDATED',
           'ROSTER_IMPORTED',
+          'ROSTER_CLEARED',
+          'TIMETABLE_UPDATED',
+          'TIMETABLE_DELETED',
           'ATTENDANCE_SESSION_STARTED',
           'ATTENDANCE_SESSION_ENDED',
           'ATTENDANCE_SESSION_DELETED',
@@ -758,7 +761,7 @@ service cloud.firestore {
     function isValidRoleInvite(data) {
       return data.email is string && isValidEmailDocId(data.email) &&
         data.displayNameHint is string && data.displayNameHint.size() >= 2 && data.displayNameHint.size() <= 60 &&
-        data.assignedRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.assignedRole in ['STUDENT', 'DOCTOR', 'TA', 'INSTRUCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
         (!('assignedDepartmentIds' in data) || isValidStringList(data.assignedDepartmentIds, 30)) &&
         (!('assignedYears' in data) || isValidStringList(data.assignedYears, 20)) &&
         (!('assignedCourseIds' in data) || isValidStringList(data.assignedCourseIds, 60)) &&
@@ -790,7 +793,7 @@ service cloud.firestore {
       return data.channel in ['STUDENT_TO_ADMIN', 'ADMIN_TO_SUPER'] &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN'] &&
+        data.senderRole in ['STUDENT', 'DOCTOR', 'TA', 'INSTRUCTOR', 'ADMIN'] &&
         data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 100 &&
         data.body is string && data.body.size() >= 2 && data.body.size() <= 800 &&
         data.status in ['OPEN', 'REPLIED'] &&
@@ -815,7 +818,7 @@ service cloud.firestore {
       return data.roomId is string && isValidId(data.roomId) &&
         data.senderUid is string && isValidId(data.senderUid) &&
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 60 &&
-        data.senderRole in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.senderRole in ['STUDENT', 'DOCTOR', 'TA', 'INSTRUCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
         data.text is string && data.text.size() <= 800 &&
         (data.text.size() >= 1 || ('attachmentBase64' in data && data.attachmentBase64 is string && data.attachmentBase64.size() >= 1)) &&
         (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 80)) &&
@@ -929,7 +932,8 @@ service cloud.firestore {
           'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidSystemSettings(incoming());
-      allow update: if isSuperAdmin() &&
+      allow update: if (
+        isSuperAdmin() &&
         isValidId(settingId) &&
         isValidSystemSettings(incoming()) &&
         incoming().updatedBy == request.auth.uid &&
@@ -944,7 +948,22 @@ service cloud.firestore {
           'creditsTypewriterEnabled', 'creditsPlacements',
           'jitsiDomain', 'jitsiFallbackDomain',
           'updatedBy', 'updatedAt'
-        ]);
+        ])
+      ) || (
+        isAdmin() && !isSuperAdmin() && isActiveAccount() &&
+        settingId == 'global' &&
+        isValidSystemSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'tutorialVideoUrl', 'tutorialVideoTitle', 'scheduleImportUrl',
+          'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'showAttendanceInProgress', 'progressAttendanceWeight',
+          'footerDevelopedBy', 'footerPoweredBy', 'footerDirectedBy',
+          'creditsTypewriterEnabled', 'creditsPlacements',
+          'updatedBy', 'updatedAt'
+        ])
+      );
       allow delete: if false;
     }
 
@@ -1492,7 +1511,7 @@ service cloud.firestore {
           )
         )
       );
-      allow create: if isSuperAdmin() && isActiveAccount() &&
+      allow create: if isAdmin() && isActiveAccount() &&
         isValidId(timetableId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().updatedBy == request.auth.uid &&
@@ -1510,7 +1529,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         isValidScheduleTimetable(incoming());
-      allow update: if isSuperAdmin() && isActiveAccount() &&
+      allow update: if isAdmin() && isActiveAccount() &&
         isValidId(timetableId) &&
         incoming().updatedBy == request.auth.uid &&
         incoming().createdBy == existing().createdBy &&
@@ -1630,7 +1649,7 @@ service cloud.firestore {
         ) &&
         (
           incoming().senderRole == 'STUDENT' ||
-          (incoming().senderRole == 'DOCTOR' && isDoctor()) ||
+          (incoming().senderRole in ['DOCTOR', 'TA', 'INSTRUCTOR'] && isDoctor()) ||
           (incoming().senderRole == 'ADMIN' && isAdmin()) ||
           (incoming().senderRole == 'SUPER_ADMIN' && isSuperAdmin())
         ) &&
@@ -1917,7 +1936,7 @@ service cloud.firestore {
         isValidSupportMessage(incoming()) && (
           (!isAdmin() && incoming().channel == 'STUDENT_TO_ADMIN' && (
             incoming().senderRole == 'STUDENT' ||
-            (incoming().senderRole == 'DOCTOR' && isDoctor())
+            (incoming().senderRole in ['DOCTOR', 'TA', 'INSTRUCTOR'] && isDoctor())
           )) ||
           (isAdmin() && !isSuperAdmin() && incoming().channel == 'ADMIN_TO_SUPER' && incoming().senderRole == 'ADMIN')
         );
@@ -1982,7 +2001,7 @@ service cloud.firestore {
           ) || (
             isDoctor() &&
             isDoctorScopedData(incoming()) &&
-            incoming().senderRole == 'DOCTOR'
+            incoming().senderRole in ['DOCTOR', 'TA', 'INSTRUCTOR']
           ) || (
             isAdmin() && (
               incoming().senderRole in ['STUDENT', 'ADMIN'] ||
@@ -2022,7 +2041,7 @@ service cloud.firestore {
       // Students may only look up their exact code by doc ID (never list classmates)
       allow get: if isSignedIn() && isActiveAccount() && isValidStudentCodeId(studentCode);
       allow list: if isSignedIn() && isActiveAccount() && isStaff();
-      allow create: if isSuperAdmin() && isActiveAccount() &&
+      allow create: if isAdmin() && isActiveAccount() &&
         isValidStudentCodeId(studentCode) &&
         incoming().studentCode == studentCode &&
         incoming().updatedBy == request.auth.uid &&
@@ -2040,7 +2059,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         isValidStudentRoster(incoming()) && (
           (
-            isSuperAdmin() &&
+            isAdmin() &&
             incoming().updatedBy == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'studentName', 'normalizedName',
@@ -2307,7 +2326,7 @@ service cloud.firestore {
     function isValidLeaderboardEntry(data) {
       return data.userId is string && isValidId(data.userId) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
-        data.role in ['STUDENT', 'DOCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.role in ['STUDENT', 'DOCTOR', 'TA', 'INSTRUCTOR', 'ADMIN', 'SUPER_ADMIN'] &&
         (!('departmentId' in data) || data.departmentId == null || isValidId(data.departmentId)) &&
         (!('departmentName' in data) || data.departmentName == null || (data.departmentName is string && data.departmentName.size() <= 80)) &&
         (!('academicYear' in data) || data.academicYear == null || (data.academicYear is string && data.academicYear.size() <= 40)) &&

@@ -3,7 +3,8 @@ package com.example.data.repository
 import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
-import com.example.R
+import com.unicore.core.CoreRuntimeConfig
+import com.unicore.core.rbac.UniCoreRbac
 import com.example.data.OperationType
 import com.example.data.cache.UniCoreCacheManager
 import com.example.data.handleFirestoreError
@@ -96,9 +97,7 @@ class UniCoreRepository(
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        FirebaseFirestore.getInstance(CoreRuntimeConfig.firestoreDatabaseId)
     )
 
     companion object {
@@ -114,7 +113,7 @@ class UniCoreRepository(
                 .getSharedPreferences(FAST_SESSION_PREFS, Context.MODE_PRIVATE)
                 .getString("role_$uid", null)
                 ?: return null
-            return UserRole.entries.firstOrNull { it.name == raw }
+            return UniCoreRbac.parseRole(raw)
         }
     }
 
@@ -4475,7 +4474,7 @@ class UniCoreRepository(
         val uid = requireUserId()
         val projectId = com.google.firebase.FirebaseApp.getInstance().options.projectId
             ?: "gen-lang-client-0870704520"
-        val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+        val databaseId = CoreRuntimeConfig.firestoreDatabaseId
         return com.example.security.SuperAdminDiagnosticsEngine.runSecurityProbes(
             db = db,
             projectId = projectId,

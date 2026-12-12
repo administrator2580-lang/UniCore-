@@ -2755,12 +2755,22 @@ test("29. Super Admin exclusively controls Pomodoro timer durations and global F
     })
   );
 
-  // Regular Admin, Student, and unauthenticated clients CANNOT modify or list system_settings
-  await assertFails(
+  // Regular Admin CAN update bounded student-app settings (Pomodoro / Footer Credits),
+  // but CANNOT modify SuperAdmin-only security/quota/Jitsi fields or list system_settings
+  await assertSucceeds(
     adminDb.collection("system_settings").doc("global").update({
-      pomodoroFocusMinutes: 15,
+      pomodoroFocusMinutes: 30,
+      footerDevelopedBy: "Admin Updated Credits",
       updatedBy: ADMIN_UID,
       updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    adminDb.collection("system_settings").doc("global").update({
+      zeroCostLockActive: true,
+      dailyAiLimitPerUser: 99,
+      updatedBy: ADMIN_UID,
+      updatedAt: pastDate(4),
     })
   );
   await assertFails(
@@ -2875,17 +2885,7 @@ test("31. Student Roster verification, single-claim lock, and Super Admin placem
   const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
   const bobDb = testEnv.authenticatedContext(STUDENT_B).firestore();
 
-  // Regular Admin and Students CANNOT create/modify/delete student_roster
-  await assertFails(
-    adminDb.collection("student_roster").doc("2026001").set({
-      studentCode: "2026001",
-      studentName: "أحمد علي محمد",
-      normalizedName: "احمد علي محمد",
-      updatedBy: ADMIN_UID,
-      createdAt: pastDate(),
-      updatedAt: pastDate(),
-    })
-  );
+  // Students CANNOT create/modify/delete student_roster
   await assertFails(
     aliceDb.collection("student_roster").doc("2026001").set({
       studentCode: "2026001",
@@ -2896,6 +2896,20 @@ test("31. Student Roster verification, single-claim lock, and Super Admin placem
       updatedAt: pastDate(),
     })
   );
+
+  // Regular Admin CAN create/update roster entries (import/edit) but CANNOT delete entries
+  await assertSucceeds(
+    adminDb.collection("student_roster").doc("2026002_admin").set({
+      studentCode: "2026002_admin",
+      studentName: "أحمد علي محمد",
+      normalizedName: "احمد علي محمد",
+      updatedBy: ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(adminDb.collection("student_roster").doc("2026002_admin").delete());
+  await assertSucceeds(superDb.collection("student_roster").doc("2026002_admin").delete());
 
   // Super Admin creates roster entry for Alice
   await assertSucceeds(
@@ -4004,9 +4018,14 @@ test("39. Cohort schedule_timetables: Super Admin write-only, 1-read Year/Sectio
     updatedAt: pastDate(),
   };
 
-  // Regular Admin & Student CANNOT create/publish schedule_timetables
-  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").set({ ...reDocPayload, createdBy: ADMIN_UID, updatedBy: ADMIN_UID }));
+  // Student CANNOT create/publish schedule_timetables
   await assertFails(aliceDb.collection("schedule_timetables").doc("re_y1_2026_2027").set({ ...reDocPayload, createdBy: STUDENT_A, updatedBy: STUDENT_A }));
+
+  // Regular Admin CAN publish and update cohort schedule_timetables, CANNOT delete
+  await assertSucceeds(adminDb.collection("schedule_timetables").doc("re_y1_admin_pub").set({ ...reDocPayload, createdBy: ADMIN_UID, updatedBy: ADMIN_UID, updatedByName: "Admin Carol" }));
+  await assertSucceeds(adminDb.collection("schedule_timetables").doc("re_y1_admin_pub").update({ version: 2, updatedBy: ADMIN_UID, updatedAt: pastDate(5) }));
+  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_admin_pub").delete());
+  await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_admin_pub").delete());
 
   // Super Admin publishes in 1 single document write
   await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").set(reDocPayload));
@@ -4032,10 +4051,123 @@ test("39. Cohort schedule_timetables: Super Admin write-only, 1-read Year/Sectio
   const civilDb = testEnv.authenticatedContext("stu_civil").firestore();
   await assertFails(civilDb.collection("schedule_timetables").doc("re_y1_2026_2027").get());
 
-  // Regular Admin and Student cannot update or delete; Super Admin can update & delete
-  await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").update({ version: 2, updatedBy: ADMIN_UID, updatedAt: pastDate(5) }));
+  // Student cannot update or delete; Super Admin can update & delete
+  await assertFails(aliceDb.collection("schedule_timetables").doc("re_y1_2026_2027").update({ version: 2, updatedBy: STUDENT_A, updatedAt: pastDate(5) }));
   await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").update({ version: 2, updatedAt: pastDate(5) }));
   await assertFails(adminDb.collection("schedule_timetables").doc("re_y1_2026_2027").delete());
   await assertSucceeds(superDb.collection("schedule_timetables").doc("re_y1_2026_2027").delete());
 });
+
+test("40. Unified 4-role RBAC (student, ta/instructor, admin, super_admin), scoped TA isolation, and audit log actions", async () => {
+  await seedRolesAndBaseData();
+  const TA_UID = "ta_mahmoud";
+  const INSTRUCTOR_UID = "inst_nadia";
+  const taDb = testEnv.authenticatedContext(TA_UID).firestore();
+  const instDb = testEnv.authenticatedContext(INSTRUCTOR_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const superDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: BOOTSTRAP_EMAIL, email_verified: true }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate(10000);
+    await db.collection("users").doc(TA_UID).set({
+      userId: TA_UID,
+      displayName: "Eng. Mahmoud TA",
+      role: "ta",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_re_101"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-12",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(INSTRUCTOR_UID).set({
+      userId: INSTRUCTOR_UID,
+      displayName: "Dr. Nadia Instructor",
+      role: "instructor",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_re_101"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-12",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // TA ('role: "ta"') and Instructor ('role: "instructor"') can manage scoped lectures & assignments
+  await assertSucceeds(
+    taDb.collection("lectures").doc("lec_ta_re_1").set({
+      title: "RE Sec 1 Tutorial",
+      courseName: "Renewable Energy",
+      courseId: "course_re_101",
+      doctorId: TA_UID,
+      doctorName: "Eng. Mahmoud TA",
+      year: "الفرقة الأولى",
+      academicYear: "الفرقة الأولى",
+      section: "سكشن 1",
+      sectionName: "سكشن 1",
+      sectionKey: "sec_1",
+      departmentId: "dept_re",
+      scheduledAt: Date.now() + 60000,
+      status: "scheduled",
+      roomName: "unicore-ta-re-1",
+      published: true,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // TA CANNOT touch Admin/SuperAdmin domains (roster, timetables, academic_sections, audit_logs, role_invites)
+  await assertFails(
+    taDb.collection("student_roster").doc("2026777").set({
+      studentCode: "2026777",
+      studentName: "Unauthorized Student",
+      normalizedName: "unauthorized student",
+      updatedBy: TA_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(
+    instDb.collection("academic_sections").doc("sec_hack").set({
+      name: "Hack Sec",
+      sectionKey: "sec_hack",
+      updatedBy: INSTRUCTOR_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertFails(taDb.collection("audit_logs").get());
+  await assertFails(adminDb.collection("audit_logs").get());
+
+  // Super Admin can write ROSTER_CLEARED & TIMETABLE_UPDATED & read audit_logs
+  await assertSucceeds(
+    superDb.collection("audit_logs").doc("log_roster_cleared").set({
+      actorUid: SUPER_ADMIN_UID,
+      actorLabel: "Super Dave",
+      action: "ROSTER_CLEARED",
+      severity: "CRITICAL",
+      targetPath: "student_roster",
+      details: "Cleared all 120 student roster records.",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("audit_logs").doc("log_tt_updated").set({
+      actorUid: ADMIN_UID,
+      actorLabel: "Admin Carol",
+      action: "TIMETABLE_UPDATED",
+      severity: "INFO",
+      targetPath: "schedule_timetables/re_y1",
+      details: "Updated cohort timetable.",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(superDb.collection("audit_logs").get());
+});
+
 

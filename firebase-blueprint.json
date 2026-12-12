@@ -53,7 +53,7 @@
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID." },
         "displayName": { "type": "string", "description": "Sanitized display name." },
-        "role": { "type": "string", "enum": ["STUDENT", "ADMIN", "SUPER_ADMIN", "super_admin"], "description": "RBAC role." },
+        "role": { "type": "string", "enum": ["student", "ta", "instructor", "doctor", "admin", "super_admin", "STUDENT", "TA", "INSTRUCTOR", "DOCTOR", "ADMIN", "SUPER_ADMIN"], "description": "Unified RBAC role." },
         "aiCallsToday": { "type": "integer", "description": "Daily AI Logic usage counter." },
         "writesToday": { "type": "integer", "description": "Daily Firestore write counter." },
         "quotaDayKey": { "type": "string", "description": "UTC date string YYYY-MM-DD for quota reset." },

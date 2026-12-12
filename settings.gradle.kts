@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "UniCore"
 
+include(":shared-core")
 include(":app")

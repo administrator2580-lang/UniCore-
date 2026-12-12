@@ -131,26 +131,28 @@ fun OnboardingPlacementDialog(
     fun applyRosterDefaults(entry: StudentRosterEntry?) {
         rosterPreview = entry
         if (entry == null) return
-        if (!entry.departmentId.isNullOrBlank()) {
-            selectedDeptId = entry.departmentId
-        } else if (!entry.departmentName.isNullOrBlank()) {
+        val entryDeptId = entry.departmentId?.takeIf { it.isNotBlank() }
+        val entryDeptName = entry.departmentName?.takeIf { it.isNotBlank() }
+        if (entryDeptId != null) {
+            selectedDeptId = entryDeptId
+        } else if (entryDeptName != null) {
             val matchedDept = departments.firstOrNull {
                 ArabicNormalizer.normalizeArabicName(it.name) ==
-                    ArabicNormalizer.normalizeArabicName(entry.departmentName)
+                    ArabicNormalizer.normalizeArabicName(entryDeptName)
             }
             if (matchedDept != null) {
                 selectedDeptId = matchedDept.id
                 customDepartmentName = matchedDept.name
             } else {
                 selectedDeptId = null
-                customDepartmentName = entry.departmentName
+                customDepartmentName = entryDeptName
             }
         }
-        if (!entry.academicYear.isNullOrBlank()) {
-            selectedYear = entry.academicYear
+        entry.academicYear?.takeIf { it.isNotBlank() }?.let {
+            selectedYear = it
         }
-        if (!entry.sectionName.isNullOrBlank()) {
-            sectionName = entry.sectionName
+        entry.sectionName?.takeIf { it.isNotBlank() }?.let {
+            sectionName = it
         }
     }
 

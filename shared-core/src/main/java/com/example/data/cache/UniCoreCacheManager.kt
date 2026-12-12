@@ -572,7 +572,7 @@ object UniCoreCacheManager {
         }
     }
 
-    internal fun pruneDirectoryLru(
+    fun pruneDirectoryLru(
         dir: File,
         maxBytes: Long,
         excludePrefix: String? = null

@@ -184,7 +184,7 @@ class GoogleDriveSyncRepository(
         }
     }
 
-    internal fun parseEmbeddedFolderHtml(html: String, folder: DriveFolderLink): List<DriveSyncedFile> {
+    fun parseEmbeddedFolderHtml(html: String, folder: DriveFolderLink): List<DriveSyncedFile> {
         val results = mutableListOf<DriveSyncedFile>()
         val seenIds = mutableSetOf<String>()
 
@@ -524,7 +524,7 @@ class GoogleDriveSyncRepository(
         }
     }
 
-    internal fun extractConfirmDownloadUrl(html: String, baseUrl: String): String? {
+    fun extractConfirmDownloadUrl(html: String, baseUrl: String): String? {
         val formMatch = Regex(
             """<form\b[^>]*id=["']download-form["'][^>]*action=["']([^"']+)["'][^>]*>([\s\S]*?)</form>""",
             RegexOption.IGNORE_CASE
@@ -600,7 +600,7 @@ class GoogleDriveSyncRepository(
         return "Drive File (${itemId.take(8)})"
     }
 
-    internal fun extractFileNameFromContentDisposition(header: String?): String? {
+    fun extractFileNameFromContentDisposition(header: String?): String? {
         if (header.isNullOrBlank()) return null
         val utf8Match = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)""", RegexOption.IGNORE_CASE).find(header)
         if (utf8Match != null) {
@@ -633,7 +633,7 @@ class GoogleDriveSyncRepository(
     private fun stripHtmlTags(raw: String): String =
         raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
 
-    internal fun unescapeHtml(raw: String): String {
+    fun unescapeHtml(raw: String): String {
         val named = raw
             .replace("&amp;", "&")
             .replace("&lt;", "<")
@@ -683,7 +683,7 @@ class GoogleDriveSyncRepository(
         saveSyncedIndexToDir(File(context.filesDir, "course_cache"), files)
     }
 
-    internal fun saveSyncedIndexToDir(cacheRoot: File, files: List<DriveSyncedFile>) {
+    fun saveSyncedIndexToDir(cacheRoot: File, files: List<DriveSyncedFile>) {
         runCatching {
             cacheRoot.mkdirs()
             val indexFile = File(cacheRoot, INDEX_FILE_NAME)
@@ -716,7 +716,7 @@ class GoogleDriveSyncRepository(
         loadSyncedIndexFromDir(File(context.filesDir, "course_cache"))
     }
 
-    internal fun loadSyncedIndexFromDir(cacheRoot: File): List<DriveSyncedFile> {
+    fun loadSyncedIndexFromDir(cacheRoot: File): List<DriveSyncedFile> {
         return runCatching {
             val indexFile = File(cacheRoot, INDEX_FILE_NAME)
             if (!indexFile.exists() || indexFile.length() <= 0L) return emptyList()
@@ -839,7 +839,7 @@ class GoogleDriveSyncRepository(
         getDownloadedFileIdsFromDir(File(context.filesDir, "course_cache"))
     }
 
-    internal fun getDownloadedFileIdsFromDir(cacheRoot: File): Set<String> {
+    fun getDownloadedFileIdsFromDir(cacheRoot: File): Set<String> {
         return runCatching {
             if (!cacheRoot.exists()) return emptySet()
             val ids = mutableSetOf<String>()
@@ -865,7 +865,7 @@ class GoogleDriveSyncRepository(
         deleteOfflineFileFromDir(File(context.filesDir, "course_cache"), fileId)
     }
 
-    internal fun deleteOfflineFileFromDir(cacheRoot: File, fileId: String): Boolean {
+    fun deleteOfflineFileFromDir(cacheRoot: File, fileId: String): Boolean {
         val safeFileId = fileId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(128)
         if (safeFileId.isBlank()) return false
         val itemCacheDir = File(cacheRoot, "gdrive_$safeFileId")

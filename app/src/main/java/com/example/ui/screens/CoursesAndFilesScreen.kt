@@ -1257,9 +1257,9 @@ private fun CourseCard(
                 }
             }
 
-            if (!course.videoUrl.isNullOrBlank()) {
+            course.videoUrl?.takeIf { it.isNotBlank() }?.let { videoUrl ->
                 FilledTonalButton(
-                    onClick = { onOpenLink(course.videoUrl) },
+                    onClick = { onOpenLink(videoUrl) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("watch_course_video_${course.id}")
@@ -1278,9 +1278,9 @@ private fun CourseCard(
                 }
             }
 
-            if (!course.materialLink.isNullOrBlank()) {
+            course.materialLink?.takeIf { it.isNotBlank() }?.let { materialLink ->
                 OutlinedButton(
-                    onClick = { onOpenLink(course.materialLink) },
+                    onClick = { onOpenLink(materialLink) },
                     modifier = Modifier.testTag("open_course_link_${course.id}")
                 ) {
                     Icon(

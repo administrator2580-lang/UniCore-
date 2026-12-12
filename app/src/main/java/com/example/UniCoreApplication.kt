@@ -347,6 +347,13 @@ class UniCoreApplication : Application() {
         StartupCrashGuard.recordStage(this, "app_create")
         StartupCrashGuard.recordLaunchStart(this)
 
+        runCatching {
+            com.unicore.core.CoreRuntimeConfig.initialize(
+                isDebugBuild = BuildConfig.DEBUG,
+                firestoreDatabaseId = getString(R.string.firestore_database_id)
+            )
+        }
+
         if (!StartupCrashGuard.isFullRecoveryMode(this)) {
             StartupCrashGuard.recordStage(this, "firebase_app_init")
             runCatching {

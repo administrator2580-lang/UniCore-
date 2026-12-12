@@ -65,6 +65,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".adminapp.AdminPortalActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.MyApplication" />
+
         <receiver
             android:name=".notifications.AssignmentReminderReceiver"
             android:exported="false" />

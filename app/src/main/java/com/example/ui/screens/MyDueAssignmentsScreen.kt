@@ -728,8 +728,8 @@ private fun AssignmentCard(
                     }
                 }
 
-                if (!item.videoUrl.isNullOrBlank()) {
-                    OutlinedButton(onClick = { onOpenLink(item.videoUrl) }) {
+                item.videoUrl?.takeIf { it.isNotBlank() }?.let { videoUrl ->
+                    OutlinedButton(onClick = { onOpenLink(videoUrl) }) {
                         Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text(strings.watchVideoAction, maxLines = 1, overflow = TextOverflow.Ellipsis)

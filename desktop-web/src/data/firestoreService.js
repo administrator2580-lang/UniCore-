@@ -145,7 +145,7 @@ export function normalizeUserRole(raw) {
     .replace(/[-\s]+/g, '_');
   if (upper === 'SUPER_ADMIN' || upper === 'SUPERADMIN') return 'SUPER_ADMIN';
   if (upper === 'ADMIN') return 'ADMIN';
-  if (upper === 'DOCTOR') return 'DOCTOR';
+  if (upper === 'DOCTOR' || upper === 'TA' || upper === 'INSTRUCTOR' || upper === 'TEACHING_ASSISTANT') return 'DOCTOR';
   return 'STUDENT';
 }
 
