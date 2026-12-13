@@ -1650,7 +1650,10 @@ class UniCoreGovernanceRepository(
         targetYear: String? = null,
         targetSection: String? = null,
         targetRoute: String? = null,
-        targetEntityId: String? = null
+        targetEntityId: String? = null,
+        courseId: String? = null,
+        isUrgent: Boolean = false,
+        urgentType: String? = null
     ): Result<Unit> {
         val cleanTitle = when (val r = InputValidator.validateBoundedText(title, "Notification title", 2, 100)) {
             is InputValidator.ValidationResult.Valid -> r.value
@@ -1691,6 +1694,9 @@ class UniCoreGovernanceRepository(
             }
             val cleanRoute = InputValidator.sanitizeText(targetRoute ?: defaultRoute).take(40)
             val cleanEntityId = targetEntityId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+            val cleanCourseId = courseId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+            val cleanUrgentType = urgentType?.trim()?.uppercase()?.take(40)
+                ?.takeIf { it in setOf("TIME_CHANGE", "CANCELLED", "ROOM_CHANGE", "LIVE_STARTED", "CUSTOM") }
 
             val payload = mutableMapOf<String, Any>(
                 "title" to cleanTitle,
@@ -1704,6 +1710,9 @@ class UniCoreGovernanceRepository(
             )
             if (cleanRoute.isNotBlank()) payload["targetRoute"] = cleanRoute
             if (cleanEntityId != null) payload["targetEntityId"] = cleanEntityId
+            if (cleanCourseId != null) payload["courseId"] = cleanCourseId
+            if (isUrgent) payload["isUrgent"] = true
+            if (cleanUrgentType != null) payload["urgentType"] = cleanUrgentType
 
             if (safeTarget == "ALL") {
                 if (!targetDepartmentId.isNullOrBlank()) {
@@ -1715,17 +1724,23 @@ class UniCoreGovernanceRepository(
                 }
                 if (!targetSection.isNullOrBlank()) {
                     val cleanSec = InputValidator.sanitizeText(targetSection).take(40)
-                    if (cleanSec.isNotBlank()) payload["targetSection"] = cleanSec
+                    if (cleanSec.isNotBlank()) {
+                        payload["targetSection"] = cleanSec
+                        val secKey = ArabicNormalizer.normalizeSectionKey(cleanSec)
+                        if (secKey.isNotBlank() && secKey != "ALL") {
+                            payload["targetSectionKey"] = secKey
+                        }
+                    }
                 }
             }
 
             db.collection("notifications").document(notifId).set(payload).await()
 
             logAuditEvent(
-                action = "NOTIFICATION_SENT",
-                severity = AuditSeverity.INFO,
+                action = if (isUrgent) "URGENT_ALERT_SENT" else "NOTIFICATION_SENT",
+                severity = if (isUrgent) AuditSeverity.WARN else AuditSeverity.INFO,
                 targetPath = docPath,
-                details = "Sent ${category.name} notification to $safeTarget ($safeTargetYear)."
+                details = "Sent ${if (isUrgent) "URGENT " else ""}${category.name} notification to $safeTarget ($safeTargetYear)."
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

@@ -840,7 +840,9 @@ class UniCoreViewModel(
                     p.tab == "HOME" -> _homeSummaryRefreshTick.flatMapLatest {
                         repository.fetchScheduleItemsCached(p.isStaff, p.year)
                     }.asUiState("schedule_items")
-                    else -> flowOf(UiState.Success(emptyList()))
+                    else -> flowOf(
+                        UiState.Success(repository.getPeekScheduleItemsCached(p.isStaff, p.year).orEmpty())
+                    )
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
@@ -3970,10 +3972,29 @@ class UniCoreViewModel(
         targetDepartmentId: String? = null,
         targetDepartmentName: String? = null,
         targetYear: String? = null,
-        targetSection: String? = null
+        targetSection: String? = null,
+        targetRoute: String? = null,
+        targetEntityId: String? = null,
+        courseId: String? = null,
+        isUrgent: Boolean = false,
+        urgentType: String? = null
     ) {
         viewModelScope.launch {
-            if (_userRole.value == UserRole.STUDENT) return@launch
+            val role = _userRole.value
+            if (role == UserRole.STUDENT) return@launch
+            if (role == UserRole.DOCTOR) {
+                val allowed = AcademicScopeFilter.matchesDoctorScope(
+                    userProfile = userProfile.value,
+                    itemCourseId = courseId,
+                    itemDeptId = targetDepartmentId,
+                    itemYear = targetYear
+                )
+                if (!allowed) {
+                    _statusBanner.value = "لا يمكنك إرسال تنبيه خارج نطاق القسم أو الفرقة أو المادة المسندة لك."
+                    return@launch
+                }
+            }
+            if (!checkWriteQuota()) return@launch
             val res = governance.sendNotification(
                 title = title,
                 body = body,
@@ -3982,10 +4003,17 @@ class UniCoreViewModel(
                 targetDepartmentId = targetDepartmentId,
                 targetDepartmentName = targetDepartmentName,
                 targetYear = targetYear,
-                targetSection = targetSection
+                targetSection = targetSection,
+                targetRoute = targetRoute,
+                targetEntityId = targetEntityId,
+                courseId = courseId,
+                isUrgent = isUrgent,
+                urgentType = urgentType
             )
             _statusBanner.value = res.fold(
-                onSuccess = { "Notification sent." },
+                onSuccess = {
+                    if (isUrgent) "تم إرسال التنبيه العاجل للطلاب المستهدفين." else "Notification sent."
+                },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "Could not send notification.") }
             )
         }

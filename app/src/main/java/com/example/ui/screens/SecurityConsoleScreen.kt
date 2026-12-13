@@ -99,6 +99,8 @@ fun SecurityConsoleScreen(
     currentThemeMode: AppThemeMode,
     systemNotificationsEnabled: Boolean,
     notificationSoundEnabled: Boolean,
+    lectureRemindersEnabled: Boolean = true,
+    liveAlertsEnabled: Boolean = true,
     auditLogsState: UiState<List<AuditLog>>,
     usersDirectoryState: UiState<List<UserProfile>>,
     roleInvitesState: UiState<List<RoleInvite>>,
@@ -112,6 +114,8 @@ fun SecurityConsoleScreen(
     onSetThemeMode: (AppThemeMode) -> Unit,
     onSetSystemNotifications: (Boolean) -> Unit,
     onSetNotificationSound: (Boolean) -> Unit,
+    onSetLectureReminders: (Boolean) -> Unit = {},
+    onSetLiveAlerts: (Boolean) -> Unit = {},
     onTestSound: () -> Unit,
     onForceRefresh: () -> Unit = {},
     onOpenPlacementEditor: () -> Unit,
@@ -505,6 +509,56 @@ fun SecurityConsoleScreen(
                             checked = notificationSoundEnabled,
                             onCheckedChange = onSetNotificationSound,
                             modifier = Modifier.testTag("sound_notifications_switch")
+                        )
+                    }
+
+                    // 30m Lecture & Section Local Reminders Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = strings.lectureRemindersLabel,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = strings.lectureRemindersSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = lectureRemindersEnabled && systemNotificationsEnabled && hasSystemPermission,
+                            enabled = systemNotificationsEnabled,
+                            onCheckedChange = onSetLectureReminders,
+                            modifier = Modifier.testTag("lecture_reminders_switch")
+                        )
+                    }
+
+                    // Live Broadcast Alerts Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = strings.liveAlertsLabel,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = strings.liveAlertsSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = liveAlertsEnabled && systemNotificationsEnabled && hasSystemPermission,
+                            enabled = systemNotificationsEnabled,
+                            onCheckedChange = onSetLiveAlerts,
+                            modifier = Modifier.testTag("live_alerts_switch")
                         )
                     }
 

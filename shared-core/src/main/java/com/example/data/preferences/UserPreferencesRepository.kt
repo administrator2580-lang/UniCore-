@@ -45,8 +45,12 @@ data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val systemNotificationsEnabled: Boolean = true,
     val notificationSoundEnabled: Boolean = true,
+    val lectureRemindersEnabled: Boolean = true,
+    val liveAlertsEnabled: Boolean = true,
     val readNotificationIds: Set<String> = emptySet(),
     val scheduledReminderIds: Set<String> = emptySet(),
+    val scheduledClassReminderKeys: Set<String> = emptySet(),
+    val notifiedLiveLectureIds: Set<String> = emptySet(),
     val funXp: Int = 0,
     val funStreak: Int = 0,
     val funRoundsCompleted: Int = 0,
@@ -90,8 +94,12 @@ class UserPreferencesRepository(private val context: Context) {
                 themeMode = AppThemeMode.fromRaw(prefs[KEY_THEME_MODE]),
                 systemNotificationsEnabled = prefs[KEY_SYSTEM_NOTIFICATIONS] ?: true,
                 notificationSoundEnabled = prefs[KEY_SOUND_ENABLED] ?: true,
+                lectureRemindersEnabled = prefs[KEY_LECTURE_REMINDERS] ?: true,
+                liveAlertsEnabled = prefs[KEY_LIVE_ALERTS] ?: true,
                 readNotificationIds = prefs[KEY_READ_NOTIFICATION_IDS] ?: emptySet(),
                 scheduledReminderIds = prefs[KEY_SCHEDULED_REMINDERS] ?: emptySet(),
+                scheduledClassReminderKeys = prefs[KEY_CLASS_REMINDER_KEYS] ?: emptySet(),
+                notifiedLiveLectureIds = prefs[KEY_NOTIFIED_LIVE_IDS] ?: emptySet(),
                 funXp = prefs[KEY_FUN_XP] ?: 0,
                 funStreak = prefs[KEY_FUN_STREAK] ?: 0,
                 funRoundsCompleted = prefs[KEY_FUN_ROUNDS_COMPLETED] ?: 0,
@@ -146,6 +154,18 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLectureRemindersEnabled(enabled: Boolean) {
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_LECTURE_REMINDERS] = enabled
+        }
+    }
+
+    suspend fun setLiveAlertsEnabled(enabled: Boolean) {
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_LIVE_ALERTS] = enabled
+        }
+    }
+
     suspend fun markNotificationRead(notificationId: String) {
         if (notificationId.isBlank()) return
         context.userPrefsDataStore.edit { prefs ->
@@ -170,6 +190,21 @@ class UserPreferencesRepository(private val context: Context) {
             val current = prefs[KEY_SCHEDULED_REMINDERS] ?: emptySet()
             val updated = (current + reminderKey).toList().takeLast(200).toSet()
             prefs[KEY_SCHEDULED_REMINDERS] = updated
+        }
+    }
+
+    suspend fun replaceScheduledClassReminderKeys(keys: Set<String>) {
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[KEY_CLASS_REMINDER_KEYS] = keys.toList().take(60).toSet()
+        }
+    }
+
+    suspend fun markLiveLectureNotified(sessionDedupKey: String) {
+        if (sessionDedupKey.isBlank()) return
+        context.userPrefsDataStore.edit { prefs ->
+            val current = prefs[KEY_NOTIFIED_LIVE_IDS] ?: emptySet()
+            val updated = (current + sessionDedupKey).toList().takeLast(200).toSet()
+            prefs[KEY_NOTIFIED_LIVE_IDS] = updated
         }
     }
 
@@ -275,8 +310,12 @@ class UserPreferencesRepository(private val context: Context) {
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val KEY_SYSTEM_NOTIFICATIONS = booleanPreferencesKey("system_notifications_enabled")
         val KEY_SOUND_ENABLED = booleanPreferencesKey("notification_sound_enabled")
+        val KEY_LECTURE_REMINDERS = booleanPreferencesKey("lecture_reminders_enabled")
+        val KEY_LIVE_ALERTS = booleanPreferencesKey("live_alerts_enabled")
         val KEY_READ_NOTIFICATION_IDS = stringSetPreferencesKey("read_notification_ids")
         val KEY_SCHEDULED_REMINDERS = stringSetPreferencesKey("scheduled_assignment_reminders")
+        val KEY_CLASS_REMINDER_KEYS = stringSetPreferencesKey("scheduled_class_reminder_keys")
+        val KEY_NOTIFIED_LIVE_IDS = stringSetPreferencesKey("notified_live_lecture_ids")
         val KEY_FUN_XP = intPreferencesKey("fun_xp")
         val KEY_FUN_STREAK = intPreferencesKey("fun_streak")
         val KEY_FUN_ROUNDS_COMPLETED = intPreferencesKey("fun_rounds_completed")

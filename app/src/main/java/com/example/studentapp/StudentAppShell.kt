@@ -235,7 +235,10 @@ fun StudentAppShell(
         prefs = prefs,
         prefsRepository = prefsRepository,
         notificationsState = notificationsState,
-        assignmentsState = assignmentsState
+        assignmentsState = assignmentsState,
+        scheduleItemsState = scheduleItemsState,
+        scheduleTimetableState = scheduleTimetableState,
+        lecturesState = lecturesState
     )
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -821,6 +824,24 @@ fun StudentAppShell(
                                     },
                                     onPublishTimetableUrl = viewModel::publishScheduleTimetableFromUrl,
                                     onDeleteTimetable = viewModel::deleteScheduleTimetable,
+                                    onSendUrgentAlert = { title, body, deptId, deptName, year, section, urgentType ->
+                                        viewModel.sendBroadcastNotification(
+                                            title = title,
+                                            body = body,
+                                            category = if (urgentType == "LIVE_STARTED") {
+                                                com.example.data.model.NotificationCategory.LECTURE
+                                            } else {
+                                                com.example.data.model.NotificationCategory.ANNOUNCEMENT
+                                            },
+                                            targetDepartmentId = deptId,
+                                            targetDepartmentName = deptName,
+                                            targetYear = year,
+                                            targetSection = section,
+                                            targetRoute = if (urgentType == "LIVE_STARTED") "LIVE_LECTURES" else "SCHEDULE",
+                                            isUrgent = true,
+                                            urgentType = urgentType
+                                        )
+                                    },
                                     initialSubTab = campusInitialSubTab
                                 )
 
@@ -942,6 +963,8 @@ fun StudentAppShell(
                                     currentThemeMode = prefs.themeMode,
                                     systemNotificationsEnabled = prefs.systemNotificationsEnabled,
                                     notificationSoundEnabled = prefs.notificationSoundEnabled,
+                                    lectureRemindersEnabled = prefs.lectureRemindersEnabled,
+                                    liveAlertsEnabled = prefs.liveAlertsEnabled,
                                     auditLogsState = UiState.Success(emptyList()),
                                     usersDirectoryState = usersDirectoryState,
                                     roleInvitesState = UiState.Success(emptyList()),
@@ -960,6 +983,12 @@ fun StudentAppShell(
                                     },
                                     onSetNotificationSound = { enabled ->
                                         scope.launch { prefsRepository.setNotificationSoundEnabled(enabled) }
+                                    },
+                                    onSetLectureReminders = { enabled ->
+                                        scope.launch { prefsRepository.setLectureRemindersEnabled(enabled) }
+                                    },
+                                    onSetLiveAlerts = { enabled ->
+                                        scope.launch { prefsRepository.setLiveAlertsEnabled(enabled) }
                                     },
                                     onTestSound = {
                                         UniCoreNotificationManager.playChimePreview(context)
@@ -1043,7 +1072,7 @@ fun StudentAppShell(
         departments = departments,
         showNotificationsSheet = showNotificationsSheet,
         onDismissNotifications = { showNotificationsSheet = false },
-        onSendAnnouncement = { title, body, category, deptId, deptName, year, section ->
+        onSendAnnouncement = { title, body, category, deptId, deptName, year, section, isUrgent, urgentType ->
             viewModel.sendBroadcastNotification(
                 title = title,
                 body = body,
@@ -1051,7 +1080,10 @@ fun StudentAppShell(
                 targetDepartmentId = deptId,
                 targetDepartmentName = deptName,
                 targetYear = year,
-                targetSection = section
+                targetSection = section,
+                targetRoute = if (urgentType == "LIVE_STARTED") "LIVE_LECTURES" else if (isUrgent) "SCHEDULE" else null,
+                isUrgent = isUrgent,
+                urgentType = urgentType
             )
         },
         onDeleteNotification = viewModel::deleteNotification,

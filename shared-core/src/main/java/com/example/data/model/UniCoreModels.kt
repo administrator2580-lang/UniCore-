@@ -666,8 +666,12 @@ data class UniNotification(
     val targetDepartmentName: String? = null,
     val targetYear: String? = null,
     val targetSection: String? = null,
+    val targetSectionKey: String? = null,
+    val courseId: String? = null,
     val targetRoute: String? = null,
     val targetEntityId: String? = null,
+    val isUrgent: Boolean = false,
+    val urgentType: String? = null,
     val senderUid: String = "",
     val senderName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -825,13 +829,16 @@ object NotificationScopeFilter {
         if (userRole != UserRole.STUDENT) return true
         if (notification.targetUid == currentUserId) return true
         if (notification.targetUid != "ALL") return false
+        val effectiveSection = notification.targetSection?.takeIf { it.isNotBlank() }
+            ?: notification.targetSectionKey?.takeIf { it.isNotBlank() }
         return AcademicScopeFilter.matchesStudentScope(
             userProfile = userProfile,
             userRole = userRole,
             itemDeptId = notification.targetDepartmentId,
             itemDeptName = notification.targetDepartmentName,
             itemYear = notification.targetYear,
-            itemSection = notification.targetSection
+            itemSection = effectiveSection,
+            itemCourseId = notification.courseId
         )
     }
 }

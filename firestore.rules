@@ -1667,22 +1667,57 @@ service cloud.firestore {
     }
 
     match /notifications/{notificationId} {
-      allow read: if isActiveAccount() && (
+      function matchesNotifYear(data) {
+        return ('targetYear' in data) && (
+          data.targetYear == 'ALL' ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           data.targetYear is string && data.targetYear.size() >= 1 &&
+           data.targetYear == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('academicYear', ''))
+        );
+      }
+
+      function matchesNotifSection(data) {
+        return (!('targetSectionKey' in data) && !('targetSection' in data)) ||
+          data.get('targetSectionKey', '__NONE__') == 'ALL' ||
+          (!('targetSectionKey' in data) && data.get('targetSection', '__NONE__') in ['ALL', 'الكل', '']) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+            ('targetSectionKey' in data && data.targetSectionKey is string && data.targetSectionKey.size() >= 1 &&
+             data.targetSectionKey == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('sectionKey', '')) ||
+            (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('sectionName', '') is string &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('sectionName', '') != '' &&
+             data.get('targetSection', '__NONE__') == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('sectionName', ''))
+          ));
+      }
+
+      function isDoctorScopedNotif(data) {
+        let d = exists(/databases/$(database)/documents/doctors/$(request.auth.uid))
+          ? get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data
+          : (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+              ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+              : {});
+        return ('courseId' in data && data.courseId in d.get('assignedCourseIds', [])) ||
+          ('targetYear' in data && data.targetYear != 'ALL' && data.targetYear in d.get('assignedYears', [])) ||
+          ('targetDepartmentId' in data && data.targetDepartmentId in d.get('assignedDepartmentIds', []));
+      }
+
+      allow get: if isActiveAccount() && (
         isStaff() || (
           resource != null && (
-            resource.data.targetUid == request.auth.uid || (
-              resource.data.targetUid == 'ALL' &&
-              ('targetYear' in resource.data) && (
-                resource.data.targetYear == 'ALL' ||
-                (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                 resource.data.targetYear is string && resource.data.targetYear.size() >= 1 &&
-                 resource.data.targetYear == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('academicYear', ''))
-              )
-            )
+            resource.data.targetUid == request.auth.uid ||
+            (resource.data.targetUid == 'ALL' && matchesNotifYear(resource.data) && matchesNotifSection(resource.data))
           )
         )
       );
-      allow create: if isStaff() && isActiveAccount() &&
+      allow list: if isActiveAccount() && (
+        isStaff() || (
+          resource != null && (
+            resource.data.targetUid == request.auth.uid ||
+            (resource.data.targetUid == 'ALL' && matchesNotifYear(resource.data))
+          )
+        )
+      );
+      allow create: if isActiveAccount() &&
+        (isAdmin() || (isDoctor() && isDoctorScopedNotif(request.resource.data))) &&
         isValidId(notificationId) &&
         request.resource.data.senderUid == request.auth.uid &&
         request.resource.data.keys().hasAll([
@@ -1690,8 +1725,8 @@ service cloud.firestore {
         ]) &&
         request.resource.data.keys().hasOnly([
           'title', 'body', 'category', 'targetUid',
-          'targetDepartmentId', 'targetDepartmentName', 'targetYear', 'targetSection',
-          'targetRoute', 'targetEntityId',
+          'targetDepartmentId', 'targetDepartmentName', 'targetYear', 'targetSection', 'targetSectionKey',
+          'courseId', 'targetRoute', 'targetEntityId', 'isUrgent', 'urgentType',
           'senderUid', 'senderName', 'createdAt'
         ]) &&
         request.resource.data.title is string && request.resource.data.title.size() >= 2 && request.resource.data.title.size() <= 100 &&
@@ -1702,8 +1737,12 @@ service cloud.firestore {
         (!('targetDepartmentName' in request.resource.data) || (request.resource.data.targetDepartmentName is string && request.resource.data.targetDepartmentName.size() >= 1 && request.resource.data.targetDepartmentName.size() <= 80)) &&
         request.resource.data.targetYear is string && request.resource.data.targetYear.size() >= 1 && request.resource.data.targetYear.size() <= 40 &&
         (!('targetSection' in request.resource.data) || (request.resource.data.targetSection is string && request.resource.data.targetSection.size() >= 1 && request.resource.data.targetSection.size() <= 40)) &&
+        (!('targetSectionKey' in request.resource.data) || (request.resource.data.targetSectionKey is string && request.resource.data.targetSectionKey.size() >= 1 && request.resource.data.targetSectionKey.size() <= 40)) &&
+        (!('courseId' in request.resource.data) || isValidId(request.resource.data.courseId)) &&
         (!('targetRoute' in request.resource.data) || (request.resource.data.targetRoute is string && request.resource.data.targetRoute.size() >= 1 && request.resource.data.targetRoute.size() <= 40)) &&
         (!('targetEntityId' in request.resource.data) || (request.resource.data.targetEntityId is string && request.resource.data.targetEntityId.size() >= 1 && request.resource.data.targetEntityId.size() <= 128)) &&
+        (!('isUrgent' in request.resource.data) || request.resource.data.isUrgent is bool) &&
+        (!('urgentType' in request.resource.data) || request.resource.data.urgentType in ['TIME_CHANGE', 'CANCELLED', 'ROOM_CHANGE', 'LIVE_STARTED', 'CUSTOM']) &&
         request.resource.data.senderName is string && request.resource.data.senderName.size() >= 2 && request.resource.data.senderName.size() <= 60 &&
         isValidTimestamp(request.resource.data.createdAt);
       allow update: if false;

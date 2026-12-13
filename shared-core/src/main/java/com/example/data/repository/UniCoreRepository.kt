@@ -2129,6 +2129,12 @@ class UniCoreRepository(
         }
     }
 
+    fun getPeekScheduleItemsCached(isAdmin: Boolean, studentYear: String = ""): List<ScheduleItem>? {
+        val uid = auth.currentUser?.uid ?: return null
+        val cacheKey = "schedule_${uid}_${isAdmin}_${studentYear.trim()}"
+        return getCachedTtlList(cacheKey)
+    }
+
     suspend fun createScheduleItem(
         title: String,
         itemType: ScheduleItemType,
@@ -3571,7 +3577,10 @@ class UniCoreRepository(
                 targetYear = safeYear,
                 targetSection = safeSection,
                 targetRoute = "LIVE_LECTURES",
-                targetEntityId = docRef.id
+                targetEntityId = docRef.id,
+                courseId = courseId,
+                isUrgent = goLiveNow,
+                urgentType = if (goLiveNow) "LIVE_STARTED" else null
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -3629,7 +3638,10 @@ class UniCoreRepository(
                     targetYear = lecture.effectiveYear,
                     targetSection = lecture.effectiveSection,
                     targetRoute = "LIVE_LECTURES",
-                    targetEntityId = lecture.id
+                    targetEntityId = lecture.id,
+                    courseId = lecture.courseId,
+                    isUrgent = true,
+                    urgentType = "LIVE_STARTED"
                 )
             }
             Result.success(Unit)

@@ -18,6 +18,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.unicore.core.notifications.ScheduleReminderPlanner
 
 object UniCoreNotificationManager {
 
@@ -111,7 +112,8 @@ object UniCoreNotificationManager {
         body: String,
         soundEnabled: Boolean = true,
         targetRoute: String = "",
-        targetEntityId: String = ""
+        targetEntityId: String = "",
+        isUrgent: Boolean = false
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -140,14 +142,23 @@ object UniCoreNotificationManager {
         )
 
         val targetChannel = if (soundEnabled) CHANNEL_ID else CHANNEL_SILENT_ID
+        val priority = when {
+            isUrgent && soundEnabled -> NotificationCompat.PRIORITY_MAX
+            soundEnabled -> NotificationCompat.PRIORITY_HIGH
+            else -> NotificationCompat.PRIORITY_DEFAULT
+        }
         val builder = NotificationCompat.Builder(context, targetChannel)
             .setSmallIcon(R.drawable.ic_stat_unicore)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(if (soundEnabled) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(priority)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (isUrgent) {
+            builder.setCategory(NotificationCompat.CATEGORY_EVENT)
+        }
 
         if (soundEnabled) {
             builder.setSound(customSoundUri(context))
@@ -269,5 +280,70 @@ object UniCoreNotificationManager {
         runCatching {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextCycleAtMillis, pi)
         }
+    }
+
+    fun scheduleClassOrLiveReminder(
+        context: Context,
+        reminder: ScheduleReminderPlanner.PlannedLocalReminder,
+        soundEnabled: Boolean
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val safeRoute = when (reminder.targetRoute) {
+            "LIVE_LECTURES" -> "LIVE_LECTURES"
+            else -> "CAMPUS_SCHEDULE"
+        }
+        val intent = Intent(context, ClassAndLiveReminderReceiver::class.java).apply {
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_REMINDER_KEY, reminder.reminderKey)
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_TITLE, reminder.title)
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_BODY, reminder.subtitle)
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_ROUTE, safeRoute)
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_ENTITY_ID, reminder.targetEntityId)
+            putExtra(ClassAndLiveReminderReceiver.EXTRA_SOUND_ENABLED, soundEnabled)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reminder.reminderKey.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, reminder.triggerAtMillis, pi)
+        }
+    }
+
+    fun cancelClassOrLiveReminder(context: Context, reminderKey: String) {
+        if (reminderKey.isBlank()) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, ClassAndLiveReminderReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reminderKey.hashCode(),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        runCatching {
+            alarmManager.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    /**
+     * Atomically cancels obsolete/cancelled/wrong-section local alarms and schedules active ones.
+     * Returns the resulting active set of scheduled reminder keys.
+     */
+    fun syncClassAndLiveReminders(
+        context: Context,
+        previousKeys: Set<String>,
+        planned: List<ScheduleReminderPlanner.PlannedLocalReminder>,
+        soundEnabled: Boolean
+    ): Set<String> {
+        val activeKeys = planned.mapTo(LinkedHashSet()) { it.reminderKey }
+        (previousKeys - activeKeys).forEach { staleKey ->
+            cancelClassOrLiveReminder(context, staleKey)
+        }
+        planned.forEach { reminder ->
+            scheduleClassOrLiveReminder(context, reminder, soundEnabled)
+        }
+        return activeKeys
     }
 }

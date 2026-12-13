@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -210,6 +211,15 @@ fun CampusHubScreen(
     onPublishTimetableUri: (Uri, String, String?, String?, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onPublishTimetableUrl: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
     onDeleteTimetable: (String) -> Unit = {},
+    onSendUrgentAlert: (
+        title: String,
+        body: String,
+        departmentId: String?,
+        departmentName: String?,
+        academicYear: String?,
+        sectionName: String?,
+        urgentType: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     initialSubTab: CampusSubTab = CampusSubTab.SCHEDULE
 ) {
     val context = LocalContext.current
@@ -251,6 +261,8 @@ fun CampusHubScreen(
     var showCreateInstruction by remember { mutableStateOf(false) }
     var showStartQrDialog by remember { mutableStateOf(false) }
     var showQuickTimetableDialog by remember { mutableStateOf(false) }
+    var showUrgentAlertDialog by remember { mutableStateOf(false) }
+    var urgentAlertDefaultReason by remember { mutableStateOf("TIME_CHANGE") }
     var selectedTimetableBundleId by remember { mutableStateOf<String?>(null) }
 
     val openHttps: (String) -> Unit = { rawUrl ->
@@ -342,7 +354,11 @@ fun CampusHubScreen(
                         slot.id
                     )
                 },
-                onOpenVideo = openHttps
+                onOpenVideo = openHttps,
+                onOpenUrgentAlert = {
+                    urgentAlertDefaultReason = "TIME_CHANGE"
+                    showUrgentAlertDialog = true
+                }
             )
             CampusSubTab.LECTURES -> LiveLecturesSectionView(
                 currentUserId = currentUserId,
@@ -389,6 +405,10 @@ fun CampusHubScreen(
                         null,
                         null
                     )
+                },
+                onOpenUrgentAlert = {
+                    urgentAlertDefaultReason = "LIVE_STARTED"
+                    showUrgentAlertDialog = true
                 }
             )
             CampusSubTab.INSTRUCTIONS -> InstructionsSectionView(
@@ -543,6 +563,29 @@ fun CampusHubScreen(
             canDeleteTimetable = timetableCaps.canDeleteTimetable
         )
     }
+
+    if (showUrgentAlertDialog && canManage) {
+        SendUrgentAlertDialog(
+            userRole = userRole,
+            userProfile = userProfile,
+            departments = scopedDepartments,
+            academicSections = academicSections,
+            initialUrgentType = urgentAlertDefaultReason,
+            onDismiss = { showUrgentAlertDialog = false },
+            onConfirm = { title, body, dept, year, section, urgentType ->
+                onSendUrgentAlert(
+                    title,
+                    body,
+                    dept?.id,
+                    dept?.name,
+                    year ?: "ALL",
+                    section,
+                    urgentType
+                )
+                showUrgentAlertDialog = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -560,7 +603,8 @@ private fun ScheduleSectionView(
     onSyncFromUrl: () -> Unit,
     onDeleteSlot: (String) -> Unit,
     onStartSlotAttendance: (ScheduleItem) -> Unit,
-    onOpenVideo: (String) -> Unit
+    onOpenVideo: (String) -> Unit,
+    onOpenUrgentAlert: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isArabic = strings.language == AppLanguage.ARABIC
@@ -626,7 +670,7 @@ private fun ScheduleSectionView(
                         }
                     }
                 }
-                if (isGovernanceAdmin) {
+                if (canManage) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -634,23 +678,40 @@ private fun ScheduleSectionView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilledTonalButton(
-                            onClick = onOpenImport,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("import_schedule_button")
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(strings.importScheduleAction, maxLines = 1)
+                        if (isGovernanceAdmin) {
+                            FilledTonalButton(
+                                onClick = onOpenImport,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("import_schedule_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(strings.importScheduleAction, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onSyncFromUrl,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("sync_schedule_button")
+                            ) {
+                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(strings.syncScheduleAction, maxLines = 1)
+                            }
                         }
                         OutlinedButton(
-                            onClick = onSyncFromUrl,
+                            onClick = onOpenUrgentAlert,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("sync_schedule_button")
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("open_urgent_alert_dialog_button")
                         ) {
-                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.size(4.dp))
-                            Text(strings.syncScheduleAction, maxLines = 1)
+                            Text(strings.sendUrgentAlertAction, maxLines = 1, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -1009,7 +1070,8 @@ private fun LiveLecturesSectionView(
     onSelectTimetableBundleId: (String) -> Unit = {},
     onRefreshTimetable: () -> Unit = {},
     onOpenQuickTimetableImport: () -> Unit = {},
-    onStartTimetableSlotQr: (com.example.data.model.TimetableSlot, com.example.data.model.ScheduleTimetable) -> Unit = { _, _ -> }
+    onStartTimetableSlotQr: (com.example.data.model.TimetableSlot, com.example.data.model.ScheduleTimetable) -> Unit = { _, _ -> },
+    onOpenUrgentAlert: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isAr = strings.language == AppLanguage.ARABIC
@@ -1113,13 +1175,32 @@ private fun LiveLecturesSectionView(
                     }
                 }
                 if (canManage) {
-                    FilledTonalButton(
-                        onClick = onStartQuickAttendance,
-                        modifier = Modifier.fillMaxWidth().testTag("start_qr_attendance_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(strings.startQrAttendanceAction)
+                        FilledTonalButton(
+                            onClick = onStartQuickAttendance,
+                            modifier = Modifier.weight(1f).testTag("start_qr_attendance_button")
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(strings.startQrAttendanceAction, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenUrgentAlert,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("open_urgent_live_alert_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.size(4.dp))
+                            Text(strings.sendUrgentAlertAction, maxLines = 1, color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -2642,3 +2723,178 @@ private fun StartAttendanceSessionDialog(
         }
     )
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SendUrgentAlertDialog(
+    userRole: UserRole,
+    userProfile: UserProfile?,
+    departments: List<AcademicDepartment>,
+    academicSections: List<AcademicSection>,
+    initialUrgentType: String,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        title: String,
+        body: String,
+        dept: AcademicDepartment?,
+        year: String?,
+        section: String?,
+        urgentType: String
+    ) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var urgentType by remember(initialUrgentType) { mutableStateOf(initialUrgentType) }
+    val reasonOptions = listOf(
+        "TIME_CHANGE" to strings.urgentReasonTimeChange,
+        "ROOM_CHANGE" to strings.urgentReasonRoomChange,
+        "CANCELLED" to strings.urgentReasonCancelled,
+        "LIVE_STARTED" to strings.urgentReasonLiveStarted,
+        "CUSTOM" to strings.urgentReasonCustom
+    )
+    val initialLabel = reasonOptions.firstOrNull { it.first == initialUrgentType }?.second.orEmpty()
+    var title by remember(initialUrgentType) { mutableStateOf(initialLabel) }
+    var body by remember { mutableStateOf("") }
+    var chosenDeptId by remember(userRole, departments) {
+        mutableStateOf(
+            if (userRole == UserRole.DOCTOR) {
+                userProfile?.assignedDepartmentIds?.firstOrNull() ?: departments.firstOrNull()?.id
+            } else null
+        )
+    }
+    var chosenYear by remember(userRole, userProfile) {
+        mutableStateOf(
+            if (userRole == UserRole.DOCTOR) userProfile?.assignedYears?.firstOrNull() else null
+        )
+    }
+    var sectionName by remember { mutableStateOf("") }
+    val chosenDept = departments.firstOrNull { it.id == chosenDeptId }
+    val quickSections = remember(academicSections, chosenDeptId, chosenYear) {
+        academicSections
+            .filter { sec ->
+                val d = sec.departmentId.isNullOrBlank() || chosenDeptId.isNullOrBlank() || sec.departmentId == chosenDeptId
+                val y = sec.academicYear.isNullOrBlank() || sec.academicYear.equals("ALL", true) || chosenYear.isNullOrBlank() || sec.academicYear.equals(chosenYear, true)
+                d && y
+            }
+            .sortedWith(compareBy<AcademicSection> { it.orderIndex }.thenBy { it.name })
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("سكشن 1", "سكشن 2", "سكشن 3", "سكشن 4") }
+    }
+    val targetSummary = listOfNotNull(
+        chosenDept?.name,
+        chosenYear,
+        sectionName.trim().ifBlank { null }
+    ).joinToString(" • ").ifBlank { strings.sendToAllLabel }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = { Text(strings.urgentAlertBadge) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(strings.urgentReasonLabel, style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    reasonOptions.forEach { (code, label) ->
+                        FilterChip(
+                            selected = urgentType == code,
+                            onClick = {
+                                val prevDefault = reasonOptions.firstOrNull { it.first == urgentType }?.second
+                                urgentType = code
+                                if (title.isBlank() || title == prevDefault) {
+                                    title = label
+                                }
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(strings.notificationTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("urgent_alert_title_input")
+                )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    label = { Text(strings.notificationBodyLabel) },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("urgent_alert_body_input")
+                )
+                Text(
+                    text = strings.targetAudienceLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                DepartmentYearPickerBlock(
+                    departments = departments,
+                    selectedDeptId = chosenDeptId,
+                    selectedYear = chosenYear,
+                    onSelectDept = { chosenDeptId = it?.id; chosenYear = null },
+                    onSelectYear = { chosenYear = it }
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = sectionName.isBlank(),
+                        onClick = { sectionName = "" },
+                        label = { Text(strings.allSectionsOption) }
+                    )
+                    quickSections.forEach { sec ->
+                        FilterChip(
+                            selected = sectionName == sec,
+                            onClick = { sectionName = sec },
+                            label = { Text(sec) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text("${strings.sectionLabel} (${strings.allSectionsOption})") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("urgent_alert_section_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        title.trim(),
+                        body.trim(),
+                        chosenDept,
+                        chosenYear,
+                        sectionName.trim().ifBlank { null },
+                        urgentType
+                    )
+                },
+                enabled = title.trim().length >= 2 && body.trim().length >= 2,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("confirm_send_urgent_alert")
+            ) {
+                Text("${strings.sendAction} ($targetSummary)")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancelAction) }
+        }
+    )
+}
+

@@ -303,6 +303,19 @@ interface UniCoreStrings {
     val noSectionMessages: String
     val soundNotificationsLabel: String
     val testSoundAction: String
+    val lectureRemindersLabel: String
+    val lectureRemindersSubtitle: String
+    val liveAlertsLabel: String
+    val liveAlertsSubtitle: String
+    val urgentAlertToggleLabel: String
+    val urgentAlertBadge: String
+    val urgentReasonLabel: String
+    val urgentReasonTimeChange: String
+    val urgentReasonRoomChange: String
+    val urgentReasonCancelled: String
+    val urgentReasonLiveStarted: String
+    val urgentReasonCustom: String
+    val sendUrgentAlertAction: String
     val promoteToSuperAdmin: String
     val demoteToAdmin: String
     val deleteAccountAction: String
@@ -1017,6 +1030,19 @@ object EnglishStrings : UniCoreStrings {
     override val noSectionMessages = "No messages for this section yet."
     override val soundNotificationsLabel = "UniCore Chime Sound"
     override val testSoundAction = "Test Sound"
+    override val lectureRemindersLabel = "Class & Section Reminders (30m before)"
+    override val lectureRemindersSubtitle = "Local device alerts 30 minutes before your lectures & sections"
+    override val liveAlertsLabel = "Live Broadcast Alerts"
+    override val liveAlertsSubtitle = "Notify 30m before scheduled live sessions and when a live starts"
+    override val urgentAlertToggleLabel = "Mark as Urgent Alert"
+    override val urgentAlertBadge = "Urgent Alert"
+    override val urgentReasonLabel = "Alert Type"
+    override val urgentReasonTimeChange = "Time Change"
+    override val urgentReasonRoomChange = "Room Change"
+    override val urgentReasonCancelled = "Cancelled"
+    override val urgentReasonLiveStarted = "Live Started"
+    override val urgentReasonCustom = "Urgent Notice"
+    override val sendUrgentAlertAction = "Urgent Alert"
     override val promoteToSuperAdmin = "Make Super Admin"
     override val demoteToAdmin = "Set Admin"
     override val deleteAccountAction = "Delete Account"
@@ -1418,6 +1444,19 @@ object ArabicStrings : UniCoreStrings {
     override val noSectionMessages = "لا توجد رسائل لهذا السكشن بعد."
     override val soundNotificationsLabel = "نغمة إشعارات UniCore"
     override val testSoundAction = "تجربة الصوت"
+    override val lectureRemindersLabel = "تذكير المحاضرات والسكاشن (قبل 30 دقيقة)"
+    override val lectureRemindersSubtitle = "تنبيه محلي على جهازك قبل بداية المحاضرة أو السكشن بـ 30 دقيقة"
+    override val liveAlertsLabel = "إشعارات البث المباشر"
+    override val liveAlertsSubtitle = "تنبيه قبل بدء البث بـ 30 دقيقة وإشعار فوري عند بدء البث"
+    override val urgentAlertToggleLabel = "إرسال كتنبيه عاجل"
+    override val urgentAlertBadge = "تنبيه عاجل"
+    override val urgentReasonLabel = "نوع التنبيه العاجل"
+    override val urgentReasonTimeChange = "تغيير موعد"
+    override val urgentReasonRoomChange = "نقل قاعة"
+    override val urgentReasonCancelled = "إلغاء الحصة"
+    override val urgentReasonLiveStarted = "بدء بث مباشر"
+    override val urgentReasonCustom = "تنبيه عاجل"
+    override val sendUrgentAlertAction = "تنبيه عاجل"
     override val promoteToSuperAdmin = "ترقية لسوبر أدمن"
     override val demoteToAdmin = "تعديل لأدمن"
     override val deleteAccountAction = "حذف الحساب"

@@ -4227,4 +4227,180 @@ test("40. Unified 4-role RBAC (student, ta/instructor, admin, super_admin), scop
   await assertSucceeds(superDb.collection("audit_logs").get());
 });
 
+test("41. Urgent section alerts isolation & Doctor/TA notification scope enforcement", async () => {
+  await seedRolesAndBaseData();
+  const TA_UID = "ta_mahmoud";
+  const STU_Y1_SEC2 = "student_y1_sec2";
+  const aliceDb = testEnv.authenticatedContext(STUDENT_A).firestore();
+  const sec2Db = testEnv.authenticatedContext(STU_Y1_SEC2).firestore();
+  const taDb = testEnv.authenticatedContext(TA_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate(10000);
+    await db.collection("users").doc(STUDENT_A).update({
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      sectionKey: "sec_1",
+    });
+    await db.collection("users").doc(STU_Y1_SEC2).set({
+      userId: STU_Y1_SEC2,
+      displayName: "Student Y1 Sec2",
+      role: "STUDENT",
+      departmentId: "dept_re",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      sectionKey: "sec_2",
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-13",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(TA_UID).set({
+      userId: TA_UID,
+      displayName: "Eng. Mahmoud TA",
+      role: "ta",
+      assignedDepartmentIds: ["dept_re"],
+      assignedYears: ["الفرقة الأولى"],
+      assignedCourseIds: ["course_re_101"],
+      aiCallsToday: 0,
+      writesToday: 0,
+      quotaDayKey: "2026-12-13",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Scoped Doctor/TA CAN create urgent alert for their assigned dept/year/section
+  await assertSucceeds(
+    taDb.collection("notifications").doc("notif_y1_sec1_urgent").set({
+      title: "تغيير موعد سكشن 1",
+      body: "تم نقل السكشن إلى الساعة 12 ظهراً في قاعة A208",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetDepartmentId: "dept_re",
+      targetDepartmentName: "طاقة متجددة",
+      targetYear: "الفرقة الأولى",
+      targetSection: "سيكشن 1",
+      targetSectionKey: "sec_1",
+      courseId: "course_re_101",
+      targetRoute: "SCHEDULE",
+      isUrgent: true,
+      urgentType: "TIME_CHANGE",
+      senderUid: TA_UID,
+      senderName: "Eng. Mahmoud TA",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Admin creates an urgent alert specifically for Year 1 Section 2 & one for Year 1 ALL sections
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_y1_sec2_urgent").set({
+      title: "بدء بث مباشر لسكشن 2",
+      body: "انضموا الآن لغرفة البث المباشر",
+      category: "LECTURE",
+      targetUid: "ALL",
+      targetDepartmentId: "dept_re",
+      targetDepartmentName: "طاقة متجددة",
+      targetYear: "الفرقة الأولى",
+      targetSection: "سيكشن 2",
+      targetSectionKey: "sec_2",
+      targetRoute: "LIVE_LECTURES",
+      isUrgent: true,
+      urgentType: "LIVE_STARTED",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_y1_all_urgent").set({
+      title: "إلغاء محاضرة اليوم",
+      body: "تأجلت محاضرة اليوم لجميع السكاشن",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetYear: "الفرقة الأولى",
+      targetSectionKey: "ALL",
+      isUrgent: true,
+      urgentType: "CANCELLED",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Strict Section Isolation on get: Alice (sec_1) CANNOT read sec_2 urgent alert, CAN read sec_1 & ALL
+  await assertFails(aliceDb.collection("notifications").doc("notif_y1_sec2_urgent").get());
+  await assertSucceeds(aliceDb.collection("notifications").doc("notif_y1_sec1_urgent").get());
+  await assertSucceeds(aliceDb.collection("notifications").doc("notif_y1_all_urgent").get());
+  await assertSucceeds(sec2Db.collection("notifications").doc("notif_y1_sec2_urgent").get());
+  await assertFails(sec2Db.collection("notifications").doc("notif_y1_sec1_urgent").get());
+
+  // Unscoped Doctor/TA alert (ALL years with no assigned course/dept) is REJECTED
+  await assertFails(
+    taDb.collection("notifications").doc("notif_unscoped_fail").set({
+      title: "Unscoped Global Alert",
+      body: "Trying to notify everyone across all departments",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetYear: "ALL",
+      isUrgent: true,
+      urgentType: "CUSTOM",
+      senderUid: TA_UID,
+      senderName: "Eng. Mahmoud TA",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Cross-department & cross-year Doctor/TA alert is REJECTED
+  await assertFails(
+    taDb.collection("notifications").doc("notif_cross_dept_fail").set({
+      title: "Cross Dept Alert",
+      body: "Outside assigned dept and year",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetDepartmentId: "dept_civil",
+      targetYear: "الفرقة الثالثة",
+      isUrgent: true,
+      urgentType: "ROOM_CHANGE",
+      senderUid: TA_UID,
+      senderName: "Eng. Mahmoud TA",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Invalid urgentType enum is REJECTED even from Admin
+  await assertFails(
+    adminDb.collection("notifications").doc("notif_bad_urgent_enum").set({
+      title: "Invalid Type",
+      body: "Testing strict urgentType enum validation",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetYear: "الفرقة الأولى",
+      isUrgent: true,
+      urgentType: "INVALID_ENUM",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Student CANNOT create any notification
+  await assertFails(
+    aliceDb.collection("notifications").doc("notif_student_hack").set({
+      title: "Student Fake Alert",
+      body: "Should never succeed",
+      category: "ANNOUNCEMENT",
+      targetUid: "ALL",
+      targetYear: "الفرقة الأولى",
+      isUrgent: true,
+      urgentType: "CANCELLED",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      createdAt: pastDate(),
+    })
+  );
+});

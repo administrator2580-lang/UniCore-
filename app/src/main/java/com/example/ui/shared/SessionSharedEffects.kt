@@ -21,10 +21,12 @@ import com.example.data.model.AttendanceSession
 import com.example.data.model.Lecture
 import com.example.data.model.NotificationCategory
 import com.example.data.model.NotificationScopeFilter
+import com.example.data.model.ScheduleItem
 import com.example.data.model.SystemSettings
 import com.example.data.model.UniNotification
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
+import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.notifications.UniCoreNotificationManager
@@ -36,7 +38,9 @@ import com.example.ui.screens.LiveLectureWebViewScreen
 import com.example.ui.screens.NotificationsSheet
 import com.example.ui.viewmodel.InAppFilePreview
 import com.example.ui.viewmodel.UiState
+import com.example.ui.viewmodel.UniCoreViewModel
 import com.google.firebase.FirebaseApp
+import com.unicore.core.notifications.ScheduleReminderPlanner
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -127,7 +131,10 @@ fun rememberScopedUnreadNotificationsCount(
     prefs: UserPreferences,
     prefsRepository: UserPreferencesRepository,
     notificationsState: UiState<List<UniNotification>>,
-    assignmentsState: UiState<List<AssignmentItem>>
+    assignmentsState: UiState<List<AssignmentItem>>,
+    scheduleItemsState: UiState<List<ScheduleItem>> = UiState.Success(emptyList()),
+    scheduleTimetableState: UniCoreViewModel.ScheduleTimetableUiState = UniCoreViewModel.ScheduleTimetableUiState(),
+    lecturesState: UiState<List<Lecture>> = UiState.Success(emptyList())
 ): Int {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -144,7 +151,13 @@ fun rememberScopedUnreadNotificationsCount(
 
     val seenNotificationIds = remember(currentUserId) { mutableSetOf<String>() }
     var initializedNotifications by remember(currentUserId) { mutableStateOf(false) }
-    LaunchedEffect(scopedNotifications, prefs.systemNotificationsEnabled, prefs.notificationSoundEnabled) {
+    LaunchedEffect(
+        scopedNotifications,
+        prefs.systemNotificationsEnabled,
+        prefs.notificationSoundEnabled,
+        prefs.liveAlertsEnabled,
+        prefs.notifiedLiveLectureIds
+    ) {
         if (notificationsState !is UiState.Success) return@LaunchedEffect
         if (!initializedNotifications) {
             seenNotificationIds.addAll(scopedNotifications.map { it.id })
@@ -153,7 +166,18 @@ fun rememberScopedUnreadNotificationsCount(
         }
         val newAlerts = scopedNotifications.filter { it.id !in seenNotificationIds }
         seenNotificationIds.addAll(newAlerts.map { it.id })
-        val actionable = newAlerts.filter { it.id !in prefs.readNotificationIds && it.senderUid != currentUserId }
+        val actionable = newAlerts.filter { alert ->
+            if (alert.id in prefs.readNotificationIds || alert.senderUid == currentUserId) return@filter false
+            val cat = NotificationCategory.fromRaw(alert.category)
+            if (cat == NotificationCategory.LECTURE) {
+                if (!prefs.liveAlertsEnabled) return@filter false
+                val entityId = alert.targetEntityId.orEmpty()
+                if (entityId.isNotBlank() && prefs.notifiedLiveLectureIds.any { it.startsWith("${entityId}_") }) {
+                    return@filter false
+                }
+            }
+            true
+        }
         if (actionable.isNotEmpty() && prefs.notificationSoundEnabled) {
             UniCoreNotificationManager.playChimePreview(context)
         }
@@ -161,14 +185,20 @@ fun rememberScopedUnreadNotificationsCount(
             actionable
                 .take(3)
                 .forEach { alert ->
+                    val prefixTitle = if (alert.isUrgent && !alert.title.contains("⚠")) {
+                        "⚠️ ${alert.title}"
+                    } else {
+                        alert.title
+                    }
                     UniCoreNotificationManager.showSystemNotification(
                         context = context,
                         notificationIdKey = alert.id,
-                        title = alert.title,
+                        title = prefixTitle,
                         body = alert.body,
                         soundEnabled = prefs.notificationSoundEnabled,
                         targetRoute = alert.targetRoute.orEmpty(),
-                        targetEntityId = alert.targetEntityId.orEmpty()
+                        targetEntityId = alert.targetEntityId.orEmpty(),
+                        isUrgent = alert.isUrgent
                     )
                 }
         }
@@ -221,6 +251,80 @@ fun rememberScopedUnreadNotificationsCount(
         }
     }
 
+    LaunchedEffect(
+        scheduleItemsState,
+        scheduleTimetableState.bundles,
+        scheduleTimetableState.cachedAtMillis,
+        lecturesState,
+        userProfile?.departmentId,
+        userProfile?.departmentName,
+        userProfile?.academicYear,
+        userProfile?.sectionName,
+        userProfile?.sectionKey,
+        prefs.systemNotificationsEnabled,
+        prefs.lectureRemindersEnabled,
+        prefs.liveAlertsEnabled,
+        prefs.notificationSoundEnabled,
+        prefs.language
+    ) {
+        val scheduleItems = (scheduleItemsState as? UiState.Success)?.data.orEmpty()
+        val lectures = (lecturesState as? UiState.Success)?.data.orEmpty()
+        val now = System.currentTimeMillis()
+        val isArabic = prefs.language == AppLanguage.ARABIC
+        val plan = ScheduleReminderPlanner.planForUser(
+            userProfile = userProfile,
+            userRole = userRole,
+            scheduleItems = scheduleItems,
+            timetableBundles = scheduleTimetableState.bundles,
+            lectures = lectures,
+            nowMillis = now,
+            lectureRemindersEnabled = prefs.lectureRemindersEnabled,
+            liveAlertsEnabled = prefs.liveAlertsEnabled,
+            systemNotificationsEnabled = prefs.systemNotificationsEnabled,
+            isArabic = isArabic
+        )
+
+        val updatedKeys = UniCoreNotificationManager.syncClassAndLiveReminders(
+            context = context,
+            previousKeys = prefs.scheduledClassReminderKeys,
+            planned = plan.plannedReminders,
+            soundEnabled = prefs.notificationSoundEnabled
+        )
+        if (updatedKeys != prefs.scheduledClassReminderKeys) {
+            prefsRepository.replaceScheduledClassReminderKeys(updatedKeys)
+        }
+
+        if (prefs.systemNotificationsEnabled && prefs.liveAlertsEnabled) {
+            plan.liveSessionsNowActive.forEach { liveLec ->
+                if (liveLec.doctorId == currentUserId) return@forEach
+                val dedupKey = ScheduleReminderPlanner.liveSessionDedupKey(liveLec)
+                if (dedupKey !in prefs.notifiedLiveLectureIds) {
+                    prefsRepository.markLiveLectureNotified(dedupKey)
+                    val title = if (isArabic) {
+                        "🔴 البث المباشر بدأ الآن: ${liveLec.title}"
+                    } else {
+                        "🔴 Live Broadcast Started: ${liveLec.title}"
+                    }
+                    val body = listOfNotNull(
+                        liveLec.courseName.takeIf { it.isNotBlank() },
+                        liveLec.doctorName.takeIf { it.isNotBlank() },
+                        if (isArabic) "اضغط للانضمام الآن" else "Tap to join now"
+                    ).joinToString(" • ")
+                    UniCoreNotificationManager.showSystemNotification(
+                        context = context,
+                        notificationIdKey = "live_now_$dedupKey",
+                        title = title,
+                        body = body,
+                        soundEnabled = prefs.notificationSoundEnabled,
+                        targetRoute = "LIVE_LECTURES",
+                        targetEntityId = liveLec.id,
+                        isUrgent = true
+                    )
+                }
+            }
+        }
+    }
+
     return unreadCount
 }
 
@@ -236,7 +340,17 @@ fun UniCoreSharedOverlayModals(
     departments: List<AcademicDepartment>,
     showNotificationsSheet: Boolean,
     onDismissNotifications: () -> Unit,
-    onSendAnnouncement: (String, String, NotificationCategory, String?, String?, String?, String?) -> Unit,
+    onSendAnnouncement: (
+        title: String,
+        body: String,
+        category: NotificationCategory,
+        deptId: String?,
+        deptName: String?,
+        year: String?,
+        section: String?,
+        isUrgent: Boolean,
+        urgentType: String?
+    ) -> Unit,
     onDeleteNotification: (String) -> Unit,
     onSelectNotification: (UniNotification) -> Unit,
     inAppPreviewFile: InAppFilePreview?,

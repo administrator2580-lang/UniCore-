@@ -34,11 +34,13 @@ import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +48,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -92,7 +95,9 @@ fun NotificationsSheet(
         targetDeptId: String?,
         targetDeptName: String?,
         targetYear: String?,
-        targetSection: String?
+        targetSection: String?,
+        isUrgent: Boolean,
+        urgentType: String?
     ) -> Unit,
     onDeleteNotification: (String) -> Unit = {},
     onSelectNotification: (UniNotification) -> Unit = { onMarkRead(it.id) },
@@ -129,6 +134,8 @@ fun NotificationsSheet(
     var showComposer by remember { mutableStateOf(false) }
     var notifTitle by remember { mutableStateOf("") }
     var notifBody by remember { mutableStateOf("") }
+    var isUrgentAlert by remember { mutableStateOf(false) }
+    var selectedUrgentReason by remember { mutableStateOf("TIME_CHANGE") }
     var targetDeptId by remember(userRole, composerDepartments) {
         mutableStateOf(
             if (userRole == UserRole.DOCTOR) {
@@ -230,6 +237,58 @@ fun NotificationsSheet(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = if (isUrgentAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = strings.urgentAlertToggleLabel,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                Switch(
+                                    checked = isUrgentAlert,
+                                    onCheckedChange = { isUrgentAlert = it },
+                                    modifier = Modifier.testTag("urgent_alert_switch")
+                                )
+                            }
+                            if (isUrgentAlert) {
+                                val reasonOptions = listOf(
+                                    "TIME_CHANGE" to strings.urgentReasonTimeChange,
+                                    "ROOM_CHANGE" to strings.urgentReasonRoomChange,
+                                    "CANCELLED" to strings.urgentReasonCancelled,
+                                    "LIVE_STARTED" to strings.urgentReasonLiveStarted,
+                                    "CUSTOM" to strings.urgentReasonCustom
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    reasonOptions.forEach { (code, label) ->
+                                        FilterChip(
+                                            selected = selectedUrgentReason == code,
+                                            onClick = {
+                                                selectedUrgentReason = code
+                                                if (notifTitle.isBlank()) {
+                                                    notifTitle = label
+                                                }
+                                            },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
                             OutlinedTextField(
                                 value = notifTitle,
                                 onValueChange = { notifTitle = it },
@@ -271,20 +330,29 @@ fun NotificationsSheet(
                             Button(
                                 onClick = {
                                     if (notifTitle.isNotBlank() && notifBody.isNotBlank()) {
+                                        val category = when {
+                                            isUrgentAlert && selectedUrgentReason == "LIVE_STARTED" -> NotificationCategory.LECTURE
+                                            else -> NotificationCategory.ANNOUNCEMENT
+                                        }
                                         onSendAnnouncement(
                                             notifTitle,
                                             notifBody,
-                                            NotificationCategory.ANNOUNCEMENT,
+                                            category,
                                             selectedDept?.id,
                                             selectedDept?.name,
                                             targetYear ?: "ALL",
-                                            targetSection.trim().ifBlank { null }
+                                            targetSection.trim().ifBlank { null },
+                                            isUrgentAlert,
+                                            if (isUrgentAlert) selectedUrgentReason else null
                                         )
                                         notifTitle = ""
                                         notifBody = ""
-                                        targetDeptId = null
-                                        targetYear = null
+                                        if (userRole != UserRole.DOCTOR) {
+                                            targetDeptId = null
+                                            targetYear = null
+                                        }
                                         targetSection = ""
+                                        isUrgentAlert = false
                                         showComposer = false
                                     }
                                 },
@@ -337,16 +405,19 @@ fun NotificationsSheet(
                                             onSelectNotification(item)
                                         },
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (isUnread) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                        containerColor = when {
+                                            item.isUrgent -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                            isUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                                         }
                                     ),
                                     border = BorderStroke(
-                                        1.dp,
-                                        if (isUnread) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                        else MaterialTheme.colorScheme.outlineVariant
+                                        width = if (item.isUrgent) 1.5.dp else 1.dp,
+                                        color = when {
+                                            item.isUrgent -> MaterialTheme.colorScheme.error
+                                            isUnread -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
                                     )
                                 ) {
                                     Row(
@@ -437,6 +508,27 @@ fun NotificationsSheet(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                if (item.isUrgent) {
+                                                    val reasonText = when (item.urgentType) {
+                                                        "TIME_CHANGE" -> strings.urgentReasonTimeChange
+                                                        "ROOM_CHANGE" -> strings.urgentReasonRoomChange
+                                                        "CANCELLED" -> strings.urgentReasonCancelled
+                                                        "LIVE_STARTED" -> strings.urgentReasonLiveStarted
+                                                        else -> strings.urgentAlertBadge
+                                                    }
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.errorContainer,
+                                                        shape = MaterialTheme.shapes.small
+                                                    ) {
+                                                        Text(
+                                                            text = "⚠️ $reasonText",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
                                                 Text(
                                                     text = item.senderName,
                                                     style = MaterialTheme.typography.labelSmall,
