@@ -34,13 +34,13 @@ enum class StudentAppRoute(
     STUDENTS(Icons.Default.Groups, "tab_students", "STUDENTS"),
     ACCOUNT(Icons.Default.Person, "tab_security", "ACCOUNT");
 
-    fun label(strings: UniCoreStrings): String = when (this) {
+    fun label(strings: UniCoreStrings, userRole: UserRole = UserRole.STUDENT): String = when (this) {
         HOME -> strings.navHome
         COURSES -> strings.navCourses
         CHALLENGES -> strings.navChallenges
         DUE -> strings.navDue
         CAMPUS -> strings.navCampus
-        CHAT -> strings.navChat
+        CHAT -> if (userRole == UserRole.STUDENT) strings.sectionChatLabel else strings.navChat
         AI_TUTOR -> strings.navTutor
         STUDENTS -> if (strings.language == AppLanguage.ARABIC) "الطلاب" else "Students"
         ACCOUNT -> strings.navProfile

@@ -640,7 +640,6 @@ fun AdminAppShell(
                                         viewModel.deleteSupportMessage(msg.id)
                                     },
                                     onUpdateSettings = viewModel::updateSystemSettings,
-                                    onUpdateStudentAppSettings = viewModel::updateStudentAppSettings,
                                     onOpenDiagnostics = { showDiagnosticsDialog = true },
                                     onSignOut = { signOut(credentialManager, scope) }
                                 )

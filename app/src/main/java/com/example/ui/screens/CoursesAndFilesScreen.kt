@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -59,11 +60,13 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +93,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AcademicDepartment
@@ -667,12 +671,12 @@ private fun StudyLibrarySectionCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -753,22 +757,49 @@ private fun StudyLibrarySectionCard(
                     }
 
                     if (allFiles.isNotEmpty()) {
+                        val chipColors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            iconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val allSelected = selectedSection == null && !offlineOnly
                             FilterChip(
-                                selected = selectedSection == null && !offlineOnly,
+                                selected = allSelected,
                                 onClick = {
                                     selectedSection = null
                                     offlineOnly = false
                                 },
-                                label = { Text(strings.allTypes) }
+                                colors = chipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = allSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                label = { Text(strings.allTypes, maxLines = 1) }
                             )
                             FilterChip(
                                 selected = offlineOnly,
                                 onClick = { offlineOnly = !offlineOnly },
+                                colors = chipColors,
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = offlineOnly,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.OfflinePin,
@@ -776,17 +807,26 @@ private fun StudyLibrarySectionCard(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
-                                label = { Text("${strings.offlineOnlyFilter} ($offlineCount)") },
+                                label = { Text("${strings.offlineOnlyFilter} ($offlineCount)", maxLines = 1) },
                                 modifier = Modifier.testTag("drive_offline_filter_chip")
                             )
                             if (sections.size > 1) {
                                 sections.forEach { section ->
+                                    val isSecSelected = selectedSection == section
                                     FilterChip(
-                                        selected = selectedSection == section,
+                                        selected = isSecSelected,
                                         onClick = {
                                             selectedSection = if (selectedSection == section) null else section
                                         },
-                                        label = { Text(section) }
+                                        colors = chipColors,
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = isSecSelected,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        label = { Text(formatDriveFileDisplayName(section), maxLines = 1) }
                                     )
                                 }
                             }
@@ -803,6 +843,7 @@ private fun StudyLibrarySectionCard(
                             val q = searchQuery.trim()
                             val matchesQuery = q.isBlank() ||
                                 fileItem.name.contains(q, ignoreCase = true) ||
+                                formatDriveFileDisplayName(fileItem.name).contains(q, ignoreCase = true) ||
                                 itemSection.contains(q, ignoreCase = true)
                             matchesSection && matchesOffline && matchesQuery
                         }
@@ -812,24 +853,43 @@ private fun StudyLibrarySectionCard(
                         filteredFiles.count { !it.isSubFolder && it.fileId !in downloadedDriveFileIds }
                     }
                     if (pendingOfflineCount > 0) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
-                            FilledTonalButton(
-                                onClick = { onDownloadAllOffline(filteredFiles) },
-                                enabled = !isBatchDownloadingOffline,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("drive_download_all_offline_button")
-                            ) {
-                                if (isBatchDownloadingOffline) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.size(8.dp))
-                                    Text(strings.downloadingLabel)
-                                } else {
-                                    Icon(Icons.Default.DownloadForOffline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(6.dp))
-                                    Text("${strings.saveAllOfflineAction} ($pendingOfflineCount)", maxLines = 1)
-                                }
+                        FilledTonalButton(
+                            onClick = { onDownloadAllOffline(filteredFiles) },
+                            enabled = !isBatchDownloadingOffline,
+                            shape = MaterialTheme.shapes.small,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drive_download_all_offline_button")
+                        ) {
+                            if (isBatchDownloadingOffline) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(strings.downloadingLabel, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Icon(
+                                    Icons.Default.DownloadForOffline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = "${strings.saveAllOfflineAction} ($pendingOfflineCount)",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -841,149 +901,26 @@ private fun StudyLibrarySectionCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             filteredFiles.forEach { fileItem ->
                                 val itemSection = fileItem.subFolderPath.ifBlank {
                                     fileItem.rootFolderTitle.ifBlank { fileItem.folderTitle }
                                 }
-                                val isOffline = fileItem.fileId in downloadedDriveFileIds
-                                val isSavingOffline = fileItem.fileId in downloadingOfflineIds
-                                val isOpening = openingDriveFileId == fileItem.fileId
-
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = MaterialTheme.shapes.small,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (fileItem.mimeHint.startsWith("image/")) {
-                                                    Icons.Default.Image
-                                                } else {
-                                                    Icons.Default.Description
-                                                },
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = fileItem.name,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (itemSection.isNotBlank()) {
-                                                        Text(
-                                                            text = itemSection,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false)
-                                                        )
-                                                    }
-                                                    if (isOffline) {
-                                                        Surface(
-                                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                                            shape = MaterialTheme.shapes.extraSmall
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                            ) {
-                                                                Icon(
-                                                                    Icons.Default.OfflinePin,
-                                                                    contentDescription = null,
-                                                                    tint = MaterialTheme.colorScheme.secondary,
-                                                                    modifier = Modifier.size(12.dp)
-                                                                )
-                                                                Text(
-                                                                    text = strings.offlineReadyBadge,
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (isOffline) {
-                                                        onRemoveDriveFileOffline(fileItem)
-                                                    } else {
-                                                        onSaveDriveFileOffline(fileItem)
-                                                    }
-                                                },
-                                                enabled = !isSavingOffline && !isOpening,
-                                                modifier = Modifier.testTag("drive_offline_${fileItem.fileId}")
-                                            ) {
-                                                when {
-                                                    isSavingOffline -> CircularProgressIndicator(
-                                                        modifier = Modifier.size(18.dp),
-                                                        strokeWidth = 2.dp
-                                                    )
-                                                    isOffline -> Icon(
-                                                        Icons.Default.DeleteOutline,
-                                                        contentDescription = strings.removeOfflineAction,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                    else -> Icon(
-                                                        Icons.Default.DownloadForOffline,
-                                                        contentDescription = strings.saveOfflineAction,
-                                                        tint = MaterialTheme.colorScheme.secondary,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            OutlinedButton(
-                                                onClick = { onOpenDriveFile(fileItem) },
-                                                enabled = !isOpening,
-                                                modifier = Modifier.testTag("drive_open_${fileItem.fileId}")
-                                            ) {
-                                                if (isOpening) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                } else {
-                                                    Icon(
-                                                        if (isOffline) Icons.Default.CloudDone else Icons.Default.Download,
-                                                        contentDescription = if (isOffline) strings.openOfflineAction else strings.downloadAndOpenFile,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(Modifier.size(4.dp))
-                                                    Text(
-                                                        text = if (isOffline) strings.openOfflineAction else strings.downloadAndOpenFile,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
+                                DriveFileCard(
+                                    fileItem = fileItem,
+                                    subjectLabel = itemSection,
+                                    isOffline = fileItem.fileId in downloadedDriveFileIds,
+                                    isSavingOffline = fileItem.fileId in downloadingOfflineIds,
+                                    isOpening = openingDriveFileId == fileItem.fileId,
+                                    onOpen = { onOpenDriveFile(fileItem) },
+                                    onToggleOffline = {
+                                        if (fileItem.fileId in downloadedDriveFileIds) {
+                                            onRemoveDriveFileOffline(fileItem)
+                                        } else {
+                                            onSaveDriveFileOffline(fileItem)
                                         }
                                     }
-                                }
+                                )
                             }
                         }
                     }
@@ -991,6 +928,208 @@ private fun StudyLibrarySectionCard(
             }
         }
     }
+}
+
+@Composable
+private fun DriveFileCard(
+    fileItem: DriveSyncedFile,
+    subjectLabel: String,
+    isOffline: Boolean,
+    isSavingOffline: Boolean,
+    isOpening: Boolean,
+    onOpen: () -> Unit,
+    onToggleOffline: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val displayName = remember(fileItem.name) { formatDriveFileDisplayName(fileItem.name) }
+    val displaySubject = remember(subjectLabel) { formatDriveFileDisplayName(subjectLabel) }
+    val borderColor = if (isOffline || isOpening) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        onClick = onOpen,
+        enabled = !isOpening,
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("drive_open_${fileItem.fileId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isOpening) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (fileItem.mimeHint.startsWith("image/")) {
+                                    Icons.Default.Image
+                                } else {
+                                    Icons.Default.Description
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 20.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (displaySubject.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = displaySubject,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (isOffline) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.OfflinePin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = strings.offlineReadyBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleOffline,
+                    enabled = !isSavingOffline && !isOpening,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("drive_offline_${fileItem.fileId}")
+                ) {
+                    Surface(
+                        color = if (isOffline) {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isOffline) {
+                                MaterialTheme.colorScheme.outlineVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            }
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            when {
+                                isSavingOffline -> CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                isOffline -> Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = strings.removeOfflineAction,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                else -> Icon(
+                                    Icons.Default.DownloadForOffline,
+                                    contentDescription = strings.saveOfflineAction,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatDriveFileDisplayName(rawName: String): String {
+    val trimmed = rawName.trim()
+    if (trimmed.isBlank()) return rawName
+    val dotIdx = trimmed.lastIndexOf('.')
+    val hasExtension = dotIdx in 1 until trimmed.length - 1 &&
+        trimmed.substring(dotIdx + 1).all { it.isLetterOrDigit() } &&
+        trimmed.length - dotIdx <= 6
+    val base = if (hasExtension) trimmed.substring(0, dotIdx) else trimmed
+    val ext = if (hasExtension) trimmed.substring(dotIdx) else ""
+    val cleanedBase = base
+        .replace('_', ' ')
+        .replace(Regex("\\s*-\\s*"), " - ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .ifBlank { base }
+    return "$cleanedBase$ext"
 }
 
 @Composable

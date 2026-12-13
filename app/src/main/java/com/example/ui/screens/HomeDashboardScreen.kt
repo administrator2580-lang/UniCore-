@@ -326,7 +326,14 @@ fun HomeDashboardScreen(
             }
             add(QuickHubDestination("DUE", strings.navDue, Icons.Default.Assignment, "home_quick_due"))
             add(QuickHubDestination("AI_TUTOR", strings.navTutor, Icons.Default.AutoAwesome, "home_quick_tutor"))
-            add(QuickHubDestination("CHAT", strings.navChat, Icons.Default.Forum, "home_quick_chat"))
+            add(
+                QuickHubDestination(
+                    "CHAT",
+                    if (userRole == UserRole.STUDENT) strings.sectionChatLabel else strings.navChat,
+                    Icons.Default.Forum,
+                    "home_quick_chat"
+                )
+            )
             add(QuickHubDestination("CAMPUS", strings.navCampus, Icons.Default.CalendarMonth, "home_quick_campus"))
             add(QuickHubDestination("COURSES", strings.navCourses, Icons.Default.MenuBook, "home_quick_courses"))
             if (userRole != UserRole.STUDENT) {

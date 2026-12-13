@@ -796,27 +796,8 @@ class UniCoreViewModel(
             )
         }
             .flatMapLatest { params ->
-                if (!params.active || params.tab != "CHAT") {
+                if (!params.active || params.tab != "CHAT" || params.role == UserRole.STUDENT) {
                     flowOf(UiState.Success(emptyList()))
-                } else if (params.role == UserRole.STUDENT) {
-                    val p = params.profile
-                    val year = p?.academicYear?.trim().orEmpty()
-                    val section = p?.sectionName?.trim().orEmpty()
-                    val lockedRoom = if (p?.placementCompleted == true && year.isNotBlank()) {
-                        resolveStudentLockedChatRoomId(p, params.departments)
-                    } else {
-                        ""
-                    }
-                    if (p?.placementCompleted != true || year.isBlank() || section.isBlank() || lockedRoom.isBlank() || lockedRoom == "general") {
-                        flowOf(UiState.Success(emptyList()))
-                    } else {
-                        governance.observeChatMessages(
-                            roomId = lockedRoom,
-                            isStaff = false,
-                            studentYear = year,
-                            studentSection = section
-                        ).asUiState("chat_$lockedRoom")
-                    }
                 } else {
                     governance.observeChatMessages(
                         roomId = params.roomId,
@@ -907,13 +888,37 @@ class UniCoreViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
+    private data class SectionChatQueryParams(
+        val active: Boolean,
+        val isStaff: Boolean,
+        val profile: UserProfile?,
+        val tab: String
+    )
+
     val sectionMessagesState: StateFlow<UiState<List<SectionMessage>>> =
-        combine(isActiveSessionFlow, _userRole, studentAcademicYearFlow, _activeTab) { active, role, year, tab ->
-            TabSessionParams(active, role != UserRole.STUDENT, year, tab)
+        combine(isActiveSessionFlow, _userRole, userProfile, _activeTab) { active, role, profile, tab ->
+            SectionChatQueryParams(active, role != UserRole.STUDENT, profile, tab)
         }
             .flatMapLatest { p ->
-                if (!p.active || p.tab != "CHAT") flowOf(UiState.Success(emptyList()))
-                else repository.observeSectionMessages(p.isStaff, p.year).asUiState("section_messages")
+                when {
+                    !p.active || p.tab != "CHAT" -> flowOf(UiState.Success(emptyList()))
+                    p.isStaff -> repository.observeSectionMessages(isAdmin = true).asUiState("section_messages")
+                    else -> {
+                        val yr = p.profile?.academicYear?.trim().orEmpty()
+                        val sec = p.profile?.sectionName?.trim().orEmpty()
+                        val secKey = p.profile?.sectionKey?.trim().orEmpty()
+                        if (yr.isBlank() || (sec.isBlank() && secKey.isBlank())) {
+                            flowOf(UiState.Success(emptyList()))
+                        } else {
+                            repository.observeSectionMessages(
+                                isAdmin = false,
+                                studentYear = yr,
+                                studentSection = sec,
+                                studentSectionKey = secKey
+                            ).asUiState("section_messages")
+                        }
+                    }
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
@@ -2413,6 +2418,10 @@ class UniCoreViewModel(
         imageUri: Uri?
     ) {
         viewModelScope.launch {
+            if (_userRole.value == UserRole.STUDENT) {
+                _statusBanner.value = "شات التخصصات غير متاح للطلاب، استخدم شات السكشن الخاص بك."
+                return@launch
+            }
             if (!checkWriteQuota()) return@launch
             if (ProfanityFilter.containsProfanity(rawText)) {
                 governance.logAuditEvent(
@@ -2434,23 +2443,11 @@ class UniCoreViewModel(
             } else {
                 null
             }
-            val profile = userProfile.value
-            val isLockedStudent = _userRole.value == UserRole.STUDENT && profile?.placementCompleted == true
-            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
-            val targetRoomId = if (isLockedStudent && profile != null) {
-                resolveStudentLockedChatRoomId(profile, depts)
-            } else {
-                roomId
-            }
-            val targetDeptName = if (isLockedStudent) profile?.departmentName ?: departmentName else departmentName
-            val targetYear = if (isLockedStudent) profile?.academicYear ?: academicYear else academicYear
-            val targetSection = if (isLockedStudent) profile?.sectionName ?: sectionName else sectionName
-
             val res = governance.sendChatMessage(
-                roomId = targetRoomId,
-                departmentName = targetDeptName,
-                academicYear = targetYear,
-                sectionName = targetSection,
+                roomId = roomId,
+                departmentName = departmentName,
+                academicYear = academicYear,
+                sectionName = sectionName,
                 senderRole = _userRole.value,
                 rawText = rawText,
                 attachment = compressed
@@ -2463,15 +2460,8 @@ class UniCoreViewModel(
 
     fun deleteChatMessage(roomId: String, messageId: String) {
         viewModelScope.launch {
-            val profile = userProfile.value
-            val isLockedStudent = _userRole.value == UserRole.STUDENT && profile?.placementCompleted == true
-            val depts = (departmentsState.value as? UiState.Success)?.data.orEmpty()
-            val targetRoomId = if (isLockedStudent && profile != null) {
-                resolveStudentLockedChatRoomId(profile, depts)
-            } else {
-                roomId
-            }
-            val res = governance.deleteChatMessage(targetRoomId, messageId)
+            if (_userRole.value == UserRole.STUDENT) return@launch
+            val res = governance.deleteChatMessage(roomId, messageId)
             res.onFailure { err ->
                 _statusBanner.value = InputValidator.safeUserErrorMessage(err, "Could not delete chat message.")
             }
@@ -3897,16 +3887,45 @@ class UniCoreViewModel(
                 _statusBanner.value = "تم حظر الإرسال لاحتواء النص على ألفاظ غير لائقة."
                 return@launch
             }
+            val role = _userRole.value
+            val profile = userProfile.value
+            val targetDeptId: String?
+            val targetDeptName: String
+            val targetYear: String
+            val targetSection: String
+            val targetType: SectionMessageType
+            val targetPinned: Boolean
+            if (role == UserRole.STUDENT) {
+                val studentYear = profile?.academicYear?.trim().orEmpty()
+                val studentSection = profile?.sectionName?.trim().orEmpty()
+                if (studentYear.isBlank() || studentSection.isBlank() || ArabicNormalizer.normalizeSectionKey(studentSection) == "ALL") {
+                    _statusBanner.value = "يرجى استكمال تحديد الفرقة والسكشن أولاً لفتح شات السكشن."
+                    return@launch
+                }
+                targetDeptId = profile?.departmentId
+                targetDeptName = profile?.departmentName?.trim()?.ifBlank { "عام" } ?: "عام"
+                targetYear = studentYear
+                targetSection = studentSection
+                targetType = SectionMessageType.MESSAGE
+                targetPinned = false
+            } else {
+                targetDeptId = departmentId
+                targetDeptName = departmentName
+                targetYear = academicYear
+                targetSection = sectionName
+                targetType = messageType
+                targetPinned = pinned
+            }
             val res = repository.sendSectionMessage(
-                departmentId = departmentId,
-                departmentName = departmentName,
-                academicYear = academicYear,
-                sectionName = sectionName,
-                senderRole = _userRole.value,
-                messageType = messageType,
-                pinned = pinned,
+                departmentId = targetDeptId,
+                departmentName = targetDeptName,
+                academicYear = targetYear,
+                sectionName = targetSection,
+                senderRole = role,
+                messageType = targetType,
+                pinned = targetPinned,
                 rawText = rawText,
-                videoUrl = videoUrl,
+                videoUrl = if (role == UserRole.STUDENT) null else videoUrl,
                 governance = governance
             )
             res.onFailure { err ->
@@ -4261,6 +4280,16 @@ class UniCoreViewModel(
         creditsPlacements: List<String> = listOf("ALL")
     ) {
         viewModelScope.launch {
+            if (_userRole.value != UserRole.SUPER_ADMIN) {
+                governance.logAuditEvent(
+                    "UNAUTHORIZED_ADMIN_ATTEMPT",
+                    AuditSeverity.CRITICAL,
+                    "system_settings/global",
+                    "Non-SuperAdmin attempted to update Student App settings."
+                )
+                _statusBanner.value = "صلاحية السوبر أدمن فقط لتعديل إعدادات النظام وتطبيق الطلاب."
+                return@launch
+            }
             val result = adminGateway.updateStudentAppSettings(
                 actorRole = _userRole.value,
                 tutorialVideoUrl = tutorialVideoUrl,
@@ -4277,7 +4306,7 @@ class UniCoreViewModel(
                 creditsPlacements = creditsPlacements
             )
             _statusBanner.value = result.fold(
-                onSuccess = { "تم حفظ إعدادات تطبيق الطلاب." },
+                onSuccess = { "تم حفظ ونشر إعدادات تطبيق الطلاب." },
                 onFailure = { InputValidator.safeUserErrorMessage(it, "تعذر حفظ إعدادات تطبيق الطلاب.") }
             )
         }

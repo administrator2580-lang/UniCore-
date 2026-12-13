@@ -1518,12 +1518,37 @@ test("21. Section messages RBAC: Students post MESSAGE unpinned; Admins post pin
     })
   );
 
-  // Admin posts pinned NOTICE
+  // Same-year different section is strictly blocked for both writes and reads
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(STUDENT_B).update({
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      updatedAt: pastDate(100),
+    });
+  });
+
+  await assertFails(
+    aliceDb.collection("section_messages").doc("sec_cross_section").set({
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      senderUid: STUDENT_A,
+      senderName: "Alice Student",
+      senderRole: "STUDENT",
+      messageType: "MESSAGE",
+      isPinned: false,
+      text: "Cross section leak",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Admin posts pinned NOTICE for Alice's Section 1 and another for Bob's Section 2
   await assertSucceeds(
     adminDb.collection("section_messages").doc("sec_admin_1").set({
       departmentName: "طاقة متجددة",
       academicYear: "الفرقة الأولى",
       sectionName: "سيكشن 1",
+      sectionKey: "sec_1",
       senderUid: ADMIN_UID,
       senderName: "Dr. Carol",
       senderRole: "ADMIN",
@@ -1534,12 +1559,37 @@ test("21. Section messages RBAC: Students post MESSAGE unpinned; Admins post pin
     })
   );
 
-  // Alice can query Year 1 section messages; Bob (Year 2) cannot read Year 1 section messages
+  // Alice can query ONLY Year 1 + Section 1; querying without section filter or querying Section 2 fails
   await assertSucceeds(
+    aliceDb
+      .collection("section_messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 1")
+      .get()
+  );
+  await assertFails(
     aliceDb.collection("section_messages").where("academicYear", "==", "الفرقة الأولى").get()
   );
   await assertFails(
-    bobDb.collection("section_messages").where("academicYear", "==", "الفرقة الأولى").get()
+    aliceDb
+      .collection("section_messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 2")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("section_messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 1")
+      .get()
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("section_messages")
+      .where("academicYear", "==", "الفرقة الأولى")
+      .where("sectionName", "==", "سيكشن 2")
+      .get()
   );
 
   // Bob cannot delete Alice's message; Admin can delete any message
@@ -1829,7 +1879,7 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
     })
   );
 
-  // Alice (Year 1 / Section 3) CANNOT write to general chat or Bob's section chat
+  // Students CANNOT access Department Rooms / General chat_rooms ("شات الطلاب والتخصصات") at all
   await assertFails(
     aliceDb.collection("chat_rooms").doc("general").collection("messages").doc("chat_gen_1").set({
       roomId: "general",
@@ -1855,9 +1905,8 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
       createdAt: pastDate(),
     })
   );
-  // Bob CAN write to his own Section 2 chat room and query it with scoped filters; Alice CANNOT read it
-  await assertSucceeds(
-    bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_ok").set({
+  await assertFails(
+    bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_student").set({
       roomId: "dept_re_y_0_s_sec2",
       departmentName: "طاقة متجددة",
       academicYear: "الفرقة الأولى",
@@ -1865,11 +1914,11 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
       senderUid: STUDENT_B,
       senderName: "Bob Student",
       senderRole: "STUDENT",
-      text: "Hi Section 2!",
+      text: "Student blocked from chat_rooms!",
       createdAt: pastDate(),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     bobDb
       .collection("chat_rooms")
       .doc("dept_re_y_0_s_sec2")
@@ -1878,22 +1927,26 @@ test("23. Placement lock after first selection, Super Admin delete on notificati
       .where("sectionName", "==", "سيكشن 2")
       .get()
   );
-  // Unfiltered student query is rejected by static query validation
   await assertFails(bobDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
   await assertFails(aliceDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
-  await assertFails(
-    aliceDb
-      .collection("chat_rooms")
-      .doc("dept_re_y_0_s_sec2")
-      .collection("messages")
-      .where("academicYear", "==", "الفرقة الأولى")
-      .where("sectionName", "==", "سيكشن 2")
-      .get()
-  );
 
-  // Super Admin CAN delete any chat message
+  // Staff (Admin & Super Admin) retain full chat_rooms moderation and posting access
   await assertSucceeds(
-    superDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_ok").delete()
+    adminDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_admin").set({
+      roomId: "dept_re_y_0_s_sec2",
+      departmentName: "طاقة متجددة",
+      academicYear: "الفرقة الأولى",
+      sectionName: "سيكشن 2",
+      senderUid: ADMIN_UID,
+      senderName: "Dr. Carol",
+      senderRole: "ADMIN",
+      text: "Staff room check",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(adminDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").get());
+  await assertSucceeds(
+    superDb.collection("chat_rooms").doc("dept_re_y_0_s_sec2").collection("messages").doc("chat_sec2_admin").delete()
   );
 });
 
@@ -2755,12 +2808,16 @@ test("29. Super Admin exclusively controls Pomodoro timer durations and global F
     })
   );
 
-  // Regular Admin CAN update bounded student-app settings (Pomodoro / Footer Credits),
-  // but CANNOT modify SuperAdmin-only security/quota/Jitsi fields or list system_settings
-  await assertSucceeds(
+  // Regular Admin CANNOT modify ANY system_settings or Student App settings (Super Admin ONLY)
+  await assertFails(
     adminDb.collection("system_settings").doc("global").update({
       pomodoroFocusMinutes: 30,
       footerDevelopedBy: "Admin Updated Credits",
+      tutorialVideoTitle: "Admin Override",
+      scheduleImportUrl: "https://example.com/sheet.csv",
+      showAttendanceInProgress: false,
+      progressAttendanceWeight: 10,
+      creditsTypewriterEnabled: false,
       updatedBy: ADMIN_UID,
       updatedAt: pastDate(5),
     })

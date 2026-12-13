@@ -458,7 +458,7 @@ fun StudentAppShell(
                                                 DropdownMenuItem(
                                                     text = {
                                                         Text(
-                                                            text = tab.label(strings),
+                                                            text = tab.label(strings, userRole),
                                                             fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
                                                         )
                                                     },
@@ -547,7 +547,7 @@ fun StudentAppShell(
                                 tonalElevation = 0.dp
                             ) {
                                 StudentAppRoute.compactBottomTabs.forEach { tab ->
-                                    val label = tab.label(strings)
+                                    val label = tab.label(strings, userRole)
                                     val isSelected = selectedTab == tab
                                     NavigationBarItem(
                                         selected = isSelected,
@@ -591,7 +591,7 @@ fun StudentAppShell(
                     if (useNavigationRail) {
                         NavigationRail {
                             StudentAppRoute.visibleTabsFor(userRole).forEach { tab ->
-                                val label = tab.label(strings)
+                                val label = tab.label(strings, userRole)
                                 NavigationRailItem(
                                     selected = selectedTab == tab,
                                     onClick = { selectedTab = tab },

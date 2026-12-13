@@ -504,6 +504,7 @@ data class SectionMessage(
     val departmentName: String = "",
     val academicYear: String = "",
     val sectionName: String = "",
+    val sectionKey: String? = null,
     val senderUid: String = "",
     val senderName: String = "",
     val senderRole: String = UserRole.STUDENT.name,

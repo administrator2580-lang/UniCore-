@@ -295,6 +295,9 @@ interface UniCoreStrings {
     val sectionMessagesTab: String
     val departmentRoomsTab: String
     val sectionMessagesTitle: String
+    val sectionChatLabel: String
+    val sectionChatLockedHint: String
+    val publishStudentSettingsButton: String
     val sectionAnnouncementType: String
     val sectionPinnedBadge: String
     val noSectionMessages: String
@@ -1006,6 +1009,9 @@ object EnglishStrings : UniCoreStrings {
     override val sectionMessagesTab = "Section Feed"
     override val departmentRoomsTab = "Dept Chat"
     override val sectionMessagesTitle = "Section Messages & Alerts"
+    override val sectionChatLabel = "Section Chat"
+    override val sectionChatLockedHint = "Complete your department, academic year, and section placement to access your Section Chat."
+    override val publishStudentSettingsButton = "Save & Publish to Student App"
     override val sectionAnnouncementType = "Section Notice"
     override val sectionPinnedBadge = "Pinned"
     override val noSectionMessages = "No messages for this section yet."
@@ -1404,6 +1410,9 @@ object ArabicStrings : UniCoreStrings {
     override val sectionMessagesTab = "رسائل السكشن"
     override val departmentRoomsTab = "شات الفرق"
     override val sectionMessagesTitle = "رسائل وتنبيهات السكشن"
+    override val sectionChatLabel = "شات السكشن"
+    override val sectionChatLockedHint = "يرجى استكمال تحديد التخصص والفرقة والسكشن من بياناتك الدراسية لفتح شات السكشن الخاص بك."
+    override val publishStudentSettingsButton = "حفظ ونشر لتطبيق الطلاب"
     override val sectionAnnouncementType = "تنبيه سكشن"
     override val sectionPinnedBadge = "مثبّت"
     override val noSectionMessages = "لا توجد رسائل لهذا السكشن بعد."

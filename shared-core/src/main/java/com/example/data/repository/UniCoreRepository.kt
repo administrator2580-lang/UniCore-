@@ -3848,18 +3848,33 @@ class UniCoreRepository(
 
     // --- Section Messages ("رسائل وتنبيهات كل سكشن") ---
 
-    fun observeSectionMessages(isAdmin: Boolean = false, studentYear: String = ""): Flow<List<SectionMessage>> = flow {
+    fun observeSectionMessages(
+        isAdmin: Boolean = false,
+        studentYear: String = "",
+        studentSection: String = "",
+        studentSectionKey: String = ""
+    ): Flow<List<SectionMessage>> = flow {
         val uid = requireUserId()
         val path = "section_messages"
         val cleanYear = studentYear.trim()
-        if (!isAdmin && cleanYear.isBlank()) {
+        val cleanSection = studentSection.trim()
+        val cleanSectionKey = studentSectionKey.trim()
+        if (!isAdmin && (cleanYear.isBlank() || (cleanSection.isBlank() && cleanSectionKey.isBlank()))) {
             emit(emptyList())
             return@flow
         }
-        val query = if (isAdmin) {
-            db.collection(path).limit(100)
-        } else {
-            db.collection(path).whereEqualTo("academicYear", cleanYear).limit(100)
+        val query = when {
+            isAdmin -> db.collection(path).limit(100)
+            cleanSectionKey.isNotBlank() && cleanSectionKey != "ALL" ->
+                db.collection(path)
+                    .whereEqualTo("academicYear", cleanYear)
+                    .whereEqualTo("sectionKey", cleanSectionKey)
+                    .limit(100)
+            else ->
+                db.collection(path)
+                    .whereEqualTo("academicYear", cleanYear)
+                    .whereEqualTo("sectionName", cleanSection)
+                    .limit(100)
         }
         emitAll(
             query.snapshots()
@@ -3907,6 +3922,10 @@ class UniCoreRepository(
                 is InputValidator.ValidationResult.Valid -> r.value
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
             }
+            val cleanSecKey = ArabicNormalizer.normalizeSectionKey(cleanSec)
+            if (senderRole == UserRole.STUDENT && (cleanSecKey == "ALL" || cleanSecKey.isBlank())) {
+                return Result.failure(UserValidationException("Section assignment required to post in section chat."))
+            }
             val cleanText = when (val r = InputValidator.validateBoundedText(rawText, "Section message", 1, 1000)) {
                 is InputValidator.ValidationResult.Valid -> r.value
                 is InputValidator.ValidationResult.Invalid -> return Result.failure(UserValidationException(r.reason))
@@ -3927,6 +3946,7 @@ class UniCoreRepository(
                 "departmentName" to cleanDept,
                 "academicYear" to cleanYear,
                 "sectionName" to cleanSec,
+                "sectionKey" to cleanSecKey,
                 "senderUid" to uid,
                 "senderName" to senderName,
                 "senderRole" to senderRole.name,

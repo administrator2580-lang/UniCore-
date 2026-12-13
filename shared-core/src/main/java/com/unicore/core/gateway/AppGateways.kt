@@ -87,8 +87,13 @@ class StudentAppGateway(
     fun observeLeaderboard(isStaff: Boolean = false, studentYear: String = ""): Flow<List<LeaderboardEntry>> =
         repository.observeLeaderboardEntries(isStaff, studentYear)
 
-    fun observeSectionMessages(isStaff: Boolean, studentYear: String): Flow<List<SectionMessage>> =
-        repository.observeSectionMessages(isStaff, studentYear)
+    fun observeSectionMessages(
+        isStaff: Boolean,
+        studentYear: String,
+        studentSection: String = "",
+        studentSectionKey: String = ""
+    ): Flow<List<SectionMessage>> =
+        repository.observeSectionMessages(isStaff, studentYear, studentSection, studentSectionKey)
 
     fun invalidateTimetableCache(context: Context) {
         UniCoreCacheManager.invalidateTimetableSnapshots(context)
@@ -227,8 +232,14 @@ class AdminAppGateway(
         creditsTypewriterEnabled: Boolean,
         creditsPlacements: List<String>
     ): Result<Unit> {
-        if (!UniCoreRbac.capabilitiesFor(actorRole).canEditStudentAppSettings) {
-            return Result.failure(UserValidationException("Admin or Super Admin privilege required."))
+        if (actorRole != UserRole.SUPER_ADMIN || !UniCoreRbac.capabilitiesFor(actorRole).canEditStudentAppSettings) {
+            governance.logAuditEvent(
+                "UNAUTHORIZED_ADMIN_ATTEMPT",
+                AuditSeverity.CRITICAL,
+                "system_settings/global",
+                "Role ${UniCoreRbac.canonicalKey(actorRole)} attempted to edit SuperAdmin-only system settings."
+            )
+            return Result.failure(UserValidationException("Super Admin privilege required to edit system and student app settings."))
         }
         return governance.updateStudentAppSettingsAsAdmin(
             tutorialVideoUrl = tutorialVideoUrl,

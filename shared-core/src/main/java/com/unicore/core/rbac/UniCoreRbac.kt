@@ -176,7 +176,7 @@ object UniCoreRbac {
             canManageSections = false,
             canManageRolesAndInvites = false,
             canBanStudents = true,
-            canEditStudentAppSettings = true,
+            canEditStudentAppSettings = false,
             canEditQuotaAndSecuritySettings = false,
             canViewAuditLogs = false,
             canRunSecurityDiagnostics = false,

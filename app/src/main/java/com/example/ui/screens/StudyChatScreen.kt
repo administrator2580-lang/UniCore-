@@ -80,6 +80,7 @@ import com.example.data.preferences.AppLanguage
 import com.example.security.InputValidator
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.UiState
+import com.example.util.ArabicNormalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -162,7 +163,51 @@ fun StudyChatScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Segmented Toggle: Dept Rooms vs Section Feed
+        if (userRole == UserRole.STUDENT) {
+            // Students ONLY access their own Section Chat; "شات الطلاب والتخصصات" is completely hidden.
+            SectionMessagesFeedContent(
+                currentUserId = currentUserId,
+                userRole = userRole,
+                userProfile = userProfile,
+                departments = departments,
+                sectionMessagesState = sectionMessagesState,
+                targetSectionName = targetSectionName,
+                onTargetSectionChange = {},
+                sectionInput = sectionInput,
+                onSectionInputChange = { sectionInput = it },
+                sectionVideoUrl = "",
+                onSectionVideoUrlChange = {},
+                pinned = false,
+                onPinnedChange = {},
+                onSendSectionMessage = { deptId, deptName, yearLabel, secName ->
+                    onSendSectionMessage(
+                        deptId,
+                        deptName,
+                        yearLabel,
+                        secName,
+                        SectionMessageType.MESSAGE,
+                        false,
+                        sectionInput,
+                        null
+                    )
+                    sectionInput = ""
+                },
+                onDeleteSectionMessage = onDeleteSectionMessage,
+                onOpenUrl = { url ->
+                    val valid = InputValidator.validateOptionalHttpsUrl(url)
+                    if (valid is InputValidator.ValidationResult.Valid && valid.value != null) {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(valid.value)))
+                        }.onFailure {
+                            Toast.makeText(context, "No viewer app found.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            return@Column
+        }
+
+        // Segmented Toggle: Dept Rooms vs Section Feed (Staff only)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -684,7 +729,8 @@ private fun SectionMessagesFeedContent(
     onOpenUrl: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val canPin = userRole != UserRole.STUDENT
+    val isStudent = userRole == UserRole.STUDENT
+    val canPin = !isStudent
     var chosenDeptId by remember(userProfile?.departmentId, departments) {
         mutableStateOf(userProfile?.departmentId?.takeIf { it.isNotBlank() } ?: departments.firstOrNull()?.id)
     }
@@ -697,22 +743,27 @@ private fun SectionMessagesFeedContent(
         )
     }
 
-    val activeDeptId = if (userRole == UserRole.STUDENT) userProfile?.departmentId else chosenDept?.id
-    val activeDeptName = if (userRole == UserRole.STUDENT) {
+    val activeDeptId = if (isStudent) userProfile?.departmentId else chosenDept?.id
+    val activeDeptName = if (isStudent) {
         userProfile?.departmentName?.takeIf { it.isNotBlank() } ?: chosenDept?.name ?: "عام"
     } else {
         chosenDept?.name ?: userProfile?.departmentName ?: "عام"
     }
-    val activeYear = if (userRole == UserRole.STUDENT) {
-        userProfile?.academicYear?.takeIf { it.isNotBlank() } ?: chosenYear
+    val activeYear = if (isStudent) {
+        userProfile?.academicYear?.trim().orEmpty()
     } else {
         chosenYear
     }
-    val activeSection = if (userRole == UserRole.STUDENT) {
-        userProfile?.sectionName?.takeIf { it.isNotBlank() } ?: targetSectionName
+    val activeSection = if (isStudent) {
+        userProfile?.sectionName?.trim().orEmpty()
     } else {
         targetSectionName.ifBlank { "سكشن 1" }
     }
+    val hasValidStudentSection = !isStudent || (
+        activeYear.isNotBlank() &&
+            activeSection.isNotBlank() &&
+            ArabicNormalizer.normalizeSectionKey(activeSection) != "ALL"
+        )
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -728,13 +779,25 @@ private fun SectionMessagesFeedContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        imageVector = if (isStudent) Icons.Default.Lock else Icons.Default.Campaign,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                     Column {
-                        Text(strings.sectionMessagesTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "$activeDeptName • $activeYear • $activeSection",
+                            text = if (isStudent) strings.sectionChatLabel else strings.sectionMessagesTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (!hasValidStudentSection) {
+                                strings.sectionChatLockedHint
+                            } else {
+                                "$activeDeptName • $activeYear • $activeSection"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (hasValidStudentSection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -778,35 +841,48 @@ private fun SectionMessagesFeedContent(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (sectionMessagesState) {
-                is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+            if (!hasValidStudentSection) {
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    EmptyStateCard(
+                        icon = Icons.Default.Lock,
+                        title = strings.sectionChatLabel,
+                        subtitle = strings.sectionChatLockedHint
+                    )
                 }
-                is UiState.Error -> ErrorBannerCard(sectionMessagesState.message)
-                is UiState.Success -> {
-                    val scoped = sectionMessagesState.data.filter { msg ->
-                        if (userRole == UserRole.STUDENT) {
-                            AcademicScopeFilter.matchesStudentScope(
-                                userProfile, userRole, msg.departmentId, msg.departmentName, msg.academicYear, msg.sectionName
-                            )
-                        } else {
-                            (chosenDept == null || msg.departmentId == chosenDept.id || msg.departmentName == chosenDept.name)
-                        }
+            } else {
+                when (sectionMessagesState) {
+                    is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
                     }
-                    if (scoped.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            EmptyStateCard(
-                                icon = Icons.Default.Groups,
-                                title = strings.sectionMessagesTitle,
-                                subtitle = strings.noSectionMessages
-                            )
+                    is UiState.Error -> ErrorBannerCard(sectionMessagesState.message)
+                    is UiState.Success -> {
+                        val scoped = sectionMessagesState.data.filter { msg ->
+                            if (isStudent) {
+                                !msg.sectionName.equals("ALL", ignoreCase = true) &&
+                                    !msg.sectionKey.equals("ALL", ignoreCase = true) &&
+                                    ArabicNormalizer.yearsMatch(activeYear, msg.academicYear) &&
+                                    ArabicNormalizer.sectionsMatch(activeSection, msg.sectionName) &&
+                                    AcademicScopeFilter.matchesStudentScope(
+                                        userProfile, userRole, msg.departmentId, msg.departmentName, msg.academicYear, msg.sectionName
+                                    )
+                            } else {
+                                (chosenDept == null || msg.departmentId == chosenDept.id || msg.departmentName == chosenDept.name)
+                            }
                         }
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
+                        if (scoped.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                EmptyStateCard(
+                                    icon = Icons.Default.Groups,
+                                    title = if (isStudent) strings.sectionChatLabel else strings.sectionMessagesTitle,
+                                    subtitle = strings.noSectionMessages
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
                             items(scoped, key = { it.id }) { msg ->
                                 val canDelete = msg.senderUid == currentUserId || userRole != UserRole.STUDENT
                                 Surface(
@@ -867,58 +943,61 @@ private fun SectionMessagesFeedContent(
                 }
             }
         }
+        }
 
         // Section message composer
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        if (hasValidStudentSection) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                if (canPin) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (canPin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = sectionVideoUrl,
+                                onValueChange = onSectionVideoUrlChange,
+                                placeholder = { Text(strings.videoUrlLabel) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = pinned, onCheckedChange = onPinnedChange)
+                                Text(strings.sectionPinnedBadge, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
-                            value = sectionVideoUrl,
-                            onValueChange = onSectionVideoUrlChange,
-                            placeholder = { Text(strings.videoUrlLabel) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            value = sectionInput,
+                            onValueChange = onSectionInputChange,
+                            placeholder = { Text(strings.chatPlaceholder) },
+                            maxLines = 3,
+                            modifier = Modifier.weight(1f).testTag("section_message_input")
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = pinned, onCheckedChange = onPinnedChange)
-                            Text(strings.sectionPinnedBadge, style = MaterialTheme.typography.labelSmall)
+                        FilledIconButton(
+                            onClick = {
+                                if (sectionInput.isNotBlank()) {
+                                    onSendSectionMessage(activeDeptId, activeDeptName, activeYear, activeSection)
+                                }
+                            },
+                            enabled = sectionInput.isNotBlank(),
+                            modifier = Modifier.testTag("section_send_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = strings.sendAction)
                         }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = sectionInput,
-                        onValueChange = onSectionInputChange,
-                        placeholder = { Text(strings.chatPlaceholder) },
-                        maxLines = 3,
-                        modifier = Modifier.weight(1f).testTag("section_message_input")
-                    )
-                    FilledIconButton(
-                        onClick = {
-                            if (sectionInput.isNotBlank()) {
-                                onSendSectionMessage(activeDeptId, activeDeptName, activeYear, activeSection)
-                            }
-                        },
-                        enabled = sectionInput.isNotBlank(),
-                        modifier = Modifier.testTag("section_send_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = strings.sendAction)
                     }
                 }
             }

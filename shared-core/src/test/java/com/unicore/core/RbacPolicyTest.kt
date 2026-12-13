@@ -88,7 +88,7 @@ class RbacPolicyTest {
         assertFalse(admin.canManageSections)
         assertFalse(admin.canManageRolesAndInvites)
         assertTrue(admin.canBanStudents)
-        assertTrue(admin.canEditStudentAppSettings)
+        assertFalse(admin.canEditStudentAppSettings)
         assertFalse(admin.canEditQuotaAndSecuritySettings)
         assertFalse(admin.canViewAuditLogs)
         assertFalse(admin.canRunSecurityDiagnostics)
